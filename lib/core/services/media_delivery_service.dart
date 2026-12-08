@@ -34,6 +34,7 @@ class PlayableSource {
   final List<SubtitleTrack> subtitles;
   final List<AudioTrackOption> audioTracks;
   final String? masterPlaylist;
+  final List<String> obfHosts;
 
   const PlayableSource({
     this.url,
@@ -46,6 +47,7 @@ class PlayableSource {
     this.subtitles = const [],
     this.audioTracks = const [],
     this.masterPlaylist,
+    this.obfHosts = const [],
   });
 
   bool get isRemote => url != null && url!.isNotEmpty;
@@ -96,7 +98,10 @@ class DownloadItem {
     this.downloadedBytes = 0,
     this.totalBytes = 0,
     this.quality = VideoQuality.fullHd1080,
+    this.watchProgress,
   });
+
+  final double? watchProgress;
 
   bool get isComplete => status == DownloadStatus.completed;
   bool get isActive =>
@@ -111,6 +116,7 @@ class DownloadItem {
     int? downloadedBytes,
     int? totalBytes,
     VideoQuality? quality,
+    double? watchProgress,
   }) =>
       DownloadItem(
         id: id,
@@ -132,6 +138,7 @@ class DownloadItem {
         downloadedBytes: downloadedBytes ?? this.downloadedBytes,
         totalBytes: totalBytes ?? this.totalBytes,
         quality: quality ?? this.quality,
+        watchProgress: watchProgress ?? this.watchProgress,
       );
 
   Map<String, dynamic> toJson() => {
@@ -151,6 +158,7 @@ class DownloadItem {
         'seriesName': seriesName,
         'episodeTitle': episodeTitle,
         'quality': quality.index,
+        'watchProgress': watchProgress,
       };
 
   factory DownloadItem.fromJson(Map<String, dynamic> j) {
@@ -181,6 +189,7 @@ class DownloadItem {
       seriesName: j['seriesName'] as String?,
       episodeTitle: j['episodeTitle'] as String?,
       quality: quality,
+      watchProgress: (j['watchProgress'] as num?)?.toDouble(),
     );
   }
 }
@@ -275,14 +284,16 @@ class MediaDeliveryService extends ChangeNotifier {
     int? episode,
     List<String> excludeUrls = const [],
     int startProviderIndex = 0,
+    bool ignoreOffline = false,
+    VideoQuality? qualityOverride,
   }) async {
     final title = _titleFor(movie, season, episode);
-    final quality = _settings.streamQuality;
+    final quality = qualityOverride ?? _settings.streamQuality;
     _dlog(
-        'resolveStream "$title" tmdbId=${movie.tmdbId} startIdx=$startProviderIndex exclude=${excludeUrls.length}');
+        'resolveStream "$title" tmdbId=${movie.tmdbId} startIdx=$startProviderIndex exclude=${excludeUrls.length} ignoreOffline=$ignoreOffline');
 
-    // 1. Offline download takes priority (unless switching streams)
-    if (excludeUrls.isEmpty) {
+    // 1. Offline download takes priority (unless switching streams or ignoring offline)
+    if (excludeUrls.isEmpty && !ignoreOffline) {
       final offline = _findCompletedDownload(movie.id, season, episode);
       if (offline != null) {
         final path = offlineLocalPath(offline);
@@ -292,7 +303,7 @@ class MediaDeliveryService extends ChangeNotifier {
             url: path.startsWith('http') ? path : null,
             assetPath: path.startsWith('http') ? null : path,
             title: title,
-            quality: quality,
+            quality: offline.quality,
             isOffline: true,
             cdn: 'Local Storage',
           );
@@ -324,6 +335,7 @@ class MediaDeliveryService extends ChangeNotifier {
         subtitles: licensed.subtitles,
         audioTracks: licensed.audioTracks,
         masterPlaylist: licensed.masterPlaylist,
+        obfHosts: licensed.obfHosts,
       );
     }
 
@@ -374,6 +386,9 @@ class MediaDeliveryService extends ChangeNotifier {
     return null;
   }
 
+  DownloadItem? findCompletedDownload(String movieId, {int? season, int? episode}) =>
+      _findCompletedDownload(movieId, season, episode);
+
   DownloadItem? _findCompletedDownload(String movieId, int? season, int? ep) {
     final id = (season != null && ep != null)
         ? episodeDownloadId(movieId, season, ep)
@@ -385,6 +400,71 @@ class MediaDeliveryService extends ChangeNotifier {
   String? offlineLocalPath(DownloadItem item) {
     if (!item.isComplete) return null;
     return _prefs?.getString('dl_path_${item.id}');
+  }
+
+  /// True when a completed download is still stored as a segmented HLS folder
+  /// (`index.m3u8` + `.ts` chunks) instead of a standalone `.mp4` file.
+  bool isSegmentedDownload(DownloadItem item) {
+    final path = offlineLocalPath(item);
+    if (path == null || path.isEmpty) return false;
+    return path.toLowerCase().endsWith('.m3u8');
+  }
+
+  int get segmentedDownloadCount =>
+      _downloads.where(isSegmentedDownload).length;
+
+  DownloadStorageTarget get _storageTarget => DownloadStorageTarget(
+        mode: _settings.downloadStorageMode,
+        customPath: _settings.customDownloadPath,
+        customTreeUri: _settings.customDownloadTreeUri,
+      );
+
+  /// Converts an existing segmented `.m3u8` download into a single `.mp4` file
+  /// (saved to the currently configured download location).
+  Future<bool> convertDownloadToMp4(String id) async {
+    final item = _byId(id);
+    if (item == null || !isSegmentedDownload(item)) return false;
+    final playlistPath = _prefs?.getString('dl_path_$id');
+    if (playlistPath == null || playlistPath.isEmpty) return false;
+
+    final converted = await DownloadEngine.convertSegmentedDownloadToMp4(
+      playlistPath: playlistPath,
+      id: id,
+      title: item.title,
+      seriesName: item.seriesName,
+      season: item.season,
+      episode: item.episode,
+      episodeTitle: item.episodeTitle,
+      storageTarget: _storageTarget,
+    );
+    if (converted == null || converted.isEmpty) return false;
+
+    await _persistDownloadPath(id, converted);
+    final bytes = await DownloadEngine.savedMediaBytes(converted);
+    final current = _byId(id);
+    if (current != null && bytes > 0) {
+      _updateItem(
+        id,
+        current.copyWith(
+          size: _formatBytes(bytes),
+          sizeMb: (bytes / (1024 * 1024)).ceil(),
+          downloadedBytes: bytes,
+          totalBytes: bytes,
+        ),
+      );
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// Converts all completed segmented `.m3u8` downloads on disk to `.mp4`.
+  Future<int> convertAllSegmentedToMp4() async {
+    final targets = _downloads.where(isSegmentedDownload).map((d) => d.id).toList();
+    var converted = 0;
+    for (final id in targets) {
+      if (await convertDownloadToMp4(id)) converted++;
+    }
+    return converted;
   }
 
   bool isEpisodeDownloaded(String movieId, int season, int episode) =>
@@ -414,11 +494,20 @@ class MediaDeliveryService extends ChangeNotifier {
         .length;
   }
 
+  Future<void> updateDownloadWatchProgress(String id, double progress) async {
+    final idx = _downloads.indexWhere((d) => d.id == id);
+    if (idx != -1) {
+      _downloads[idx] = _downloads[idx].copyWith(watchProgress: progress);
+      await _save();
+      notifyListeners();
+    }
+  }
+
   Future<DownloadRequest> downloadMovie(Movie movie,
       {VideoQuality? quality}) async {
     return _enqueue(
       id: movie.id,
-      movieId: movie.tmdbId.toString(),
+      movieId: (movie.tmdbId > 0 ? movie.tmdbId.toString() : movie.id),
       title: movie.title,
       imageUrl: movie.imageUrl,
       genre: movie.genreString,
@@ -440,7 +529,7 @@ class MediaDeliveryService extends ChangeNotifier {
     final id = episodeDownloadId(movie.id, season, episode);
     return _enqueue(
       id: id,
-      movieId: movie.tmdbId.toString(),
+      movieId: (movie.tmdbId > 0 ? movie.tmdbId.toString() : movie.id),
       title: '${movie.title} • S$season E$episode: $episodeTitle',
       imageUrl:
           (stillUrl != null && stillUrl.isNotEmpty) ? stillUrl : movie.imageUrl,
@@ -677,13 +766,14 @@ class MediaDeliveryService extends ChangeNotifier {
       isTV: isTv,
     );
 
-    // Resolve through the same pipeline playback uses (VixSrc → WebView → JS
-    // scraper) so a download works wherever streaming does.
+    // Resolve through the same pipeline playback uses (BingeAPI → VixSrc →
+    // WebView → JS scraper) so a download works wherever streaming does.
     ResolvedStream? stream = await _streamingService.resolveLicensedStream(
       movie,
       quality: item.quality,
       season: item.season ?? 1,
       episode: item.episode ?? 1,
+      forDownload: true,
     );
 
     // Legacy fallback: JS scraper if the shared path came back empty.
@@ -721,6 +811,9 @@ class MediaDeliveryService extends ChangeNotifier {
       streamUrl: streamUrl,
       quality: item.quality,
       headers: stream.headers,
+      obfHosts: stream.obfHosts,
+      initialMasterPlaylist: stream.masterPlaylist,
+      storageTarget: _storageTarget,
       onProgress: onProgress,
       isCancelledOrPaused: () {
         final check = _byId(id);
@@ -801,6 +894,10 @@ class MediaDeliveryService extends ChangeNotifier {
       final savedPath = _prefs?.getString('dl_path_$id');
       await _prefs?.remove('dl_path_$id');
       if (savedPath != null && savedPath.isNotEmpty && !kIsWeb) {
+        if (savedPath.startsWith('content://')) {
+          await PlatformMediaChannel.deleteSafUri(savedPath);
+          return;
+        }
         final f = io.File(savedPath);
         if (f.existsSync()) {
           f.deleteSync();

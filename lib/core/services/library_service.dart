@@ -29,10 +29,16 @@ class LibraryService extends ChangeNotifier {
   List<Movie> get history => _history;
   bool get hasHistory => _history.isNotEmpty;
 
+  static const double watchedThreshold = 0.90;
+
   // ── Continue Watching (with progress) ───────────────────────────────────────
   List<Movie> _continueWatching = [];
   List<Movie> get continueWatching => _continueWatching;
   bool get hasContinueWatching => _continueWatching.isNotEmpty;
+
+  // ── Per-item Watched & Episode Progress ─────────────────────────────────────
+  Set<String> _watchedKeys = {};
+  Map<String, double> _episodeProgress = {};
 
   String _key(String suffix) => 'library_${_profileId}_$suffix';
 
@@ -63,6 +69,8 @@ class LibraryService extends ChangeNotifier {
     _favorites = [];
     _history = [];
     _continueWatching = [];
+    _watchedKeys = {};
+    _episodeProgress = {};
     await _loadAll();
   }
 
@@ -74,17 +82,80 @@ class LibraryService extends ChangeNotifier {
     _favorites = _readList(p.getString(_key('favorites')));
     _history = _readList(p.getString(_key('history')));
     _continueWatching = _readList(p.getString(_key('continue_watching')));
+    _watchedKeys =
+        (p.getStringList(_key('watched_items')) ?? const <String>[]).toSet();
+    _episodeProgress = _readProgressMap(p.getString(_key('episode_progress')));
+
+    // Collapse any legacy per-episode duplicates so Continue Watching holds
+    // at most one card per series (keeping the most recent entry).
+    if (_dedupeContinueWatching()) {
+      await _saveContinueWatching();
+    }
 
     notifyListeners();
   }
 
-  List<Movie> _readList(String? raw) {
-    if (raw == null) return [];
+  Map<String, double> _readProgressMap(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return {};
     try {
-      final list = jsonDecode(raw) as List;
-      return list
-          .map((j) => Movie.fromJson(j as Map<String, dynamic>))
-          .toList();
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      final out = <String, double>{};
+      decoded.forEach((k, v) {
+        if (k is String && v is num) {
+          out[k] = v.toDouble().clamp(0.0, 1.0);
+        }
+      });
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  bool _dedupeContinueWatching() {
+    if (_continueWatching.length <= 1) return false;
+    final deduped = <Movie>[];
+    for (final item in _continueWatching) {
+      if (!deduped.any((existing) => _sameTitle(existing, item))) {
+        deduped.add(item);
+      }
+    }
+    if (deduped.length == _continueWatching.length) return false;
+    _continueWatching = deduped;
+    return true;
+  }
+
+  static bool _sameTitle(Movie a, Movie b) {
+    if (a.isTV != b.isTV) return false;
+    if (a.id.isNotEmpty && a.id == b.id) return true;
+    if (a.tmdbId > 0 && a.tmdbId == b.tmdbId) return true;
+    return false;
+  }
+
+  static bool _sameEpisode(Movie a, Movie b) {
+    if (!_sameTitle(a, b)) return false;
+    if (a is TVShow && b is TVShow) {
+      return a.season == b.season && a.episode == b.episode;
+    }
+    return true;
+  }
+
+  List<Movie> _readList(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      final result = <Movie>[];
+      for (final j in decoded) {
+        if (j is Map<String, dynamic>) {
+          try {
+            result.add(Movie.fromJson(j));
+          } catch (e) {
+            debugPrint('[LibraryService] Corrupt item skipped: $e');
+          }
+        }
+      }
+      return result;
     } catch (_) {
       return [];
     }
@@ -116,6 +187,38 @@ class LibraryService extends ChangeNotifier {
       _key('continue_watching'),
       jsonEncode(_continueWatching.map((m) => m.toJson()).toList()),
     );
+  }
+
+  Future<void> _saveWatchedKeys() async {
+    await _prefs?.setStringList(_key('watched_items'), _watchedKeys.toList());
+  }
+
+  Future<void> _saveEpisodeProgress() async {
+    await _prefs?.setString(
+      _key('episode_progress'),
+      jsonEncode(_episodeProgress),
+    );
+  }
+
+  List<String> _identityTokens(Movie movie) {
+    final tokens = <String>[];
+    if (movie.id.isNotEmpty && movie.id != '0') tokens.add(movie.id);
+    if (movie.tmdbId > 0) {
+      final t = '${movie.tmdbId}';
+      if (!tokens.contains(t)) tokens.add(t);
+    }
+    return tokens;
+  }
+
+  List<String> _watchedTokensFor(Movie movie, {int? season, int? episode}) {
+    final ids = _identityTokens(movie);
+    if (season != null && episode != null) {
+      return [for (final id in ids) 'tv:$id:s${season}e$episode'];
+    }
+    if (!movie.isTV) {
+      return [for (final id in ids) 'm:$id'];
+    }
+    return const [];
   }
 
   // ── Watchlist methods ───────────────────────────────────────────────────────
@@ -180,7 +283,15 @@ class LibraryService extends ChangeNotifier {
   // ── History methods ──────────────────────────────────────────────────────────
 
   Future<void> addToHistory(Movie movie) async {
-    _history.removeWhere((m) => m.id == movie.id);
+    _history.removeWhere((m) {
+      if (movie is TVShow && m is TVShow) {
+        final sameId = (m.id.isNotEmpty && m.id == movie.id) ||
+            (movie.tmdbId > 0 && m.tmdbId == movie.tmdbId);
+        return sameId && m.season == movie.season && m.episode == movie.episode;
+      }
+      return (m.id.isNotEmpty && m.id == movie.id) ||
+          (movie.tmdbId > 0 && m.tmdbId == movie.tmdbId);
+    });
     _history.insert(0, movie);
     if (_history.length > 50) {
       _history = _history.sublist(0, 50);
@@ -195,52 +306,118 @@ class LibraryService extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ── Continue Watching methods ───────────────────────────────────────────────
+  // ── Continue Watching & Watched methods ────────────────────────────────────
+
+  bool isWatched(Movie movie, {int? season, int? episode}) {
+    final tokens = _watchedTokensFor(movie, season: season, episode: episode);
+    for (final k in tokens) {
+      if (_watchedKeys.contains(k)) return true;
+    }
+    if (season != null && episode != null) {
+      for (final k in tokens) {
+        if ((_episodeProgress[k] ?? 0.0) >= watchedThreshold) return true;
+      }
+    }
+    if (movie.watchProgress != null &&
+        movie.watchProgress! >= watchedThreshold &&
+        (season == null || !movie.isTV || (movie is TVShow && movie.season == season && movie.episode == episode))) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> markWatched(
+    Movie movie, {
+    int? season,
+    int? episode,
+  }) async {
+    final effSeason = season ?? (movie is TVShow ? movie.season : null);
+    final effEpisode = episode ?? (movie is TVShow ? movie.episode : null);
+    final tokens =
+        _watchedTokensFor(movie, season: effSeason, episode: effEpisode);
+    for (final k in tokens) {
+      _watchedKeys.add(k);
+      if (effSeason != null && effEpisode != null) {
+        _episodeProgress[k] = 1.0;
+      }
+    }
+
+    _continueWatching.removeWhere((m) => _sameEpisode(m, movie));
+
+    await Future.wait([
+      _saveWatchedKeys(),
+      if (effSeason != null && effEpisode != null) _saveEpisodeProgress(),
+      _saveContinueWatching(),
+    ]);
+    notifyListeners();
+  }
 
   Future<void> updateWatchProgress(Movie movie, double progress) async {
-    final existingIndex = _continueWatching.indexWhere((m) {
-      if (m.id == movie.id) return true;
-      if (movie.tmdbId > 0 && m.tmdbId == movie.tmdbId) {
-        if (movie is TVShow && m is TVShow) {
-          return m.season == movie.season && m.episode == movie.episode;
-        }
-        return true;
-      }
-      return false;
-    });
-    final updated = movie.withProgress(progress);
-    if (existingIndex != -1) {
-      _continueWatching[existingIndex] = updated;
-      _continueWatching.removeAt(existingIndex);
-      _continueWatching.insert(0, updated);
-    } else {
-      _continueWatching.insert(0, updated);
-    }
+    final clamped = progress.clamp(0.0, 1.0);
+    // Keep at most one Continue Watching card per series (latest episode wins)
+    // and one card per movie.
+    _continueWatching.removeWhere((m) => _sameTitle(m, movie));
+    final updated = movie.withProgress(clamped);
+    _continueWatching.insert(0, updated);
     if (_continueWatching.length > 20) {
       _continueWatching = _continueWatching.sublist(0, 20);
     }
+
+    if (movie is TVShow) {
+      final tokens = _watchedTokensFor(
+        movie,
+        season: movie.season,
+        episode: movie.episode,
+      );
+      for (final k in tokens) {
+        _episodeProgress[k] = clamped;
+      }
+      await _saveEpisodeProgress();
+    }
+
     await _saveContinueWatching();
     notifyListeners();
   }
 
   double? getWatchProgress(Movie movie, {int? season, int? episode}) {
+    if (season != null && episode != null) {
+      final tokens = _watchedTokensFor(movie, season: season, episode: episode);
+      for (final k in tokens) {
+        final p = _episodeProgress[k];
+        if (p != null && p > 0) return p;
+      }
+      final cwMatch = _continueWatching.where((m) {
+        return _sameTitle(m, movie) &&
+            m is TVShow &&
+            m.season == season &&
+            m.episode == episode;
+      }).firstOrNull;
+      if (cwMatch?.watchProgress != null && cwMatch!.watchProgress! > 0) {
+        return cwMatch.watchProgress;
+      }
+      if (isWatched(movie, season: season, episode: episode)) return 1.0;
+      return (movie is TVShow &&
+              movie.season == season &&
+              movie.episode == episode)
+          ? movie.watchProgress
+          : null;
+    }
+
     if (movie.watchProgress != null && movie.watchProgress! > 0) {
       return movie.watchProgress;
     }
-    final match = _continueWatching.where((m) {
-      final matchesId =
-          m.id == movie.id || (movie.tmdbId > 0 && m.tmdbId == movie.tmdbId);
-      if (!matchesId) return false;
-      if (season != null && episode != null && m is TVShow) {
-        return m.season == season && m.episode == episode;
-      }
-      return true;
-    }).firstOrNull;
-    return match?.watchProgress;
+    final match = _continueWatching
+        .where((m) => _sameTitle(m, movie))
+        .firstOrNull;
+    if (match?.watchProgress != null && match!.watchProgress! > 0) {
+      return match.watchProgress;
+    }
+    if (!movie.isTV && isWatched(movie)) return 1.0;
+    return null;
   }
 
   Future<void> removeFromContinueWatching(Movie movie) async {
-    _continueWatching.removeWhere((m) => m.id == movie.id);
+    _continueWatching.removeWhere((m) => _sameEpisode(m, movie));
     await _saveContinueWatching();
     notifyListeners();
   }
@@ -491,9 +668,27 @@ class LibraryService extends ChangeNotifier {
       if (raw is Map) await collect(raw.cast<String, dynamic>(), true);
     }
 
+    var watchedChanged = false;
+    for (final item in remote) {
+      final tokens = item is TVShow
+          ? _watchedTokensFor(item, season: item.season, episode: item.episode)
+          : _watchedTokensFor(item);
+      for (final k in tokens) {
+        if (_watchedKeys.add(k)) watchedChanged = true;
+        if (item is TVShow) _episodeProgress[k] = 1.0;
+      }
+    }
+    if (watchedChanged) {
+      await _saveWatchedKeys();
+      await _saveEpisodeProgress();
+    }
+
     final known = _history.map((m) => m.id).toSet();
     final incoming = remote.where((m) => !known.contains(m.id)).toList();
-    if (incoming.isEmpty) return;
+    if (incoming.isEmpty) {
+      if (watchedChanged) notifyListeners();
+      return;
+    }
     _history = [..._history, ...incoming];
     if (_history.length > 50) _history = _history.sublist(0, 50);
     await _saveHistory();
@@ -600,6 +795,8 @@ class LibraryService extends ChangeNotifier {
     _favorites.clear();
     _history.clear();
     _continueWatching.clear();
+    _watchedKeys.clear();
+    _episodeProgress.clear();
 
     final p = _prefs;
     if (p != null) {
@@ -607,6 +804,8 @@ class LibraryService extends ChangeNotifier {
       await p.remove(_key('favorites'));
       await p.remove(_key('history'));
       await p.remove(_key('continue_watching'));
+      await p.remove(_key('watched_items'));
+      await p.remove(_key('episode_progress'));
     }
 
     notifyListeners();

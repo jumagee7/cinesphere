@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../core/models/movie.dart';
 import '../../core/services/media_delivery_service.dart';
@@ -12,6 +13,7 @@ import '../settings/diagnostics_screen.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/tv_focus.dart';
+import '../../shared/widgets/cine_spinner.dart';
 import 'video_player_screen.dart';
 
 class StreamLoadingScreen extends StatefulWidget {
@@ -37,6 +39,8 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
   String? _error;
   String _statusText = 'Preparing stream…';
   int _providerIndex = 0;
+  int _autoRetryCount = 0;
+  static const int _maxAutoRetries = 2;
 
   static const List<String> _providerNames = [
     'Source 1',
@@ -47,11 +51,17 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
   @override
   void initState() {
     super.initState();
+    try {
+      WakelockPlus.enable();
+    } catch (_) {}
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     WidgetsBinding.instance.addPostFrameCallback((_) => _resolve());
   }
 
-  Future<void> _resolve() async {
+  Future<void> _resolve({bool isManualRetry = false}) async {
+    if (isManualRetry) {
+      _autoRetryCount = 0;
+    }
     if (!mounted) return;
     setState(() {
       _hasError = false;
@@ -61,7 +71,7 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
     });
 
     _log('Starting stream resolution for "${widget.movie.title}" '
-        'tmdbId=${widget.movie.tmdbId}');
+        'tmdbId=${widget.movie.tmdbId} (autoRetry=$_autoRetryCount/$_maxAutoRetries)');
 
     // Rotate the status text every ~8 s so users know progress.
     final ticker = _startStatusTicker();
@@ -151,6 +161,20 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
       _pushVideoPlayerScreen(settings, source);
     } catch (e, st) {
       ticker.cancel();
+      if (!mounted) return;
+      if (_autoRetryCount < _maxAutoRetries) {
+        _autoRetryCount++;
+        _log('⚠️ Stream resolution failed ($e) — auto-retrying ($_autoRetryCount/$_maxAutoRetries)…',
+            level: LogLevel.warning);
+        setState(() {
+          _statusText = 'Reconnecting to stream…';
+        });
+        await Future<void>.delayed(Duration(milliseconds: 600 * _autoRetryCount));
+        if (mounted) {
+          _resolve();
+          return;
+        }
+      }
       _log('❌ Stream resolution failed: $e', level: LogLevel.error);
       DiagnosticService.instance.error(
         'StreamLoading',
@@ -181,6 +205,7 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
           subtitles: source.subtitles,
           audioTracks: source.audioTracks,
           masterPlaylist: source.masterPlaylist,
+          obfHosts: source.obfHosts,
           isTrailer: widget.isTrailer,
           theme: CinePlayerTheme(
             autoPlay: settings.autoPlay,
@@ -245,6 +270,8 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
               child: CachedNetworkImage(
                 imageUrl: movie.backdropUrl,
                 fit: BoxFit.cover,
+                memCacheWidth: 1280,
+                maxWidthDiskCache: 1280,
                 errorWidget: (_, __, ___) => const SizedBox.shrink(),
               ),
             ),
@@ -268,7 +295,7 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
             child: Align(
               alignment: Alignment.topLeft,
               child: TvFocusable(
-                autofocus: true,
+                autofocus: !_hasError,
                 onSelect: () => Navigator.of(context).pop(),
                 semanticLabel: 'Go back',
                 scale: 1.06,
@@ -293,13 +320,10 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const SizedBox(
-          width: 44,
-          height: 44,
-          child: CircularProgressIndicator(
-            strokeWidth: 3,
-            valueColor: AlwaysStoppedAnimation(AppColors.secondary),
-          ),
+        const CineSpinner(
+          size: 46,
+          strokeWidth: 3.4,
+          color: AppColors.secondary,
         ),
         const SizedBox(height: 20),
         // Live status line
@@ -372,28 +396,37 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            OutlinedButton.icon(
-              onPressed: () => Navigator.of(context).pop(),
-              icon: const Icon(Icons.arrow_back_rounded),
-              label: const Text('Go Back'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white,
-                side: const BorderSide(color: Colors.white24),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+            TvFocusable(
+              onSelect: () => Navigator.of(context).pop(),
+              borderRadius: 12,
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.arrow_back_rounded),
+                label: const Text('Go Back'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white24),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
               ),
             ),
             const SizedBox(width: 12),
-            FilledButton.icon(
-              onPressed: _resolve,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Retry'),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.secondary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+            TvFocusable(
+              autofocus: true,
+              onSelect: () => _resolve(isManualRetry: true),
+              borderRadius: 12,
+              child: FilledButton.icon(
+                onPressed: () => _resolve(isManualRetry: true),
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Retry'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.secondary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
               ),
             ),
@@ -403,37 +436,52 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            TextButton.icon(
-              onPressed: () {
+            TvFocusable(
+              onSelect: () {
                 Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => const DiagnosticsScreen(),
                   ),
                 );
               },
-              icon: const Icon(Icons.bug_report_rounded,
-                  size: 16, color: AppColors.secondary),
-              label: const Text(
-                'View Diagnostic Logs',
-                style: TextStyle(
-                  color: AppColors.secondary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
+              borderRadius: 8,
+              child: TextButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const DiagnosticsScreen(),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.bug_report_rounded,
+                    size: 16, color: AppColors.secondary),
+                label: const Text(
+                  'View Diagnostic Logs',
+                  style: TextStyle(
+                    color: AppColors.secondary,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ),
             const SizedBox(width: 8),
-            TextButton.icon(
-              onPressed: () =>
+            TvFocusable(
+              onSelect: () =>
                   DiagnosticService.instance.copyReportToClipboard(context),
-              icon: const Icon(Icons.copy_rounded,
-                  size: 16, color: Colors.white70),
-              label: const Text(
-                'Copy Logs',
-                style: TextStyle(
-                  color: Colors.white70,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
+              borderRadius: 8,
+              child: TextButton.icon(
+                onPressed: () =>
+                    DiagnosticService.instance.copyReportToClipboard(context),
+                icon: const Icon(Icons.copy_rounded,
+                    size: 16, color: Colors.white70),
+                label: const Text(
+                  'Copy Logs',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ),

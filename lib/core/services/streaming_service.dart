@@ -1,12 +1,13 @@
 import 'dart:async';
 
 import '../models/movie.dart';
+import 'bingeapi_resolver_service.dart';
+import 'diagnostic_service.dart';
+import 'js_scraper_bridge.dart';
 import 'settings_service.dart';
 import 'stream_resolver_service.dart';
-import 'vixsrc_resolver_service.dart';
-import 'js_scraper_bridge.dart';
-import 'diagnostic_service.dart';
 import 'tmdb_service.dart';
+import 'vixsrc_resolver_service.dart';
 
 /// Service responsible for resolving remote streaming sources for movies & TV series.
 class StreamingService {
@@ -23,8 +24,13 @@ class StreamingService {
     JsScraperBridge.loadPlugin();
   }
 
-  static String _cacheKey(Movie movie, int? season, int? episode) =>
-      '${movie.tmdbId}|${movie.isTV ? 'tv' : 'movie'}|${season ?? 0}|${episode ?? 0}';
+  static String _cacheKey(
+    Movie movie,
+    int? season,
+    int? episode,
+    bool forDownload,
+  ) =>
+      '${movie.tmdbId}|${movie.isTV ? 'tv' : 'movie'}|${season ?? 0}|${episode ?? 0}|${forDownload ? 'dl' : 'play'}';
 
   static ResolvedStream _remember(
     bool useCache,
@@ -48,14 +54,17 @@ class StreamingService {
     int? episode,
     List<String> excludeUrls = const [],
     int startProviderIndex = 0,
+    bool forDownload = false,
   }) async {
-    if (movie.tmdbId <= 0) {
+    final tmdbId =
+        movie.tmdbId > 0 ? movie.tmdbId : (int.tryParse(movie.id) ?? 0);
+    if (tmdbId <= 0) {
       _dlog('⚠️ tmdbId is 0 for "${movie.title}"');
       return null;
     }
 
     final useCache = excludeUrls.isEmpty && startProviderIndex == 0;
-    final cacheKey = _cacheKey(movie, season, episode);
+    final cacheKey = _cacheKey(movie, season, episode, forDownload);
     if (useCache) {
       final hit = _cache[cacheKey];
       if (hit != null && DateTime.now().isBefore(hit.expiresAt)) {
@@ -66,11 +75,34 @@ class StreamingService {
       _cache.remove(cacheKey);
     }
 
-    // 1. Direct high-speed HTTP resolver (VixSrc) — resolves instantly in ~500ms
-    // without WebView overhead, without ad popups, across all platforms (Android/TV/Web/Desktop).
+    // 1. Primary direct HTTP resolver (BingeAPI) — multi-server (4K/1080p)
+    //    with built-in subtitles, audio renditions, and verified HLS manifests.
+    try {
+      final bingeStream = await BingeApiResolverService.resolve(
+        tmdbId: tmdbId,
+        isTV: movie.isTV,
+        season: season ?? 1,
+        episode: episode ?? 1,
+        excludeUrls: excludeUrls,
+        startProviderIndex: startProviderIndex,
+        forDownload: forDownload,
+      );
+      if (bingeStream != null &&
+          bingeStream.url.isNotEmpty &&
+          !excludeUrls.contains(bingeStream.url)) {
+        _dlog('⚡ Stream resolved via BingeAPI: ${bingeStream.url}',
+            level: LogLevel.success);
+        return _remember(useCache, cacheKey, bingeStream);
+      }
+    } catch (e) {
+      _dlog('BingeAPI resolver failed, trying VixSrc: $e',
+          level: LogLevel.warning);
+    }
+
+    // 2. Secondary direct HTTP resolver (VixSrc) — fast fallback without WebView.
     try {
       final directStream = await VixsrcResolverService.resolve(
-        tmdbId: movie.tmdbId,
+        tmdbId: tmdbId,
         isTV: movie.isTV,
         season: season ?? 1,
         episode: episode ?? 1,
@@ -83,26 +115,28 @@ class StreamingService {
         return _remember(useCache, cacheKey, directStream);
       }
     } catch (e) {
-      _dlog('VixSrc direct resolver failed, trying fallback: $e',
+      _dlog('VixSrc direct resolver failed, trying WebView fallback: $e',
           level: LogLevel.warning);
     }
 
-    // Resolve the IMDb id only for the WebView fallback — VixSrc keys off the
-    // TMDB id, so the extra details round trip is skipped on the fast path.
+    // Resolve the IMDb id only for the WebView fallback — direct resolvers key
+    // off the TMDB id, so the extra details round trip is skipped on the fast path.
     String? imdbId = movie.imdbId;
     if (imdbId == null || imdbId.isEmpty) {
       try {
         final details = movie.isTV
-            ? await TmdbService.getTVDetails(movie.tmdbId)
-            : await TmdbService.getMovieDetails(movie.tmdbId);
-        imdbId = (details?['imdb_id'] ?? details?['external_ids']?['imdb_id']) as String?;
+            ? await TmdbService.getTVDetails(tmdbId)
+            : await TmdbService.getMovieDetails(tmdbId);
+        imdbId = (details?['imdb_id'] ??
+            details?['external_ids']?['imdb_id']) as String?;
       } catch (_) {}
     }
 
-    // 2. WebView interceptor — fallback for titles not in VixSrc catalog.
-    _dlog('Calling StreamResolverService for tmdbId=${movie.tmdbId} imdbId=$imdbId startIdx=$startProviderIndex');
+    // 3. WebView interceptor — fallback for titles not in BingeAPI/VixSrc.
+    _dlog(
+        'Calling StreamResolverService for tmdbId=$tmdbId imdbId=$imdbId startIdx=$startProviderIndex');
     final stream = await StreamResolverService.resolve(
-      tmdbId: movie.tmdbId,
+      tmdbId: tmdbId,
       imdbId: imdbId,
       isTV: movie.isTV,
       season: season ?? 1,
@@ -113,15 +147,16 @@ class StreamingService {
       startProviderIndex: startProviderIndex,
     );
     if (stream != null && stream.url.isNotEmpty) {
-      _dlog('⚡ Stream resolved via WebView interceptor: ${stream.url}', level: LogLevel.success);
+      _dlog('⚡ Stream resolved via WebView interceptor: ${stream.url}',
+          level: LogLevel.success);
       return _remember(useCache, cacheKey, stream);
     }
 
-    // 3. JS Scraper fallback — used when WebView finds nothing (web platform,
+    // 4. JS Scraper fallback — used when WebView finds nothing (web platform,
     //    region-blocked providers, or all providers timed out).
     try {
       final scraperStreams = await JsScraperBridge.getStreams(
-        movie.tmdbId,
+        tmdbId,
         title: movie.title,
         isTV: movie.isTV,
         season: season ?? 1,
@@ -129,7 +164,8 @@ class StreamingService {
       );
       for (final s in scraperStreams) {
         if (s.url.isNotEmpty && !excludeUrls.contains(s.url)) {
-          _dlog('⚡ Stream resolved via JS Scraper fallback: ${s.url}', level: LogLevel.success);
+          _dlog('⚡ Stream resolved via JS Scraper fallback: ${s.url}',
+              level: LogLevel.success);
           return _remember(useCache, cacheKey, s);
         }
       }

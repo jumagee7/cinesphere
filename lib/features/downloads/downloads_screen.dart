@@ -10,6 +10,7 @@ import '../../core/services/settings_service.dart';
 import '../../core/services/video_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/download_location_sheet.dart';
 import '../../shared/widgets/tv_focus.dart';
 import '../player/video_player_screen.dart';
 
@@ -36,6 +37,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   _BrowseLevel _level = _BrowseLevel.root;
   String? _showName;
   int? _seasonNumber;
+  bool _convertingSegments = false;
 
   @override
   void initState() {
@@ -434,14 +436,39 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     LibraryService library,
     MediaDeliveryService delivery,
   ) {
+    final movie = _movieForItem(item);
+    final rawProgress = item.watchProgress ??
+        library.getWatchProgress(
+          movie,
+          season: item.season,
+          episode: item.episode,
+        );
+    final watched = library.isWatched(
+          movie,
+          season: item.season,
+          episode: item.episode,
+        ) ||
+        (rawProgress != null && rawProgress >= LibraryService.watchedThreshold);
+
     return _DownloadItemCard(
       key: ValueKey(item.id),
       item: item,
-      watchProgress: library.getWatchProgress(
-        _movieForItem(item),
-        season: item.season,
-        episode: item.episode,
-      ),
+      watchProgress: watched ? 1.0 : rawProgress,
+      isSegmented: delivery.isSegmentedDownload(item),
+      onConvertToMp4: () async {
+        final ok = await delivery.convertDownloadToMp4(item.id);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ok
+                  ? 'Converted "${item.title}" to MP4'
+                  : 'Could not convert "${item.title}" to MP4 on this device',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      },
       onPlay: () => _playDownload(item, playlist: playlist),
       onDelete: () => _confirmDelete(delivery, item),
     );
@@ -499,7 +526,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   /// Rebuilds the catalog model behind a download so the player can persist
   /// progress and resume it through [LibraryService].
   Movie _movieForItem(DownloadItem item) {
-    final tmdbId = int.tryParse(item.movieId) ?? 0;
+    var rawId = item.movieId;
+    if (rawId.isEmpty || rawId == '0') {
+      rawId = item.id.split('_s')[0];
+    }
+    final tmdbId = int.tryParse(rawId) ?? int.tryParse(item.movieId) ?? 0;
     final genres = item.genre
         .split('•')
         .map((g) => g.trim())
@@ -508,12 +539,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final badges = item.badge.isEmpty ? const <String>[] : [item.badge];
     if (item.season != null && item.episode != null) {
       return TVShow(
-        id: item.movieId,
+        id: rawId,
         tmdbId: tmdbId,
-        title: item.seriesName ?? item.title,
+        title: item.seriesName ?? item.title.split(' • S')[0],
         description: '',
         imageUrl: item.imageUrl,
-        backdropUrl: '',
+        backdropUrl: item.imageUrl,
         rating: 0,
         duration: item.duration,
         genres: genres,
@@ -523,21 +554,23 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         season: item.season!,
         episode: item.episode!,
         episodeTitle: item.episodeTitle ?? '',
+        watchProgress: item.watchProgress,
       );
     }
     return Movie(
-      id: item.movieId,
+      id: rawId,
       tmdbId: tmdbId,
       title: item.title,
       description: '',
       imageUrl: item.imageUrl,
-      backdropUrl: '',
+      backdropUrl: item.imageUrl,
       rating: 0,
       duration: item.duration,
       genres: genres,
       badges: badges,
       year: 0,
       ageRating: '',
+      watchProgress: item.watchProgress,
     );
   }
 
@@ -729,6 +762,115 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                 ),
               ],
             ),
+            const SizedBox(height: 10),
+            InkWell(
+              onTap: () => showDownloadLocationSheet(context),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.folder_outlined,
+                        size: 16, color: AppColors.primaryLight),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Save folder: ${settings.downloadLocationSummary}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.metadata.copyWith(
+                          fontSize: 11.5,
+                          color: AppColors.onSurface,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      'Change',
+                      style: AppTheme.badge.copyWith(
+                        fontSize: 11,
+                        color: AppColors.primaryLight,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (delivery.segmentedDownloadCount > 0) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppColors.primaryLight.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.movie_creation_outlined,
+                        size: 16, color: AppColors.primaryLight),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${delivery.segmentedDownloadCount} download(s) saved as segments',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.metadata.copyWith(
+                          fontSize: 11.5,
+                          color: AppColors.onSurface,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _convertingSegments
+                          ? null
+                          : () async {
+                              setState(() => _convertingSegments = true);
+                              try {
+                                final count =
+                                    await delivery.convertAllSegmentedToMp4();
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      count > 0
+                                          ? 'Converted $count download(s) to MP4'
+                                          : 'Segment conversion is available on Android devices',
+                                    ),
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                              } finally {
+                                if (mounted) {
+                                  setState(() => _convertingSegments = false);
+                                }
+                              }
+                            },
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: Text(
+                        _convertingSegments ? 'Converting…' : 'Convert to MP4',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -931,6 +1073,8 @@ class _SectionHeader extends StatelessWidget {
 class _DownloadItemCard extends StatelessWidget {
   final DownloadItem item;
   final double? watchProgress;
+  final bool isSegmented;
+  final VoidCallback? onConvertToMp4;
   final VoidCallback? onPlay;
   final VoidCallback? onPause;
   final VoidCallback? onResume;
@@ -941,6 +1085,8 @@ class _DownloadItemCard extends StatelessWidget {
     super.key,
     required this.item,
     this.watchProgress,
+    this.isSegmented = false,
+    this.onConvertToMp4,
     this.onPlay,
     this.onPause,
     this.onResume,
@@ -955,6 +1101,10 @@ class _DownloadItemCard extends StatelessWidget {
     final isPaused = item.status == DownloadStatus.paused;
     final isFailed = item.status == DownloadStatus.failed;
     final isComplete = item.isComplete;
+    final isWatched = isComplete &&
+        watchProgress != null &&
+        watchProgress! >= LibraryService.watchedThreshold;
+    const watchedGreen = Color(0xFF4ADE80);
 
     // Enter on the card does the one obvious thing for its status, so the
     // remote has a single stop per row instead of landing on a small icon.
@@ -993,27 +1143,48 @@ class _DownloadItemCard extends StatelessWidget {
                   child: Row(
                     children: [
                       // Poster / still
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: SizedBox(
-                          width: 54,
-                          height: 76,
-                          child: item.imageUrl.isNotEmpty
-                              ? Image.network(
-                                  item.imageUrl,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => Container(
-                                    color: AppColors.surfaceContainerHigh,
-                                    child: const Icon(Icons.movie_rounded,
-                                        color: AppColors.onSurfaceVariant),
-                                  ),
-                                )
-                              : Container(
-                                  color: AppColors.surfaceContainerHigh,
-                                  child: const Icon(Icons.movie_rounded,
-                                      color: AppColors.onSurfaceVariant),
+                      Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: SizedBox(
+                              width: 54,
+                              height: 76,
+                              child: item.imageUrl.isNotEmpty
+                                  ? Image.network(
+                                      item.imageUrl,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => Container(
+                                        color: AppColors.surfaceContainerHigh,
+                                        child: const Icon(Icons.movie_rounded,
+                                            color: AppColors.onSurfaceVariant),
+                                      ),
+                                    )
+                                  : Container(
+                                      color: AppColors.surfaceContainerHigh,
+                                      child: const Icon(Icons.movie_rounded,
+                                          color: AppColors.onSurfaceVariant),
+                                    ),
+                            ),
+                          ),
+                          if (isWatched)
+                            Positioned(
+                              top: 4,
+                              right: 4,
+                              child: Container(
+                                padding: const EdgeInsets.all(2),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.78),
+                                  shape: BoxShape.circle,
                                 ),
-                        ),
+                                child: const Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 14,
+                                  color: watchedGreen,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       const SizedBox(width: 12),
 
@@ -1109,23 +1280,46 @@ class _DownloadItemCard extends StatelessWidget {
                                 ClipRRect(
                                   borderRadius: BorderRadius.circular(3),
                                   child: LinearProgressIndicator(
-                                    value: watchProgress,
+                                    value: isWatched ? 1.0 : watchProgress,
                                     minHeight: 3,
                                     backgroundColor:
                                         AppColors.surfaceContainerHighest,
-                                    valueColor: const AlwaysStoppedAnimation(
-                                        AppColors.secondary),
+                                    valueColor: AlwaysStoppedAnimation(
+                                        isWatched
+                                            ? watchedGreen
+                                            : AppColors.secondary),
                                   ),
                                 ),
                                 const SizedBox(height: 3),
-                                Text(
-                                  '${(watchProgress! * 100).round()}% watched  •  Resumes here',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppTheme.metadata.copyWith(
-                                    fontSize: 10,
-                                    color: AppColors.secondary,
-                                  ),
+                                Row(
+                                  children: [
+                                    if (isWatched) ...[
+                                      const Icon(
+                                        Icons.check_circle_rounded,
+                                        size: 12,
+                                        color: watchedGreen,
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        isWatched
+                                            ? 'Watched  •  Tap to rewatch'
+                                            : '${(watchProgress! * 100).round()}% watched  •  Resumes here',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppTheme.metadata.copyWith(
+                                          fontSize: 10,
+                                          color: isWatched
+                                              ? watchedGreen
+                                              : AppColors.secondary,
+                                          fontWeight: isWatched
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ] else if (isFailed) ...[
@@ -1159,13 +1353,22 @@ class _DownloadItemCard extends StatelessWidget {
 
               // Actions cleanly contained inside the card
               if (isComplete) ...[
+                if (isSegmented && onConvertToMp4 != null)
+                  _action(
+                    icon: const Icon(Icons.transform_rounded,
+                        color: AppColors.primaryLight, size: 20),
+                    onPressed: onConvertToMp4,
+                    tooltip: 'Convert segments to MP4',
+                  ),
                 _action(
                   icon: const Icon(Icons.play_circle_fill_rounded,
                       color: AppColors.secondary, size: 32),
                   onPressed: onPlay,
-                  tooltip: watchProgress != null && watchProgress! > 0.01
-                      ? 'Resume'
-                      : 'Play offline',
+                  tooltip: isWatched
+                      ? 'Watch again'
+                      : (watchProgress != null && watchProgress! > 0.01
+                          ? 'Resume'
+                          : 'Play offline'),
                 ),
                 _action(
                   icon: const Icon(Icons.delete_outline_rounded,

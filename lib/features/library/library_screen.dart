@@ -343,6 +343,11 @@ class _PosterGridItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isWatched = context.select((LibraryService l) => l.isWatched(movie));
+    final watchProgress =
+        context.select((LibraryService l) => l.getWatchProgress(movie));
+    const watchedGreen = Color(0xFF4ADE80);
+
     void open() {
       HapticFeedback.lightImpact();
       Navigator.push(
@@ -393,6 +398,52 @@ class _PosterGridItem extends StatelessWidget {
                           child: Text(
                             'TV',
                             style: AppTheme.badge.copyWith(fontSize: 9),
+                          ),
+                        ),
+                      ),
+                    if (isWatched)
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.78),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.check_circle_rounded,
+                                  size: 10, color: watchedGreen),
+                              SizedBox(width: 3),
+                              Text(
+                                'Watched',
+                                style: TextStyle(
+                                  color: watchedGreen,
+                                  fontSize: 8,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (isWatched ||
+                        (watchProgress != null && watchProgress > 0.01))
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          value: isWatched
+                              ? 1.0
+                              : watchProgress!.clamp(0.0, 1.0),
+                          minHeight: 3,
+                          backgroundColor: Colors.black.withValues(alpha: 0.4),
+                          valueColor: AlwaysStoppedAnimation(
+                            isWatched ? watchedGreen : AppColors.secondary,
                           ),
                         ),
                       ),
@@ -500,7 +551,9 @@ class _ContinueWatchingListItem extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  movie.genreString,
+                                  movie is TVShow
+                                      ? (movie as TVShow).episodeLabel
+                                      : movie.genreString,
                                   style:
                                       AppTheme.metadata.copyWith(fontSize: 11),
                                   maxLines: 1,

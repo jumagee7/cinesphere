@@ -182,4 +182,67 @@ void main() {
       lessThan(tester.getTopLeft(find.text('Sicario')).dy),
     );
   });
+
+  testWidgets('downloads shows save location switcher and segmented MP4 banner',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    SharedPreferences.setMockInitialValues({
+      'dl_path_501':
+          '/storage/emulated/0/Download/Vyro/.staging/Segmented Film/index.m3u8',
+      'dl_path_502':
+          '/storage/emulated/0/Download/Vyro/Movies/Muxed Film.mp4',
+      'media_delivery_queue_v1': jsonEncode([
+        _item(
+          id: '501',
+          movieId: '501',
+          title: 'Segmented Film',
+        ),
+        _item(
+          id: '502',
+          movieId: '502',
+          title: 'Muxed Film',
+        ),
+      ]),
+    });
+
+    final settings = SettingsService();
+    final delivery = MediaDeliveryService(settings);
+    final library = LibraryService();
+    await settings.initialize();
+    await delivery.initialize();
+    await library.initialize();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: settings),
+          ChangeNotifierProvider.value(value: delivery),
+          ChangeNotifierProvider.value(value: library),
+        ],
+        child: const MaterialApp(home: DownloadsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Save folder:'), findsOneWidget);
+    expect(find.text('1 download(s) saved as segments'), findsOneWidget);
+    expect(find.text('Convert to MP4'), findsOneWidget);
+
+    await tester.tap(find.text('Change'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Download Save Location'), findsOneWidget);
+    expect(find.text("App's Folder"), findsOneWidget);
+    expect(find.text('Downloads Folder'), findsOneWidget);
+    expect(find.text('Specified Folder'), findsOneWidget);
+
+    await tester.tap(find.text("App's Folder"));
+    await tester.pumpAndSettle();
+
+    expect(settings.downloadStorageMode, DownloadStorageMode.appFolder);
+    expect(find.textContaining('App Folder (Private)'), findsOneWidget);
+  });
 }

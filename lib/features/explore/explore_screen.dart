@@ -31,11 +31,12 @@ class ExploreScreen extends StatefulWidget {
   State<ExploreScreen> createState() => _ExploreScreenState();
 }
 
-class _ExploreScreenState extends State<ExploreScreen> {
+class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
   late final FocusNode _searchFocusNode;
   String _query = '';
   late String _activeCategory;
+  bool _isEditing = false;
 
   // Every name here must exist in TmdbService.genreNameToId, otherwise
   // MovieProvider.loadGenre resolves to no TMDB genre id and shows an empty
@@ -136,6 +137,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _activeCategory = widget.initialCategory;
     _searchFocusNode = FocusNode()
       ..onKeyEvent = _onSearchArrow
@@ -149,49 +151,24 @@ class _ExploreScreenState extends State<ExploreScreen> {
     });
   }
 
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    final bottomInset = MediaQuery.maybeOf(context)?.viewInsets.bottom ?? 0;
+    if (bottomInset == 0 && _isEditing) {
+      setState(() => _isEditing = false);
+    }
+  }
+
   /// The search bar is a text field, not a card, so it has no focus ring of its
   /// own — on a TV the caret alone is invisible and the D-pad looks like it lost
   /// its way. Rebuild so the outline below can light up with it.
   void _onSearchFocusChanged() {
     if (!mounted) return;
+    if (!_searchFocusNode.hasFocus && _isEditing) {
+      _isEditing = false;
+    }
     setState(() {});
-    // On TV the virtual keyboard needs app focus released so it can capture
-    // key events. We unfocus the field, let the OS IME open (which is what
-    // actually takes input), and re-request focus once the keyboard is gone.
-    if (_searchFocusNode.hasFocus &&
-        context.read<SettingsService>().useTvLayout) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        // Release focus so the OS IME can own the keyboard.
-        _searchFocusNode.unfocus();
-        _showTvKeyboard();
-        // Watch for the keyboard to dismiss and re-claim focus then.
-        _listenForKeyboardDismiss();
-      });
-    }
-  }
-
-  /// Polls `MediaQuery.viewInsets.bottom` once a frame until the keyboard has
-  /// closed, then gives focus back to the search field so D-pad arrows work.
-  void _listenForKeyboardDismiss() {
-    bool keyboardWasOpen = false;
-    void check(Duration _) {
-      if (!mounted) return;
-      final keyboardOpen =
-          MediaQuery.of(context).viewInsets.bottom > 50;
-      if (keyboardOpen) {
-        keyboardWasOpen = true;
-      } else if (keyboardWasOpen) {
-        // Keyboard just closed — take focus back for arrow-key navigation.
-        if (!_searchFocusNode.hasFocus) {
-          _searchFocusNode.requestFocus();
-        }
-        return; // stop scheduling
-      }
-      WidgetsBinding.instance.addPostFrameCallback(check);
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback(check);
   }
 
   void _showTvKeyboard() {
@@ -203,23 +180,59 @@ class _ExploreScreenState extends State<ExploreScreen> {
     );
   }
 
-  /// A text field answers the arrow keys itself — they move the caret — and it
-  /// answers them before any app-level shortcut runs, so a remote pressed at
-  /// the search bar could never leave it. Handled on the node so the D-pad
-  /// wins once there's nothing left to edit.
+  void _hideTvKeyboard() {
+    if (!mounted) return;
+    unawaited(
+      SystemChannels.textInput.invokeMethod<void>('TextInput.hide').catchError(
+            (_) {},
+          ),
+    );
+  }
+
+  /// Handles remote navigation and virtual keyboard typing without focus collision.
   KeyEventResult _onSearchArrow(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    // OK on a remote arrives as `select`, which the app maps to ActivateIntent —
-    // an intent the text field has no action for, so the press would vanish.
-    // Use it to (re)raise the IME; that is the only "start typing" gesture a
-    // D-pad has.
+
+    // ── When in editing mode (virtual keyboard is active) ───────────────────
+    if (_isEditing) {
+      // Remote Back / Escape exits editing mode and dismisses the keyboard
+      if (event.logicalKey == LogicalKeyboardKey.escape ||
+          event.logicalKey == LogicalKeyboardKey.goBack) {
+        setState(() => _isEditing = false);
+        _hideTvKeyboard();
+        return KeyEventResult.handled;
+      }
+
+      // Pass D-pad arrows, Select, and Enter to the Android platform / IME
+      // so the user can navigate and type on the virtual keyboard.
+      // skipRemainingHandlers ensures Flutter shortcuts/traversal don't steal them.
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp ||
+          event.logicalKey == LogicalKeyboardKey.arrowDown ||
+          event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+          event.logicalKey == LogicalKeyboardKey.arrowRight ||
+          event.logicalKey == LogicalKeyboardKey.select ||
+          event.logicalKey == LogicalKeyboardKey.enter ||
+          event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+          event.logicalKey == LogicalKeyboardKey.gameButtonA) {
+        return KeyEventResult.skipRemainingHandlers;
+      }
+
+      return KeyEventResult.ignored;
+    }
+
+    // ── When in navigation mode (browsing with D-pad) ────────────────────────
+    // Enter / Select enters editing mode and shows the virtual keyboard
     if (event.logicalKey == LogicalKeyboardKey.select ||
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter ||
         event.logicalKey == LogicalKeyboardKey.gameButtonA) {
+      setState(() => _isEditing = true);
       _showTvKeyboard();
       return KeyEventResult.handled;
     }
+
     final direction = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowUp => TraversalDirection.up,
       LogicalKeyboardKey.arrowDown => TraversalDirection.down,
@@ -279,6 +292,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _searchFocusNode.dispose();
     _searchController.dispose();
     for (final node in _categoryNodes.values) {
@@ -508,7 +522,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
                       color: _searchFocusNode.hasFocus
-                          ? AppColors.white
+                          ? (_isEditing ? AppColors.secondary : AppColors.white)
                           : _query.isNotEmpty
                               ? AppColors.primary
                               : Colors.transparent,
@@ -525,6 +539,16 @@ class _ExploreScreenState extends State<ExploreScreen> {
                         child: TextField(
                           controller: _searchController,
                           focusNode: _searchFocusNode,
+                          textInputAction: TextInputAction.search,
+                          onTap: () {
+                            if (!_isEditing) setState(() => _isEditing = true);
+                            _showTvKeyboard();
+                          },
+                          onSubmitted: (v) {
+                            setState(() => _isEditing = false);
+                            _hideTvKeyboard();
+                            context.read<MovieProvider>().search(v);
+                          },
                           onChanged: (v) {
                             setState(() => _query = v);
                             context.read<MovieProvider>().search(v);
@@ -810,3 +834,4 @@ class _SearchResultCard extends StatelessWidget {
     );
   }
 }
+

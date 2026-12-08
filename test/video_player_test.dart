@@ -14,6 +14,7 @@ import 'package:cinesphere/core/services/library_service.dart';
 import 'package:cinesphere/core/services/media_delivery_service.dart';
 import 'package:cinesphere/core/services/settings_service.dart';
 import 'package:cinesphere/features/player/video_player_screen.dart';
+import 'package:cinesphere/shared/widgets/cine_spinner.dart';
 
 /// Minimal video platform: creation completes instantly with a 1920x1080,
 /// 42-minute asset, and buffering events can be pushed from the test.
@@ -177,7 +178,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('Loading video…'), findsOneWidget);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(CineSpinner), findsOneWidget);
 
       await settle(tester);
       expect(find.text('Loading video…'), findsNothing);
@@ -241,7 +242,7 @@ void main() {
 
       // Initialized: no loading placeholder left behind.
       expect(find.text('Loading video…'), findsNothing);
-      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(CineSpinner), findsNothing);
 
       platform.controllerFor(1).add(VideoEvent(
             eventType: VideoEventType.bufferingStart,
@@ -251,7 +252,7 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(CineSpinner), findsOneWidget);
       expect(find.text('Carrie'), findsOneWidget);
 
       platform.controllerFor(1).add(VideoEvent(
@@ -260,10 +261,51 @@ void main() {
             size: const Size(1920, 1080),
           ));
       await tester.pump();
-      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(CineSpinner), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 2));
     });
+  });
+
+  testWidgets('NextEpisodeHud renders compact layout and handles Play/Dismiss',
+      (tester) async {
+    var played = false;
+    var dismissed = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          backgroundColor: Colors.black,
+          body: Align(
+            alignment: Alignment.bottomRight,
+            child: NextEpisodeHud(
+              season: 2,
+              episode: 4,
+              episodeTitle: 'The Finale',
+              countdownSeconds: 6,
+              maxCountdownSeconds: 8,
+              onPlayNow: () => played = true,
+              onDismiss: () => dismissed = true,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('UP NEXT · 6s'), findsOneWidget);
+    expect(find.text('S2 E4 · The Finale'), findsOneWidget);
+    expect(find.text('Play'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+    final size = tester.getSize(find.byType(NextEpisodeHud));
+    expect(size.width, lessThanOrEqualTo(304));
+    expect(size.height, lessThanOrEqualTo(68));
+
+    await tester.tap(find.text('Play'));
+    expect(played, isTrue);
+
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    expect(dismissed, isTrue);
   });
 }

@@ -330,50 +330,74 @@ class Movie {
 
   factory Movie.fromJson(Map<String, dynamic> json) {
     final isTv = json['isTV'] as bool? ?? false;
-    final season = json['season'] as int?;
-    final episode = json['episode'] as int?;
+    final season = (json['season'] as num?)?.toInt();
+    final episode = (json['episode'] as num?)?.toInt();
+    final id = json['id']?.toString() ?? '';
+    final tmdbId = (json['tmdbId'] as num?)?.toInt() ?? int.tryParse(id) ?? 0;
+    final imdbId = json['imdbId']?.toString();
+    final title = json['title']?.toString() ?? 'Untitled';
+    final description = json['description']?.toString() ?? '';
+    final imageUrl = json['imageUrl']?.toString() ?? '';
+    final backdropUrl = json['backdropUrl']?.toString() ?? '';
+    final rating = (json['rating'] as num?)?.toDouble() ?? 0.0;
+    final duration = json['duration']?.toString() ?? '';
+    final genres = (json['genres'] as List?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        <String>[];
+    final badges = (json['badges'] as List?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        <String>[];
+    final year = (json['year'] as num?)?.toInt() ?? 0;
+    final releaseDate = _parseDate(json['releaseDate']?.toString() ?? '');
+    final ageRating = json['ageRating']?.toString() ?? '';
+    final isExclusive = json['isExclusive'] as bool? ?? false;
+    final isTrending = json['isTrending'] as bool? ?? false;
+    final watchProgress = (json['watchProgress'] as num?)?.toDouble();
+
     if (isTv && season != null && episode != null) {
       return TVShow(
-        id: json['id'] as String,
-        tmdbId: json['tmdbId'] as int,
-        imdbId: json['imdbId'] as String?,
-        title: json['title'] as String,
-        description: json['description'] as String,
-        imageUrl: json['imageUrl'] as String,
-        backdropUrl: json['backdropUrl'] as String,
-        rating: (json['rating'] as num).toDouble(),
-        duration: json['duration'] as String,
-        genres: (json['genres'] as List).map((e) => e as String).toList(),
-        badges: (json['badges'] as List).map((e) => e as String).toList(),
-        year: json['year'] as int,
-        releaseDate: _parseDate(json['releaseDate'] as String? ?? ''),
-        ageRating: json['ageRating'] as String,
-        isExclusive: json['isExclusive'] as bool? ?? false,
-        isTrending: json['isTrending'] as bool? ?? false,
-        watchProgress: (json['watchProgress'] as num?)?.toDouble(),
+        id: id,
+        tmdbId: tmdbId,
+        imdbId: imdbId,
+        title: title,
+        description: description,
+        imageUrl: imageUrl,
+        backdropUrl: backdropUrl,
+        rating: rating,
+        duration: duration,
+        genres: genres,
+        badges: badges,
+        year: year,
+        releaseDate: releaseDate,
+        ageRating: ageRating,
+        isExclusive: isExclusive,
+        isTrending: isTrending,
+        watchProgress: watchProgress,
         season: season,
         episode: episode,
-        episodeTitle: json['episodeTitle'] as String? ?? '',
+        episodeTitle: json['episodeTitle']?.toString() ?? '',
       );
     }
     return Movie(
-      id: json['id'] as String,
-      tmdbId: json['tmdbId'] as int,
-      imdbId: json['imdbId'] as String?,
-      title: json['title'] as String,
-      description: json['description'] as String,
-      imageUrl: json['imageUrl'] as String,
-      backdropUrl: json['backdropUrl'] as String,
-      rating: (json['rating'] as num).toDouble(),
-      duration: json['duration'] as String,
-      genres: (json['genres'] as List).map((e) => e as String).toList(),
-      badges: (json['badges'] as List).map((e) => e as String).toList(),
-      year: json['year'] as int,
-      releaseDate: _parseDate(json['releaseDate'] as String? ?? ''),
-      ageRating: json['ageRating'] as String,
-      isExclusive: json['isExclusive'] as bool? ?? false,
-      isTrending: json['isTrending'] as bool? ?? false,
-      watchProgress: (json['watchProgress'] as num?)?.toDouble(),
+      id: id,
+      tmdbId: tmdbId,
+      imdbId: imdbId,
+      title: title,
+      description: description,
+      imageUrl: imageUrl,
+      backdropUrl: backdropUrl,
+      rating: rating,
+      duration: duration,
+      genres: genres,
+      badges: badges,
+      year: year,
+      releaseDate: releaseDate,
+      ageRating: ageRating,
+      isExclusive: isExclusive,
+      isTrending: isTrending,
+      watchProgress: watchProgress,
       isTV: isTv,
     );
   }

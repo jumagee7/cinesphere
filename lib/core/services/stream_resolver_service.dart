@@ -56,6 +56,10 @@ class ResolvedStream {
   /// of paying for another round trip.
   final String? masterPlaylist;
 
+  /// Upstream CDN hostnames whose `.m3u8` manifests are served XOR-obfuscated
+  /// at `.txt` (used by BingeAPI `BBHlsObfLoader`).
+  final List<String> obfHosts;
+
   const ResolvedStream({
     required this.url,
     this.origin,
@@ -64,6 +68,7 @@ class ResolvedStream {
     this.subtitles = const [],
     this.audioTracks = const [],
     this.masterPlaylist,
+    this.obfHosts = const [],
   });
 
   Map<String, String> get headers {
@@ -106,6 +111,86 @@ class ResolvedStream {
 
   @override
   String toString() => url;
+}
+
+/// Shared HLS manifest & HTML detection helpers.
+class StreamManifestUtils {
+  StreamManifestUtils._();
+
+  /// Returns true when [body] is a genuine M3U8 playlist (and not HTML).
+  static bool isValidHlsManifest(String body) {
+    final trimmed = body.trimLeft();
+    return trimmed.startsWith('#EXTM3U');
+  }
+
+  /// Returns true when [body] looks like an HTML document rather than media.
+  static bool looksLikeHtml(String body) {
+    final head = body.trimLeft().toLowerCase();
+    return head.startsWith('<!doctype html') ||
+        head.startsWith('<html') ||
+        head.startsWith('<head') ||
+        head.startsWith('<script') ||
+        head.startsWith('<body');
+  }
+
+  /// Returns true when leading [bytes] look like an HTML document.
+  static bool bytesLookLikeHtml(List<int> bytes) {
+    if (bytes.isEmpty) return false;
+    var i = 0;
+    while (i < bytes.length &&
+        (bytes[i] == 0x20 ||
+            bytes[i] == 0x09 ||
+            bytes[i] == 0x0A ||
+            bytes[i] == 0x0D)) {
+      i++;
+    }
+    if (i >= bytes.length || bytes[i] != 0x3C /* '<' */) return false;
+    final end = (i + 32) < bytes.length ? i + 32 : bytes.length;
+    final prefix = String.fromCharCodes(bytes.sublist(i, end)).toLowerCase();
+    return prefix.startsWith('<!doctype') ||
+        prefix.startsWith('<html') ||
+        prefix.startsWith('<head') ||
+        prefix.startsWith('<body') ||
+        prefix.startsWith('<script');
+  }
+
+  /// Extracts `#EXT-X-MEDIA` subtitle & audio tracks from a master M3U8 body.
+  static ({List<SubtitleTrack> subtitles, List<AudioTrackOption> audioTracks})
+      parseMasterTracks(String body, String masterUrl) {
+    final base = Uri.parse(masterUrl);
+    final subtitles = <SubtitleTrack>[];
+    final audioTracks = <AudioTrackOption>[];
+    final nameRe = RegExp(r'''NAME="([^"]+)"''');
+    final langRe = RegExp(r'''LANGUAGE="([^"]+)"''');
+    final uriRe = RegExp(r'''URI="([^"]+)"''');
+
+    for (final raw in body.split('\n')) {
+      final line = raw.trim();
+      if (line.startsWith('#EXT-X-MEDIA:TYPE=SUBTITLES')) {
+        final name = nameRe.firstMatch(line)?.group(1);
+        final lang = langRe.firstMatch(line)?.group(1) ?? 'en';
+        final rawUri = uriRe.firstMatch(line)?.group(1);
+        if (name != null && rawUri != null && rawUri.isNotEmpty) {
+          subtitles.add(SubtitleTrack(
+            label: name,
+            language: lang,
+            url: base.resolve(rawUri).toString(),
+          ));
+        }
+      } else if (line.startsWith('#EXT-X-MEDIA:TYPE=AUDIO')) {
+        final rawUri = uriRe.firstMatch(line)?.group(1);
+        if (rawUri == null || rawUri.isEmpty) continue;
+        final name = nameRe.firstMatch(line)?.group(1) ?? 'Audio';
+        final lang = langRe.firstMatch(line)?.group(1) ?? '';
+        audioTracks.add(AudioTrackOption(
+          label: name,
+          language: lang,
+          isDefault: line.contains('DEFAULT=YES'),
+        ));
+      }
+    }
+    return (subtitles: subtitles, audioTracks: audioTracks);
+  }
 }
 
 /// Resolves a direct playable stream URL via a hidden WebView interceptor.
@@ -329,6 +414,15 @@ class StreamResolverService {
 
     // 2. Legitimate media container / playlist checks
     final path = uri.path.toLowerCase();
+    // Never mistake an HTML/server-rendered page for an HLS playlist.
+    if (path.endsWith('.html') ||
+        path.endsWith('.htm') ||
+        path.endsWith('.php') ||
+        path.endsWith('.asp') ||
+        path.endsWith('.aspx')) {
+      return false;
+    }
+
     final isHls = lower.contains('.m3u8') ||
         path.contains('/hls/') ||
         path.contains('/hlsstream') ||
@@ -635,7 +729,16 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
               }
             }
 
-            if (!_done && StreamResolverService.isStream(url)) {
+            final accept = (request.headers?['Accept'] ??
+                    request.headers?['accept'] ??
+                    '')
+                .toLowerCase();
+            final isDocumentAccept = accept.contains('text/html');
+            if (!_done &&
+                !(isDocumentAccept &&
+                    !lower.contains('.m3u8') &&
+                    !lower.contains('.mp4')) &&
+                StreamResolverService.isStream(url)) {
               final reqHeaders = request.headers;
               final referer = reqHeaders?['Referer'] ?? reqHeaders?['referer'];
               final origin = reqHeaders?['Origin'] ?? reqHeaders?['origin'];
@@ -666,7 +769,10 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
               }
             }
 
-            if (!_done && StreamResolverService.isStream(url)) {
+            final navPath = uri?.path.toLowerCase() ?? '';
+            if (!_done &&
+                (navPath.endsWith('.m3u8') || navPath.endsWith('.mp4')) &&
+                StreamResolverService.isStream(url)) {
               final reqHeaders = action.request.headers;
               final referer = reqHeaders?['Referer'] ?? reqHeaders?['referer'];
               final origin = reqHeaders?['Origin'] ?? reqHeaders?['origin'];

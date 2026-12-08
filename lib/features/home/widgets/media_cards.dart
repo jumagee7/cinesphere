@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/models/movie.dart';
+import '../../../core/services/library_service.dart';
 import '../../../core/services/settings_service.dart';
 import '../../../shared/widgets/app_widgets.dart';
 import '../../../shared/widgets/cine_artwork.dart';
@@ -37,6 +38,10 @@ class PosterCard extends StatelessWidget {
     final showBadges = context.select((SettingsService s) => s.showBadges);
     final showRatings = context.select((SettingsService s) => s.showRatings);
     final showRuntime = context.select((SettingsService s) => s.showRuntime);
+    final isWatched = context.select((LibraryService l) => l.isWatched(movie));
+    final watchProgress =
+        context.select((LibraryService l) => l.getWatchProgress(movie));
+    const watchedGreen = Color(0xFF4ADE80);
 
     final height = width * 1.5;
     void open() {
@@ -116,6 +121,54 @@ class PosterCard extends StatelessWidget {
                         top: 8,
                         left: 8,
                         child: TechBadge(label: movie.badges.first),
+                      ),
+                    // Watched badge at bottom right
+                    if (isWatched)
+                      Positioned(
+                        bottom: 8,
+                        right: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.78),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.check_circle_rounded,
+                                  size: 11, color: watchedGreen),
+                              SizedBox(width: 3),
+                              Text(
+                                'Watched',
+                                style: TextStyle(
+                                  color: watchedGreen,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    // Bottom progress bar for watched or partially watched titles
+                    if (isWatched ||
+                        (watchProgress != null && watchProgress > 0.01))
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          value: isWatched
+                              ? 1.0
+                              : watchProgress!.clamp(0.0, 1.0),
+                          minHeight: 3,
+                          backgroundColor: Colors.black.withValues(alpha: 0.4),
+                          valueColor: AlwaysStoppedAnimation(
+                            isWatched ? watchedGreen : AppColors.secondary,
+                          ),
+                        ),
                       ),
                   ],
                 ),
@@ -460,7 +513,9 @@ class LandscapeCardFromMovie extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      movie.genreString,
+                      movie is TVShow
+                          ? (movie as TVShow).episodeLabel
+                          : movie.genreString,
                       style: AppTheme.metadata.copyWith(fontSize: 11),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

@@ -147,14 +147,17 @@ class PlatformMediaChannel {
 
   static const MethodChannel _muxChannel =
       MethodChannel('cinesphere/media_mux');
+  static const MethodChannel _storageChannel =
+      MethodChannel('cinesphere/storage');
 
-  /// Remuxes concatenated MPEG-TS segments into a single MP4 file without
-  /// re-encoding. Returns false when unsupported or when the codecs in the
-  /// segments cannot be carried by an MP4 container.
+  /// Remuxes concatenated MPEG-TS / fMP4 segments into a single MP4 file without
+  /// re-encoding, falling back to segment-by-segment muxing if provided.
   static Future<bool> muxTsToMp4({
     required String videoPath,
     String? audioPath,
     required String outputPath,
+    List<String>? videoSegments,
+    List<String>? audioSegments,
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       return false;
@@ -164,10 +167,91 @@ class PlatformMediaChannel {
         'videoPath': videoPath,
         'audioPath': audioPath,
         'outputPath': outputPath,
+        if (videoSegments != null && videoSegments.isNotEmpty)
+          'videoSegments': videoSegments,
+        if (audioSegments != null && audioSegments.isNotEmpty)
+          'audioSegments': audioSegments,
       });
       return res ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Opens the Android folder picker (`ACTION_OPEN_DOCUMENT_TREE`) so the user
+  /// can choose any folder for saved MP4 downloads.
+  static Future<({String? treeUri, String displayPath, String? writablePath})?>
+      pickDownloadFolder() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return null;
+    }
+    try {
+      final raw = await _storageChannel
+          .invokeMapMethod<String, dynamic>('pickDownloadFolder');
+      if (raw == null) return null;
+      final treeUri = (raw['treeUri'] as String?)?.trim();
+      final displayPath =
+          (raw['displayPath'] as String?)?.trim() ?? 'Selected Folder';
+      final writablePath = (raw['writablePath'] as String?)?.trim();
+      return (
+        treeUri: (treeUri != null && treeUri.isNotEmpty) ? treeUri : null,
+        displayPath: displayPath,
+        writablePath:
+            (writablePath != null && writablePath.isNotEmpty) ? writablePath : null,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Streams a finished local file into a persisted SAF [treeUri] folder tree
+  /// and deletes [localPath] once written. Returns the document `content://` URI.
+  static Future<String?> exportFileToSafTree({
+    required String localPath,
+    required String treeUri,
+    required List<String> subfolders,
+    required String fileName,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return null;
+    }
+    try {
+      return await _storageChannel.invokeMethod<String>('exportFileToTree', {
+        'localPath': localPath,
+        'treeUri': treeUri,
+        'subfolders': subfolders,
+        'fileName': fileName,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Deletes an exported SAF `content://` document.
+  static Future<bool> deleteSafUri(String uri) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return false;
+    }
+    try {
+      final res =
+          await _storageChannel.invokeMethod<bool>('deleteSafUri', {'uri': uri});
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Returns the byte length of a SAF `content://` document.
+  static Future<int> getSafFileSize(String uri) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return 0;
+    }
+    try {
+      final res =
+          await _storageChannel.invokeMethod<num>('getSafFileSize', {'uri': uri});
+      return res?.toInt() ?? 0;
+    } catch (_) {
+      return 0;
     }
   }
 }

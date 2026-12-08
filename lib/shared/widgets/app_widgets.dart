@@ -3,6 +3,8 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import 'tv_focus.dart';
 
+export 'cine_spinner.dart';
+
 class TechBadge extends StatelessWidget {
   final String label;
   final Color? bgColor;

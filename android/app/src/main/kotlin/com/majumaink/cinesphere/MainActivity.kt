@@ -1,5 +1,6 @@
 package com.majumaink.cinesphere
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -13,6 +14,9 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.Rational
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
@@ -32,6 +36,10 @@ class MainActivity : FlutterFragmentActivity() {
     private val DOWNLOAD_CHANNEL = "cinesphere/downloads"
     private val MEDIA_MUX_CHANNEL = "cinesphere/media_mux"
     private val INSTALL_CHANNEL = "cinesphere/install"
+    private val STORAGE_CHANNEL = "cinesphere/storage"
+
+    private val REQ_PICK_DOWNLOAD_FOLDER = 9142
+    private var pendingFolderPickResult: MethodChannel.Result? = null
 
     private var isPlaying = true
     private var enableAutoPip = false
@@ -232,6 +240,8 @@ class MainActivity : FlutterFragmentActivity() {
                 val videoPath = call.argument<String>("videoPath")
                 val audioPath = call.argument<String>("audioPath")
                 val outputPath = call.argument<String>("outputPath")
+                val videoSegments = call.argument<List<String>>("videoSegments")
+                val audioSegments = call.argument<List<String>>("audioSegments")
                 if (videoPath == null || outputPath == null) {
                     result.error("BAD_ARGS", "videoPath and outputPath are required", null)
                     return@setMethodCallHandler
@@ -240,7 +250,13 @@ class MainActivity : FlutterFragmentActivity() {
                 // thread free and answer once the muxer is done.
                 Thread {
                     val ok = try {
-                        TsMuxer.mux(videoPath, audioPath, outputPath)
+                        TsMuxer.mux(
+                            videoPath = videoPath,
+                            audioPath = audioPath,
+                            outputPath = outputPath,
+                            videoSegments = videoSegments,
+                            audioSegments = audioSegments
+                        )
                     } catch (e: Exception) {
                         false
                     }
@@ -248,6 +264,75 @@ class MainActivity : FlutterFragmentActivity() {
                 }.start()
             } else {
                 result.notImplemented()
+            }
+        }
+
+        // 7b. Storage & SAF folder picker / export channel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "pickDownloadFolder" -> {
+                    if (pendingFolderPickResult != null) {
+                        result.error("BUSY", "Folder picker already open", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingFolderPickResult = result
+                    try {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                            )
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQ_PICK_DOWNLOAD_FOLDER)
+                    } catch (e: Exception) {
+                        pendingFolderPickResult = null
+                        result.error("PICKER_FAILED", e.message, null)
+                    }
+                }
+                "exportFileToTree" -> {
+                    val localPath = call.argument<String>("localPath")
+                    val treeUriStr = call.argument<String>("treeUri")
+                    val subfolders = call.argument<List<String>>("subfolders") ?: emptyList()
+                    val fileName = call.argument<String>("fileName")
+                    if (localPath == null || treeUriStr == null || fileName == null) {
+                        result.error("BAD_ARGS", "localPath, treeUri, and fileName are required", null)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        val exportedUri = try {
+                            exportFileToSafTree(localPath, Uri.parse(treeUriStr), subfolders, fileName)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        runOnUiThread { result.success(exportedUri) }
+                    }.start()
+                }
+                "deleteSafUri" -> {
+                    val uriStr = call.argument<String>("uri")
+                    if (uriStr == null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    val ok = try {
+                        DocumentsContract.deleteDocument(contentResolver, Uri.parse(uriStr))
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(ok)
+                }
+                "getSafFileSize" -> {
+                    val uriStr = call.argument<String>("uri")
+                    if (uriStr == null) {
+                        result.success(0L)
+                        return@setMethodCallHandler
+                    }
+                    val size = querySafFileSize(Uri.parse(uriStr))
+                    result.success(size)
+                }
+                else -> result.notImplemented()
             }
         }
 
@@ -444,6 +529,187 @@ class MainActivity : FlutterFragmentActivity() {
         return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
             pm.hasSystemFeature("android.hardware.type.television") ||
             pm.hasSystemFeature("android.software.leanback_only")
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_DOWNLOAD_FOLDER) {
+            val pending = pendingFolderPickResult
+            pendingFolderPickResult = null
+            if (pending == null) return
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                pending.success(null)
+                return
+            }
+            val treeUri = data.data!!
+            try {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                contentResolver.takePersistableUriPermission(treeUri, flags)
+            } catch (_: Exception) {
+            }
+            val displayPath = resolveDisplayPathFromTreeUri(treeUri)
+            val writablePath = if (displayPath != null && probeWritableDirectory(displayPath)) {
+                displayPath
+            } else {
+                null
+            }
+            pending.success(
+                mapOf(
+                    "treeUri" to treeUri.toString(),
+                    "displayPath" to (displayPath ?: treeUri.lastPathSegment ?: "Selected Folder"),
+                    "writablePath" to writablePath
+                )
+            )
+        }
+    }
+
+    private fun resolveDisplayPathFromTreeUri(treeUri: Uri): String? {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri) ?: return null
+            val parts = docId.split(":", limit = 2)
+            val volume = parts[0]
+            val rel = if (parts.size > 1) parts[1] else ""
+            if (volume.equals("primary", ignoreCase = true)) {
+                val root = Environment.getExternalStorageDirectory().absolutePath
+                if (rel.isEmpty()) root else "$root/$rel"
+            } else if (volume.equals("home", ignoreCase = true)) {
+                val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath
+                if (rel.isEmpty()) docs else "$docs/$rel"
+            } else {
+                val base = "/storage/$volume"
+                if (rel.isEmpty()) base else "$base/$rel"
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun probeWritableDirectory(path: String): Boolean {
+        return try {
+            val dir = File(path)
+            if (!dir.exists() && !dir.mkdirs()) return false
+            val probe = File(dir, ".vyro_probe_${System.currentTimeMillis()}")
+            probe.writeText("ok")
+            probe.delete()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun exportFileToSafTree(
+        localPath: String,
+        treeUri: Uri,
+        subfolders: List<String>,
+        fileName: String
+    ): String? {
+        val source = File(localPath)
+        if (!source.exists() || source.length() <= 0L) return null
+
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri) ?: return null
+        var currentDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+
+        for (rawFolder in subfolders) {
+            val folderName = rawFolder.trim()
+            if (folderName.isEmpty()) continue
+            val existing = findSafChild(treeUri, currentDirUri, folderName)
+            currentDirUri = existing
+                ?: DocumentsContract.createDocument(
+                    contentResolver,
+                    currentDirUri,
+                    DocumentsContract.Document.MIME_TYPE_DIR,
+                    folderName
+                )
+                ?: return null
+        }
+
+        // Remove any prior copy with the same display name so retries stay clean
+        findSafChild(treeUri, currentDirUri, fileName)?.let { oldDoc ->
+            try {
+                DocumentsContract.deleteDocument(contentResolver, oldDoc)
+            } catch (_: Exception) {
+            }
+        }
+
+        val mime = if (fileName.endsWith(".mp4", ignoreCase = true)) "video/mp4" else "application/octet-stream"
+        val destDocUri = DocumentsContract.createDocument(
+            contentResolver,
+            currentDirUri,
+            mime,
+            fileName
+        ) ?: return null
+
+        var copied = false
+        try {
+            contentResolver.openOutputStream(destDocUri, "w")?.use { out ->
+                source.inputStream().use { input ->
+                    val buf = ByteArray(128 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                    }
+                    out.flush()
+                }
+            } ?: return null
+            copied = true
+            return destDocUri.toString()
+        } finally {
+            if (copied) {
+                try {
+                    source.delete()
+                } catch (_: Exception) {
+                }
+            } else {
+                try {
+                    DocumentsContract.deleteDocument(contentResolver, destDocUri)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun findSafChild(treeUri: Uri, parentDocUri: Uri, displayName: String): Uri? {
+        val parentDocId = DocumentsContract.getDocumentId(parentDocUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        )
+        contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                if (name != null && name == displayName && idIdx >= 0) {
+                    val childId = cursor.getString(idIdx)
+                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun querySafFileSize(uri: Uri): Long {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) {
+                        val size = cursor.getLong(idx)
+                        if (size > 0) return size
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return try {
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
     }
 
     override fun onDestroy() {

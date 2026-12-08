@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'device_form.dart';
 import 'trakt_service.dart';
 
@@ -20,6 +21,9 @@ const List<VideoQuality> videoQualityChoices = [
 ];
 
 enum SubtitleSize { small, medium, large }
+
+/// Where finished offline MP4 downloads are stored.
+enum DownloadStorageMode { appFolder, downloadsFolder, customFolder }
 
 /// What the download queue does about video quality.
 ///
@@ -139,6 +143,11 @@ class SettingsService extends ChangeNotifier {
   bool _autoDownloadNextEpisode = false;
   bool _sequentialDownloads = false;
   int _maxStorageGB = 8;
+  DownloadStorageMode _downloadStorageMode =
+      DownloadStorageMode.downloadsFolder;
+  String _customDownloadPath = '';
+  String _customDownloadTreeUri = '';
+  String _customDownloadLabel = '';
 
   // ── Notifications ────────────────────────────────────────────────────────
   bool _notificationsEnabled = true;
@@ -163,6 +172,7 @@ class SettingsService extends ChangeNotifier {
   double _playerBrightness = 0.40;
   double _densityLevel = 0;
   double _posterRadius = 16;
+  bool _keepScreenAwake = true;
 
   // ── Layout ───────────────────────────────────────────────────────────────
   /// 'auto' until the first-launch prompt is answered, then 'phone' / 'tablet'
@@ -197,6 +207,23 @@ class SettingsService extends ChangeNotifier {
   bool get autoDownloadNextEpisode => _autoDownloadNextEpisode;
   bool get sequentialDownloads => _sequentialDownloads;
   int get maxStorageGB => _maxStorageGB;
+  DownloadStorageMode get downloadStorageMode => _downloadStorageMode;
+  String get customDownloadPath => _customDownloadPath;
+  String get customDownloadTreeUri => _customDownloadTreeUri;
+  String get customDownloadLabel => _customDownloadLabel;
+
+  String get downloadLocationSummary {
+    switch (_downloadStorageMode) {
+      case DownloadStorageMode.appFolder:
+        return 'App Folder (Private)';
+      case DownloadStorageMode.downloadsFolder:
+        return 'Downloads (/Download/Vyro)';
+      case DownloadStorageMode.customFolder:
+        if (_customDownloadLabel.isNotEmpty) return _customDownloadLabel;
+        if (_customDownloadPath.isNotEmpty) return _customDownloadPath;
+        return 'Specified Folder';
+    }
+  }
   bool get notificationsEnabled => _notificationsEnabled;
   bool get notifyNewEpisodes => _notifyNewEpisodes;
   bool get notifyNewMovies => _notifyNewMovies;
@@ -215,6 +242,7 @@ class SettingsService extends ChangeNotifier {
   double get playerBrightness => _playerBrightness;
   double get densityLevel => _densityLevel;
   double get posterRadius => _posterRadius;
+  bool get keepScreenAwake => _keepScreenAwake;
   bool get useTvLayout => _layoutChoice == 'tv';
   String get layoutChoice => _layoutChoice;
 
@@ -293,6 +321,17 @@ class SettingsService extends ChangeNotifier {
     _autoDownloadNextEpisode = p.getBool('autoDownloadNextEpisode') ?? false;
     _sequentialDownloads = p.getBool('sequentialDownloads') ?? false;
     _maxStorageGB = p.getInt('maxStorageGB') ?? 8;
+    final storageModeIdx = p.getInt('downloadStorageMode');
+    if (storageModeIdx != null &&
+        storageModeIdx >= 0 &&
+        storageModeIdx < DownloadStorageMode.values.length) {
+      _downloadStorageMode = DownloadStorageMode.values[storageModeIdx];
+    } else {
+      _downloadStorageMode = DownloadStorageMode.downloadsFolder;
+    }
+    _customDownloadPath = p.getString('customDownloadPath') ?? '';
+    _customDownloadTreeUri = p.getString('customDownloadTreeUri') ?? '';
+    _customDownloadLabel = p.getString('customDownloadLabel') ?? '';
     _notificationsEnabled = p.getBool('notificationsEnabled') ?? true;
     _notifyNewEpisodes = p.getBool('notifyNewEpisodes') ?? true;
     _notifyNewMovies = p.getBool('notifyNewMovies') ?? true;
@@ -311,6 +350,8 @@ class SettingsService extends ChangeNotifier {
     _playerBrightness = _readDouble(p, 'playerBrightness', 0.40);
     _densityLevel = _readDouble(p, 'densityLevel', 0);
     _posterRadius = _readDouble(p, 'posterRadius', 16);
+    _keepScreenAwake = p.getBool('keepScreenAwake') ?? true;
+    _applyWakelock();
     // An install made before the chooser only ever had the couch switch, so
     // carry it across as that choice instead of re-asking.
     _layoutChoice = p.getString('layoutChoice') ??
@@ -453,6 +494,32 @@ class SettingsService extends ChangeNotifier {
     _persistInt('maxStorageGB', v);
   }
 
+  void setDownloadStorageMode(DownloadStorageMode mode) {
+    _downloadStorageMode = mode;
+    _persistInt('downloadStorageMode', mode.index);
+  }
+
+  void setCustomDownloadLocation({
+    String? path,
+    String? treeUri,
+    required String label,
+  }) {
+    _customDownloadPath = path?.trim() ?? '';
+    _customDownloadTreeUri = treeUri?.trim() ?? '';
+    _customDownloadLabel = label.trim();
+    _downloadStorageMode = DownloadStorageMode.customFolder;
+    notifyListeners();
+    _write(() => _prefs?.setInt('downloadStorageMode', _downloadStorageMode.index),
+        'downloadStorageMode');
+    _write(() => _prefs?.setString('customDownloadPath', _customDownloadPath),
+        'customDownloadPath');
+    _write(
+        () => _prefs?.setString('customDownloadTreeUri', _customDownloadTreeUri),
+        'customDownloadTreeUri');
+    _write(() => _prefs?.setString('customDownloadLabel', _customDownloadLabel),
+        'customDownloadLabel');
+  }
+
   void setNotificationsEnabled(bool v) {
     _notificationsEnabled = v;
     _persistBool('notificationsEnabled', v);
@@ -531,6 +598,22 @@ class SettingsService extends ChangeNotifier {
   void setPlayerBrightness(double v) {
     _playerBrightness = v.clamp(0.05, 1.0);
     _persistDouble('playerBrightness', _playerBrightness);
+  }
+
+  void setKeepScreenAwake(bool v) {
+    _keepScreenAwake = v;
+    _persistBool('keepScreenAwake', v);
+    _applyWakelock();
+  }
+
+  void _applyWakelock() {
+    try {
+      if (_keepScreenAwake) {
+        WakelockPlus.enable();
+      } else {
+        WakelockPlus.disable();
+      }
+    } catch (_) {}
   }
 
   void setDensityLevel(double v) {

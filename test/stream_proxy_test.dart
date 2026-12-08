@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -134,6 +135,85 @@ void main() {
       final media = await http.read(Uri.parse(proxyUrl));
       expect(media.length, mediaBytes);
       expect(proxy.takeRelayedBytes(), greaterThanOrEqualTo(mediaBytes));
+    } finally {
+      await proxy.stop();
+      await upstream.close(force: true);
+    }
+  });
+
+  test('StreamProxy rejects HTML returned on an HLS manifest URL', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    upstream.listen((req) async {
+      req.response.statusCode = HttpStatus.ok;
+      req.response.headers.contentType = ContentType.html;
+      req.response.write('<!DOCTYPE html><html><body>Forbidden</body></html>');
+      await req.response.close();
+    });
+
+    final proxy = StreamProxyService.instance;
+    try {
+      final proxyUrl = await proxy.start(
+        'http://127.0.0.1:${upstream.port}/playlist/999?token=bad',
+        const {},
+      );
+      final resp = await http.get(Uri.parse(proxyUrl));
+      expect(resp.statusCode, HttpStatus.badGateway);
+    } finally {
+      await proxy.stop();
+      await upstream.close(force: true);
+    }
+  });
+
+  test('StreamProxy decodes obfuscated .txt manifests and normalizes segment types',
+      () async {
+    const rawSeed = [
+      86, 82, 132, 178, 234, 93, 156, 216, 222, 68, 110, 37, 115, 52, 99, 18,
+      159, 22, 49, 115, 77, 91, 187, 73, 74, 71, 15, 77, 48, 204, 58, 69,
+    ];
+    final key = List<int>.generate(
+        rawSeed.length, (t) => (rawSeed[t] ^ (t * 37 + 11)) & 0xFF);
+    List<int> obfuscate(String text) {
+      final bytes = utf8.encode(text);
+      return List<int>.generate(
+          bytes.length, (i) => bytes[i] ^ key[i % key.length]);
+    }
+
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    upstream.listen((req) async {
+      if (req.uri.path == '/master.txt') {
+        req.response.headers.contentType = ContentType.text;
+        req.response.add(obfuscate(_master));
+      } else if (req.uri.path == '/seg_jpeg') {
+        req.response.headers.contentType = ContentType.parse('image/jpeg');
+        req.response.add([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+      } else if (req.uri.path == '/seg_html_err') {
+        req.response.headers.contentType = ContentType.html;
+        req.response.write('<!doctype html><html>blocked</html>');
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = StreamProxyService.instance;
+    try {
+      final proxyUrl = await proxy.start(
+        'http://127.0.0.1:${upstream.port}/master.m3u8',
+        const {},
+        obfHosts: const ['127.0.0.1'],
+      );
+      final manifest = await http.read(Uri.parse(proxyUrl));
+      expect(manifest, startsWith('#EXTM3U'));
+      expect(manifest, contains('http://127.0.0.1:'));
+
+      final segOk = await http.get(
+          Uri.parse('http://127.0.0.1:${Uri.parse(proxyUrl).port}/http/127.0.0.1:${upstream.port}/seg_jpeg'));
+      expect(segOk.statusCode, HttpStatus.ok);
+      expect(segOk.headers['content-type'], 'video/mp4');
+
+      final segHtml = await http.get(
+          Uri.parse('http://127.0.0.1:${Uri.parse(proxyUrl).port}/http/127.0.0.1:${upstream.port}/seg_html_err'));
+      expect(segHtml.statusCode, HttpStatus.badGateway);
     } finally {
       await proxy.stop();
       await upstream.close(force: true);

@@ -778,6 +778,17 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   }
 
   Widget _buildDetails(Movie movie) {
+    final library = context.watch<LibraryService>();
+    final delivery = context.watch<MediaDeliveryService>();
+    final dlProgress = !movie.isTV
+        ? delivery.getMovieDownload(movie.id)?.watchProgress
+        : null;
+    final libProgress = !movie.isTV ? library.getWatchProgress(movie) : null;
+    final progress = libProgress ?? dlProgress;
+    final isWatched = !movie.isTV &&
+        (library.isWatched(movie) ||
+            (progress != null && progress >= LibraryService.watchedThreshold));
+
     return Padding(
       // The pinned title strip already sits between the hero and this block,
       // so the old 20px gap would double up.
@@ -795,6 +806,18 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                 label: movie.ageRating,
                 bgColor: AppColors.outlineVariant,
               ),
+              if (isWatched)
+                const TechBadge(
+                  label: 'Watched',
+                  bgColor: Color(0xFF166534),
+                  textColor: Color(0xFF4ADE80),
+                )
+              else if (progress != null && progress > 0.01)
+                TechBadge(
+                  label: '${(progress * 100).round()}% Watched',
+                  bgColor: AppColors.secondary.withValues(alpha: 0.2),
+                  textColor: AppColors.secondary,
+                ),
             ],
           ),
           const SizedBox(height: 12),
@@ -840,6 +863,22 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         : delivery.isMovieDownloading(movie.id);
     final bool isDownloaded =
         !movie.isTV && delivery.isMovieDownloaded(movie.id);
+    final dlProgress = !movie.isTV
+        ? delivery.getMovieDownload(movie.id)?.watchProgress
+        : null;
+    final libProgress = !movie.isTV ? library.getWatchProgress(movie) : null;
+    final movieProgress = libProgress ?? dlProgress;
+    final movieWatched = !movie.isTV &&
+        (library.isWatched(movie) ||
+            (movieProgress != null &&
+                movieProgress >= LibraryService.watchedThreshold));
+    final watchLabel = movie.isTV && _episodes.isNotEmpty
+        ? 'Watch S$_selectedSeasonNumber E${_episodes.first.episodeNumber}'
+        : movieWatched
+            ? 'Watch Again'
+            : (movieProgress != null && movieProgress > 0.01)
+                ? 'Resume (${(movieProgress * 100).round()}%)'
+                : 'Watch Now';
 
     void watchNow() {
       if (movie.isTV && _episodes.isNotEmpty) {
@@ -966,10 +1005,13 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               semanticLabel: 'Watch now',
               child: FilledButton.icon(
                 onPressed: watchNow,
-                icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                label: Text(movie.isTV && _episodes.isNotEmpty
-                    ? 'Watch S$_selectedSeasonNumber E${_episodes.first.episodeNumber}'
-                    : 'Watch Now'),
+                icon: Icon(
+                  movieWatched
+                      ? Icons.replay_rounded
+                      : Icons.play_arrow_rounded,
+                  size: 18,
+                ),
+                label: Text(watchLabel),
                 style: FilledButton.styleFrom(
                   backgroundColor: AppColors.secondary,
                   foregroundColor: AppColors.onSecondary,
@@ -1283,12 +1325,27 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
 
   Widget _episodeTile(
       Movie movie, EpisodeItem ep, MediaDeliveryService delivery) {
+    final library = context.watch<LibraryService>();
     final isDownloaded = delivery.isEpisodeDownloaded(
         movie.id, ep.seasonNumber, ep.episodeNumber);
     final isDownloading = delivery.isEpisodeDownloading(
         movie.id, ep.seasonNumber, ep.episodeNumber);
     final downloadItem = delivery.getEpisodeDownload(
         movie.id, ep.seasonNumber, ep.episodeNumber);
+
+    final libProgress = library.getWatchProgress(
+      movie,
+      season: ep.seasonNumber,
+      episode: ep.episodeNumber,
+    );
+    final epProgress = libProgress ?? downloadItem?.watchProgress;
+    final epWatched = library.isWatched(
+          movie,
+          season: ep.seasonNumber,
+          episode: ep.episodeNumber,
+        ) ||
+        (epProgress != null && epProgress >= LibraryService.watchedThreshold);
+    const watchedGreen = Color(0xFF4ADE80);
 
     // One handler for the icon's tap and for the D-pad ring wrapped around it.
     final download = isDownloading
@@ -1427,6 +1484,30 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                               ),
                             ),
                           ),
+                          // Watched / partial watch progress bar at bottom of thumbnail
+                          if (epWatched ||
+                              (epProgress != null && epProgress > 0.01))
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: ClipRRect(
+                                borderRadius: const BorderRadius.vertical(
+                                  bottom: Radius.circular(10),
+                                ),
+                                child: LinearProgressIndicator(
+                                  value: epWatched ? 1.0 : epProgress,
+                                  minHeight: 3,
+                                  backgroundColor:
+                                      Colors.black.withValues(alpha: 0.45),
+                                  valueColor: AlwaysStoppedAnimation(
+                                    epWatched
+                                        ? watchedGreen
+                                        : AppColors.secondary,
+                                  ),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                       const SizedBox(width: 12),
@@ -1456,6 +1537,47 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                         .copyWith(fontSize: 14),
                                   ),
                                 ),
+                                if (epWatched) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: watchedGreen.withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.check_circle_rounded,
+                                          size: 11,
+                                          color: watchedGreen,
+                                        ),
+                                        SizedBox(width: 3),
+                                        Text(
+                                          'Watched',
+                                          style: TextStyle(
+                                            color: watchedGreen,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ] else if (epProgress != null &&
+                                    epProgress > 0.01) ...[
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '${(epProgress * 100).round()}%',
+                                    style: AppTheme.metadata.copyWith(
+                                      fontSize: 10,
+                                      color: AppColors.secondary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                             if (ep.rating > 0 || ep.airDate.isNotEmpty) ...[

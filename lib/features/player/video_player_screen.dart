@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FontFeature, ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -8,8 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:subtitle/subtitle.dart' as sub_pkg;
-import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../core/models/movie.dart';
 import '../../core/services/auth_service.dart';
@@ -20,6 +21,7 @@ import '../../core/services/media_delivery_service.dart';
 import '../../core/services/platform_media_channel.dart';
 import '../../core/services/stream_resolver_service.dart'
     show AudioTrackOption, SubtitleTrack;
+import '../../core/services/subtitle_service.dart';
 import '../../core/services/tmdb_service.dart';
 import '../../core/services/trakt_service.dart';
 import '../../core/services/video_service.dart';
@@ -28,6 +30,7 @@ import '../../core/services/diagnostic_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/tv_focus.dart';
+import '../../shared/widgets/cine_spinner.dart';
 import '../settings/diagnostics_screen.dart';
 import '../../core/utils/file_player_helper_native.dart'
     if (dart.library.html) '../../core/utils/file_player_helper_web.dart'
@@ -128,6 +131,9 @@ class VideoPlayerScreen extends StatefulWidget {
   /// serves it for the first manifest request to shave a round trip.
   final String? masterPlaylist;
 
+  /// Upstream CDN hostnames whose `.m3u8` manifests are XOR-obfuscated at `.txt`.
+  final List<String> obfHosts;
+
   /// Offline playlist playback (downloads): prev/next stay inside the caller's
   /// list and never fall back to resolving a network stream.
   final bool downloadPlayback;
@@ -148,6 +154,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.subtitles = const [],
     this.audioTracks = const [],
     this.masterPlaylist,
+    this.obfHosts = const [],
     this.downloadPlayback = false,
     this.onPlayNext,
     this.onPlayPrevious,
@@ -282,6 +289,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   String _currentSubtitleText = '';
   sub_pkg.SubtitleController? _subtitleController;
   SubtitleTrack? _selectedSubtitleTrack;
+  int _subtitleLoadSeq = 0;
+  bool _loadingExternalSubs = false;
+  bool _externalSubsFetched = false;
+  final ValueNotifier<int> _subtitleSheetVersion = ValueNotifier<int>(0);
   bool _boostActive = false;
   double? _lastNonBoostSpeed;
   bool _tvLayout = false;
@@ -295,16 +306,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   static const int _kDebounceMs = 220;
 
   // ── Skip Intro / Auto-next state ────────────────────────────────────────
+  static const int _kNextEpisodeCountdownSeconds = 8;
   bool _showSkipIntro = false;
   bool _skipIntroDismissed = false;
   bool _autoIntroSkipped = false;
   bool _showNextEpisode = false;
-  int _nextEpisodeCountdown = 5;
+  int _nextEpisodeCountdown = _kNextEpisodeCountdownSeconds;
   Timer? _nextEpisodeTimer;
   bool _preloadedNextEpisode = false;
   PlayableSource? _preloadedNextSource;
   int? _seasonEpisodeMax;
   Future<int?>? _seasonEpisodeMaxFuture;
+  final Map<int, String> _seasonEpisodeTitles = {};
 
   // ── In-place source switching ───────────────────────────────────────────
   // The source and episode currently loaded. Starting from the widget values,
@@ -315,6 +328,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Map<String, String>? _activeHeaders;
   String? _activeCdn;
   List<SubtitleTrack> _activeSubtitles = const [];
+  List<String> _activeObfHosts = const [];
   int? _seasonOverride;
   int? _episodeOverride;
   String? _episodeTitleOverride;
@@ -323,6 +337,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   int _currentProviderIndex = 0;
   final List<String> _triedStreamUrls = [];
   bool _isSwitchingStream = false;
+  bool _isPlayingOfflineSource = false;
+  Duration? _pendingSeekPosition;
 
   // ── Gesture Controls (Brightness & Volume) ──────────────────────────────
   double _brightness = 1.0;
@@ -340,10 +356,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   // selectable variants — not the sentinel values auto/highest, which have no
   // fixed bitrate and no place in the rung arithmetic.
   static const List<VideoQuality> _qualityLadder = [
-    VideoQuality.sd480,    // rung 0
-    VideoQuality.hd720,    // rung 1
+    VideoQuality.sd480, // rung 0
+    VideoQuality.hd720, // rung 1
     VideoQuality.fullHd1080, // rung 2
-    VideoQuality.uhd4k,    // rung 3
+    VideoQuality.uhd4k, // rung 3
   ];
 
   VideoQuality _quality = VideoQuality.auto; // user preference
@@ -394,6 +410,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         (url.startsWith('http://') || url.startsWith('https://'));
   }
 
+  /// True when current playback is served from local offline storage or downloaded media.
+  bool get _isCurrentSourceOffline =>
+      _isPlayingOfflineSource ||
+      !_isNetworkPlayback ||
+      (_activeAsset != null && _activeAsset!.isNotEmpty);
+
   static int _rungOf(VideoQuality q) {
     switch (q) {
       case VideoQuality.sd480:
@@ -403,8 +425,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       case VideoQuality.fullHd1080:
         return 2;
       case VideoQuality.uhd4k:
-        // highest is treated as the ceiling rung so the sampler can climb all
-        // the way to 4K when the link allows it.
+      // highest is treated as the ceiling rung so the sampler can climb all
+      // the way to 4K when the link allows it.
       case VideoQuality.highest:
         return 3;
       // auto is not a concrete rung — callers should resolve it to
@@ -477,6 +499,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (c == null || !c.value.isInitialized) return;
     final currentPos = c.value.position;
     final wasPlaying = _wantsPlayback;
+    _pendingSeekPosition = currentPos;
     c.removeListener(_onTick);
     c.pause();
     c.dispose();
@@ -789,6 +812,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   String get _qualityPillLabel {
+    if (_isCurrentSourceOffline) {
+      final dl = _delivery?.findCompletedDownload(
+        widget.movie.id,
+        season: _seasonNumber,
+        episode: _episodeNumber,
+      );
+      final q = dl?.quality ?? _servedQuality;
+      return '${_qualityShortName(q)} (Offline)';
+    }
     if (_quality == VideoQuality.auto) {
       return 'Auto (${_qualityShortName(_servedQuality)})';
     }
@@ -1061,6 +1093,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _exitPlayer() {
+    _persistProgress(_controller);
     _controlsVisible = false;
     _wantsPlayback = false;
     _controller?.pause();
@@ -1142,13 +1175,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   CinePlayerTheme get _theme => widget.theme;
 
   String _sessionId = '';
+  bool _keepScreenAwake = true;
+  LibraryService? _libraryService;
 
   @override
   void initState() {
     super.initState();
     _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
     final settingsService = context.read<SettingsService>();
+    _keepScreenAwake = settingsService.keepScreenAwake;
+    try {
+      WakelockPlus.enable();
+    } catch (_) {}
     _delivery = context.read<MediaDeliveryService>();
+    _libraryService = context.read<LibraryService>();
     _tvLayout = settingsService.useTvLayout;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       WidgetsBinding.instance.addObserver(this);
@@ -1156,20 +1196,41 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _initPip();
     }
     _speed = _theme.defaultSpeed.clamp(0.25, 4.0);
-    _subtitlesOn = _theme.subtitlesOn;
+    _subtitlesOn = _theme.subtitlesOn || settingsService.subtitlesEnabled;
     _quality = settingsService.streamQuality;
-    _servedQuality = _quality == VideoQuality.auto ? _linkQuality : _quality;
-    StreamProxyService.instance.setQualityTarget(_servedQuality);
-    _audioTracks = widget.audioTracks;
-    _audioLanguage = _initialAudioLanguage(settingsService.audioLanguage);
-    StreamProxyService.instance.setAudioTarget(_proxyAudioLanguage);
-    _wantsPlayback = _theme.autoPlay;
     _activeUrl = widget.videoUrl;
     _activeAsset = widget.assetPath;
     _activeHeaders = widget.headers;
     _activeCdn = widget.cdn;
     _activeSubtitles = widget.subtitles;
+    _activeObfHosts = widget.obfHosts;
     _pendingManifest = widget.masterPlaylist;
+
+    _isPlayingOfflineSource = widget.downloadPlayback ||
+        (widget.videoUrl != null &&
+            !widget.videoUrl!.startsWith('http://') &&
+            !widget.videoUrl!.startsWith('https://')) ||
+        (widget.assetPath != null && widget.assetPath!.isNotEmpty);
+
+    final completedDl = _delivery?.findCompletedDownload(
+      widget.movie.id,
+      season: _seasonNumber,
+      episode: _episodeNumber,
+    );
+    if (_isCurrentSourceOffline && completedDl != null) {
+      _servedQuality = completedDl.quality;
+      _quality = completedDl.quality;
+    } else {
+      // Always start initial online playback at a lower resolution (480p) so the first
+      // segment buffers in <1s for fast startup. The adaptive throughput engine
+      // then steps up to the preferred resolution once playback is rolling.
+      _servedQuality = VideoQuality.sd480;
+    }
+    StreamProxyService.instance.setQualityTarget(_servedQuality);
+    _audioTracks = widget.audioTracks;
+    _audioLanguage = _initialAudioLanguage(settingsService.audioLanguage);
+    StreamProxyService.instance.setAudioTarget(_proxyAudioLanguage);
+    _wantsPlayback = _theme.autoPlay;
 
     // Start in landscape orientation & fullscreen mode
     _isFullscreen = true;
@@ -1209,9 +1270,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      // Only log watch history for real movie objects
-      if (widget.movie.id != '__standalone__') {
-        context.read<LibraryService>().addToHistory(widget.movie);
+      // Log watch history on device for real movie/show objects
+      final target = _progressTarget ?? widget.movie;
+      if (target.id.isNotEmpty && target.id != '__standalone__') {
+        _libraryService?.addToHistory(target);
       }
     });
   }
@@ -1279,7 +1341,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final VideoPlayerController controller;
     if (networkUrl != null) {
       final lower = networkUrl.toLowerCase();
-      final isHls = lower.contains('.m3u8') || lower.contains('/hls');
+      final isHls = !lower.contains('.mp4') ||
+          lower.contains('.m3u8') ||
+          lower.contains('/hls') ||
+          lower.contains('/playlist') ||
+          widget.masterPlaylist != null ||
+          _pendingManifest != null;
       final headers = _buildHeadersForUrl(networkUrl, _activeHeaders);
 
       DiagnosticService.instance.info(
@@ -1291,8 +1358,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // Route the stream through a local HTTP proxy so that ExoPlayer sends
       // the required headers (Referer, Origin, Cookie, User-Agent) on EVERY
       // request — including HLS segment and key-file fetches, not just the
-      // manifest. If proxy fails or on retry, falls back to direct playback.
-      if (headers.isNotEmpty && _initRetryCount == 0) {
+      // manifest. If proxy fails, falls back to direct playback.
+      if (headers.isNotEmpty) {
         final cachedManifest = _pendingManifest;
         _pendingManifest = null;
         StreamProxyService.instance
@@ -1301,6 +1368,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           headers,
           sessionId: _sessionId,
           initialManifest: cachedManifest,
+          obfHosts: _activeObfHosts,
         )
             .then((proxyUrl) {
           if (!mounted) return;
@@ -1373,31 +1441,47 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       controller.setPlaybackSpeed(_speed);
       controller.addListener(_onTick);
 
-      // Resume from saved position if available (from Trakt or local watch
-      // history). The model's own progress only describes the episode it was
-      // launched with, so an in-place switch must not reuse it.
-      final modelMatchesActive =
-          (widget.season == null || widget.season == _seasonNumber) &&
-              (widget.episode == null || widget.episode == _episodeNumber);
-      final savedProgress =
-          (modelMatchesActive ? widget.movie.watchProgress : null) ??
-              context.read<LibraryService>().getWatchProgress(
-                    widget.movie,
-                    season: _seasonNumber,
-                    episode: _episodeNumber,
-                  );
-      if (savedProgress != null &&
-          savedProgress > 0.02 &&
-          savedProgress < 0.95) {
-        final totalMs = controller.value.duration.inMilliseconds;
-        if (totalMs > 10000) {
-          final seekMs = (totalMs * savedProgress).round();
-          final seekPos = Duration(milliseconds: seekMs);
-          controller.seekTo(seekPos);
-          DiagnosticService.instance.info(
-            'VideoPlayer',
-            'Resumed playback from ${(savedProgress * 100).toStringAsFixed(0)}% (${seekPos.inMinutes}m ${seekPos.inSeconds % 60}s)',
-          );
+      // Resume from requested position (e.g. source/resolution switch) or saved
+      // position if available (from Trakt or local watch history).
+      if (_pendingSeekPosition != null) {
+        final seekPos = _pendingSeekPosition!;
+        _pendingSeekPosition = null;
+        controller.seekTo(seekPos);
+        DiagnosticService.instance.info(
+          'VideoPlayer',
+          'Sought to requested position: ${seekPos.inMinutes}m ${seekPos.inSeconds % 60}s',
+        );
+      } else {
+        final modelMatchesActive =
+            (widget.season == null || widget.season == _seasonNumber) &&
+                (widget.episode == null || widget.episode == _episodeNumber);
+        final savedProgress =
+            (modelMatchesActive ? widget.movie.watchProgress : null) ??
+                _libraryService?.getWatchProgress(
+                  widget.movie,
+                  season: _seasonNumber,
+                  episode: _episodeNumber,
+                ) ??
+                _delivery
+                    ?.findCompletedDownload(
+                      widget.movie.id,
+                      season: _seasonNumber,
+                      episode: _episodeNumber,
+                    )
+                    ?.watchProgress;
+        if (savedProgress != null &&
+            savedProgress > 0.02 &&
+            savedProgress < LibraryService.watchedThreshold) {
+          final totalMs = controller.value.duration.inMilliseconds;
+          if (totalMs > 10000) {
+            final seekMs = (totalMs * savedProgress).round();
+            final seekPos = Duration(milliseconds: seekMs);
+            controller.seekTo(seekPos);
+            DiagnosticService.instance.info(
+              'VideoPlayer',
+              'Resumed playback from ${(savedProgress * 100).toStringAsFixed(0)}% (${seekPos.inMinutes}m ${seekPos.inSeconds % 60}s)',
+            );
+          }
         }
       }
 
@@ -1461,8 +1545,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _showPlaybackError(String message) {
     setState(() => _error = message);
-    if (!_tvLayout) return;
-    // The surface has no traversal candidates, so park the remote on Retry.
+    // Park the remote / keyboard focus directly on Retry.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _error != null) _errorRetryFocusNode.requestFocus();
     });
@@ -1547,7 +1630,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           !c.value.isBuffering) {
         if (!_showNextEpisode) {
           _showNextEpisode = true;
-          _nextEpisodeCountdown = 8;
+          _nextEpisodeCountdown = _kNextEpisodeCountdownSeconds;
           _nextEpisodeTimer?.cancel();
           _nextEpisodeTimer = Timer.periodic(const Duration(seconds: 1), (t) {
             if (!mounted) {
@@ -1659,12 +1742,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _startScrobbling() {
     _scrobbleTimer?.cancel();
-    _scrobbleTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+    _scrobbleTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       final c = _controller;
       if (c == null || !c.value.isInitialized || !c.value.isPlaying) return;
       final dur = c.value.duration.inMilliseconds;
       if (dur == 0) return;
       final progress = (c.value.position.inMilliseconds / dur).clamp(0.0, 1.0);
+      _persistProgress(c);
       _scrobble(progress);
     });
   }
@@ -1711,10 +1795,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (progress <= 0.02) return;
       final target = _progressTarget;
       if (target == null) return;
-      if (progress >= 0.95) {
-        context.read<LibraryService>().removeFromContinueWatching(target);
+      final lib =
+          _libraryService ?? (mounted ? context.read<LibraryService>() : null);
+      if (progress >= LibraryService.watchedThreshold) {
+        lib?.markWatched(
+          target,
+          season: _seasonNumber,
+          episode: _episodeNumber,
+        );
       } else {
-        context.read<LibraryService>().updateWatchProgress(target, progress);
+        lib?.updateWatchProgress(target, progress);
+      }
+      final completedDl = _delivery?.findCompletedDownload(
+        widget.movie.id,
+        season: _seasonNumber,
+        episode: _episodeNumber,
+      );
+      if (completedDl != null) {
+        _delivery?.updateDownloadWatchProgress(
+          completedDl.id,
+          progress >= LibraryService.watchedThreshold ? 1.0 : progress,
+        );
       }
     } catch (_) {
       // Progress persistence must never prevent a source swap or teardown.
@@ -1726,12 +1827,26 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final settings = context.read<SettingsService>();
     final targetMovie = _progressTarget;
     if (targetMovie != null) {
-      if (progress >= 0.95) {
-        context.read<LibraryService>().removeFromContinueWatching(targetMovie);
+      final lib = _libraryService ?? context.read<LibraryService>();
+      if (progress >= LibraryService.watchedThreshold) {
+        lib.markWatched(
+          targetMovie,
+          season: targetMovie is TVShow ? targetMovie.season : null,
+          episode: targetMovie is TVShow ? targetMovie.episode : null,
+        );
       } else {
-        context
-            .read<LibraryService>()
-            .updateWatchProgress(targetMovie, progress);
+        lib.updateWatchProgress(targetMovie, progress);
+      }
+      final completedDl = _delivery?.findCompletedDownload(
+        widget.movie.id,
+        season: _seasonNumber,
+        episode: _episodeNumber,
+      );
+      if (completedDl != null) {
+        _delivery?.updateDownloadWatchProgress(
+          completedDl.id,
+          progress >= LibraryService.watchedThreshold ? 1.0 : progress,
+        );
       }
     }
     if (!settings.scrobbleAutomatically) return;
@@ -1885,6 +2000,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (_wantsPlayback) {
       _wantsPlayback = false;
       c.pause();
+      _persistProgress(c);
       _hideTimer?.cancel();
       setState(() => _controlsVisible = true);
     } else {
@@ -1903,11 +2019,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ? Duration.zero
         : (target > c.value.duration ? c.value.duration : target);
     c.seekTo(clamped);
+    _persistProgress(c);
     _showControls();
   }
 
   void _seekTo(Duration position) {
     _controller?.seekTo(position);
+    _persistProgress(_controller);
     _showControls();
   }
 
@@ -2076,100 +2194,168 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _setupInitialSubtitles() {
-    if (_activeSubtitles.isEmpty) return;
-    final settings = context.read<SettingsService>();
-    final prefLang = settings.subtitleLanguage.toLowerCase();
-
-    // Find preferred match or first english/available track
-    final track = _activeSubtitles.firstWhere(
-      (s) =>
-          s.language.toLowerCase().contains(prefLang) ||
-          s.label.toLowerCase().contains(prefLang),
-      orElse: () => _activeSubtitles.firstWhere(
-        (s) =>
-            s.language.toLowerCase().contains('en') ||
-            s.label.toLowerCase().contains('eng'),
-        orElse: () => _activeSubtitles.first,
-      ),
-    );
-    _loadSubtitleTrack(track);
+    final prefLang = context.read<SettingsService>().subtitleLanguage;
+    if (_activeSubtitles.isNotEmpty) {
+      final track = SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
+      if (track != null) {
+        unawaited(_loadSubtitleTrack(track, allowFallback: true));
+      }
+    }
+    if (!widget.isTrailer &&
+        (widget.movie.tmdbId > 0 ||
+            (widget.movie.imdbId?.trim().isNotEmpty ?? false))) {
+      unawaited(_fetchAndMergeExternalSubtitles());
+    }
   }
 
-  Future<void> _loadSubtitleTrack(SubtitleTrack track) async {
-    _selectedSubtitleTrack = track;
-    try {
-      final client = http.Client();
-      final uri = Uri.parse(track.url);
-      final res = await client.get(uri, headers: {
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        if (_activeHeaders != null) ..._activeHeaders!,
-      }).timeout(const Duration(seconds: 8));
+  Future<void> _fetchAndMergeExternalSubtitles({bool force = false}) async {
+    if (_loadingExternalSubs) return;
+    if (_externalSubsFetched && !force) return;
 
-      String vttContent = '';
-      if (res.statusCode == 200) {
-        if (res.body.contains('WEBVTT')) {
-          vttContent = res.body;
-        } else {
-          // Playlist containing .vtt segment chunks or sub-playlist
-          final lines = res.body.split('\n').map((l) => l.trim()).toList();
-          final vttUris =
-              lines.where((l) => l.isNotEmpty && !l.startsWith('#')).toList();
-          if (vttUris.isNotEmpty) {
-            final cuesBuffer = StringBuffer('WEBVTT\n\n');
-            // Download segments in parallel or first chunk
-            for (final vLine in vttUris.take(15)) {
-              try {
-                final targetUri = uri.resolve(vLine);
-                final vttRes = await client.get(
-                  targetUri,
-                  headers: {
-                    'User-Agent':
-                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                    if (_activeHeaders != null) ..._activeHeaders!,
-                  },
-                ).timeout(const Duration(seconds: 6));
-                if (vttRes.statusCode == 200) {
-                  final text =
-                      vttRes.body.replaceFirst(RegExp(r'^WEBVTT[^\n]*\n+'), '');
-                  cuesBuffer.writeln(text);
-                }
-              } catch (_) {}
-            }
-            vttContent = cuesBuffer.toString();
+    final movie = widget.movie;
+    final hasIds = movie.tmdbId > 0 || (movie.imdbId?.trim().isNotEmpty ?? false);
+    if (!hasIds || widget.isTrailer) return;
+
+    final season = _seasonNumber;
+    final episode = _episodeNumber;
+    final prefLang = mounted
+        ? context.read<SettingsService>().subtitleLanguage
+        : 'English';
+
+    _loadingExternalSubs = true;
+    _subtitleSheetVersion.value++;
+
+    try {
+      final external = await SubtitleService.fetchExternalSubtitles(
+        tmdbId: movie.tmdbId,
+        imdbId: movie.imdbId,
+        isTV: movie.isTV,
+        season: season,
+        episode: episode,
+        preferredLanguage: prefLang,
+      );
+      if (!mounted) return;
+      // Discard stale results if user navigated to another episode mid-flight.
+      if (season != _seasonNumber || episode != _episodeNumber) return;
+
+      _externalSubsFetched = true;
+      if (external.isNotEmpty) {
+        final seen = _activeSubtitles.map((t) => t.url).toSet();
+        final merged = [
+          ..._activeSubtitles,
+          for (final t in external)
+            if (seen.add(t.url)) t,
+        ];
+        _activeSubtitles = merged;
+
+        if (_subtitleController == null) {
+          final best = SubtitleService.pickBestTrack(merged, prefLang);
+          if (best != null) {
+            unawaited(_loadSubtitleTrack(best, allowFallback: true));
           }
         }
+        if (mounted) setState(() {});
       }
-      client.close();
+    } finally {
+      _loadingExternalSubs = false;
+      if (mounted) {
+        _subtitleSheetVersion.value++;
+      }
+    }
+  }
 
-      if (vttContent.isNotEmpty && mounted) {
+  Future<void> _loadSubtitleTrack(
+    SubtitleTrack track, {
+    Set<String>? triedUrls,
+    bool allowFallback = false,
+  }) async {
+    final seq = ++_subtitleLoadSeq;
+    final prefLang = mounted
+        ? context.read<SettingsService>().subtitleLanguage
+        : 'English';
+    final attempted = <String>{...?triedUrls, track.url};
+
+    setState(() => _selectedSubtitleTrack = track);
+    _subtitleSheetVersion.value++;
+
+    final loaded = await SubtitleService.loadSubtitle(
+      track,
+      headers: _activeHeaders,
+      obfHosts: _activeObfHosts,
+    );
+
+    if (!mounted || seq != _subtitleLoadSeq) return;
+
+    if (loaded != null) {
+      try {
         final ctrl = sub_pkg.SubtitleController(
           provider: sub_pkg.SubtitleProvider.fromString(
-            data: vttContent,
-            type: sub_pkg.SubtitleType.vtt,
+            data: loaded.content,
+            type: loaded.type,
           ),
         );
-        // Important: SubtitleController MUST be initialized to parse cues
         await ctrl.initial();
-        setState(() {
-          _subtitleController = ctrl;
-        });
-        DiagnosticService.instance.success(
+        if (!mounted || seq != _subtitleLoadSeq) return;
+
+        if (ctrl.subtitles.isNotEmpty) {
+          setState(() {
+            _subtitleController = ctrl;
+            _selectedSubtitleTrack = track;
+            _currentSubtitleText = '';
+          });
+          _subtitleSheetVersion.value++;
+          DiagnosticService.instance.success(
+            'Subtitles',
+            'Loaded ${loaded.type.name.toUpperCase()} track: '
+                '${track.label} (${ctrl.subtitles.length} cues)',
+          );
+          return;
+        }
+      } catch (e) {
+        DiagnosticService.instance.warning(
           'Subtitles',
-          'Loaded subtitle track: ${track.label} (${track.language})',
+          'Parse failed for ${track.label}: $e',
         );
       }
-    } catch (e) {
-      DiagnosticService.instance.warning(
-        'Subtitles',
-        'Failed to load subtitle track: $e',
+    }
+
+    DiagnosticService.instance.warning(
+      'Subtitles',
+      'Track unavailable or empty: ${track.label} (${track.language})',
+    );
+
+    // Prevent endless fallback chains; try at most 4 tracks total.
+    if (attempted.length < 4) {
+      final fallback = SubtitleService.pickBestTrack(
+        _activeSubtitles,
+        prefLang,
+        excludeUrls: attempted,
       );
+      if (fallback != null &&
+          (allowFallback ||
+              SubtitleService.languageMatches(fallback, track.language))) {
+        await _loadSubtitleTrack(
+          fallback,
+          triedUrls: attempted,
+          allowFallback: allowFallback,
+        );
+        return;
+      }
+    }
+
+    if (!_externalSubsFetched && !_loadingExternalSubs) {
+      unawaited(_fetchAndMergeExternalSubtitles());
+    } else if (_subtitlesOn && mounted) {
+      _showQualityNote('Subtitle track unavailable — try another track');
     }
   }
 
   void _showSubtitleSheet() {
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
+    if (!_externalSubsFetched && !_loadingExternalSubs) {
+      unawaited(_fetchAndMergeExternalSubtitles());
+    }
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppColors.surfaceContainerHigh,
@@ -2177,95 +2363,130 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                child: Row(
-                  children: [
-                    const Icon(Icons.subtitles_rounded,
-                        color: Colors.white, size: 20),
-                    const SizedBox(width: 10),
-                    Text(
-                      'Subtitles / Captions',
-                      style: AppTheme.cardTitle
-                          .copyWith(color: Colors.white, fontSize: 16),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(color: Colors.white10),
-              ListTile(
-                leading: Icon(
-                  !_subtitlesOn
-                      ? Icons.check_circle_rounded
-                      : Icons.circle_outlined,
-                  color: !_subtitlesOn
-                      ? _theme.accent
-                      : AppColors.onSurfaceVariant,
-                ),
-                title: const Text('Off', style: TextStyle(color: Colors.white)),
-                onTap: () {
-                  setState(() => _subtitlesOn = false);
-                  Navigator.pop(ctx);
-                },
-              ),
-              if (_activeSubtitles.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  child: Text(
-                    'No embedded subtitle tracks found in stream.',
-                    style: TextStyle(
-                        color: AppColors.onSurfaceVariant, fontSize: 13),
-                  ),
-                )
-              else
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _activeSubtitles.length,
-                    itemBuilder: (_, index) {
-                      final track = _activeSubtitles[index];
-                      final isSelected = _subtitlesOn &&
-                          _selectedSubtitleTrack?.url == track.url;
-                      final label = track.label.isNotEmpty
-                          ? track.label
-                          : (track.language.isNotEmpty
-                              ? track.language
-                              : 'Track ${index + 1}');
-                      return ListTile(
-                        leading: Icon(
-                          isSelected
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          color: isSelected
-                              ? _theme.accent
-                              : AppColors.onSurfaceVariant,
+        child: ValueListenableBuilder<int>(
+          valueListenable: _subtitleSheetVersion,
+          builder: (_, __, ___) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.subtitles_rounded,
+                          color: Colors.white, size: 20),
+                      const SizedBox(width: 10),
+                      Text(
+                        'Subtitles / Captions',
+                        style: AppTheme.cardTitle
+                            .copyWith(color: Colors.white, fontSize: 16),
+                      ),
+                      const Spacer(),
+                      if (_loadingExternalSubs)
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white70,
+                          ),
+                        )
+                      else
+                        TextButton.icon(
+                          onPressed: () =>
+                              _fetchAndMergeExternalSubtitles(force: true),
+                          icon: const Icon(Icons.refresh_rounded, size: 15),
+                          label: const Text('OpenSubtitles',
+                              style: TextStyle(fontSize: 12)),
+                          style: TextButton.styleFrom(
+                            foregroundColor: _theme.accent,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                         ),
-                        title: Text(label,
-                            style: const TextStyle(color: Colors.white)),
-                        subtitle:
-                            track.language.isNotEmpty && track.language != label
-                                ? Text(track.language,
-                                    style: const TextStyle(
-                                        color: AppColors.onSurfaceVariant,
-                                        fontSize: 12))
-                                : null,
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          setState(() => _subtitlesOn = true);
-                          _loadSubtitleTrack(track);
-                        },
-                      );
-                    },
+                    ],
                   ),
                 ),
-            ],
+                const Divider(color: Colors.white10),
+                ListTile(
+                  leading: Icon(
+                    !_subtitlesOn
+                        ? Icons.check_circle_rounded
+                        : Icons.circle_outlined,
+                    color: !_subtitlesOn
+                        ? _theme.accent
+                        : AppColors.onSurfaceVariant,
+                  ),
+                  title:
+                      const Text('Off', style: TextStyle(color: Colors.white)),
+                  onTap: () {
+                    setState(() => _subtitlesOn = false);
+                    Navigator.pop(ctx);
+                  },
+                ),
+                if (_activeSubtitles.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 20, vertical: 12),
+                    child: Text(
+                      _loadingExternalSubs
+                          ? 'Searching OpenSubtitles for matching captions…'
+                          : 'No subtitle tracks found for this title.',
+                      style: const TextStyle(
+                          color: AppColors.onSurfaceVariant, fontSize: 13),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: _activeSubtitles.length,
+                      itemBuilder: (_, index) {
+                        final track = _activeSubtitles[index];
+                        final isSelected = _subtitlesOn &&
+                            _selectedSubtitleTrack?.url == track.url;
+                        final label = track.label.isNotEmpty
+                            ? track.label
+                            : SubtitleService.displayLanguageName(
+                                track.language);
+                        final subLabel = track.language.isNotEmpty
+                            ? SubtitleService.displayLanguageName(
+                                track.language)
+                            : '';
+                        return ListTile(
+                          leading: Icon(
+                            isSelected
+                                ? Icons.check_circle_rounded
+                                : Icons.circle_outlined,
+                            color: isSelected
+                                ? _theme.accent
+                                : AppColors.onSurfaceVariant,
+                          ),
+                          title: Text(label,
+                              style: const TextStyle(color: Colors.white)),
+                          subtitle:
+                              subLabel.isNotEmpty && !label.contains(subLabel)
+                                  ? Text(subLabel,
+                                      style: const TextStyle(
+                                          color: AppColors.onSurfaceVariant,
+                                          fontSize: 12))
+                                  : null,
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            setState(() => _subtitlesOn = true);
+                            _loadSubtitleTrack(track);
+                          },
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -2276,6 +2497,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     HapticFeedback.selectionClick();
     final next = !_subtitlesOn;
     setState(() => _subtitlesOn = next);
+    if (next && _subtitleController == null) {
+      final prefLang = context.read<SettingsService>().subtitleLanguage;
+      final best = SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
+      if (best != null) {
+        unawaited(_loadSubtitleTrack(best, allowFallback: true));
+      } else {
+        unawaited(_fetchAndMergeExternalSubtitles(force: true));
+      }
+    }
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -2380,7 +2610,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _pickQuality() async {
     _hideTimer?.cancel();
     final settingsService = context.read<SettingsService>();
-    final result = await showModalBottomSheet<VideoQuality>(
+    final delivery = context.read<MediaDeliveryService>();
+    final completedDownload = delivery.findCompletedDownload(
+      widget.movie.id,
+      season: _seasonNumber,
+      episode: _episodeNumber,
+    );
+    final isOffline = _isCurrentSourceOffline;
+
+    final result = await showModalBottomSheet<_QualityOption>(
       context: context,
       isScrollControlled: true,
       backgroundColor: AppColors.surfaceContainerHigh,
@@ -2413,13 +2651,45 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   ),
                 ),
                 const SizedBox(height: 8),
+                if (completedDownload != null) ...[
+                  ListTile(
+                    dense: true,
+                    leading: Icon(
+                      isOffline
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.download_done_rounded,
+                      color: isOffline ? _theme.accent : AppColors.secondary,
+                      size: 20,
+                    ),
+                    title: Text(
+                      'Downloaded File (${_qualityShortName(completedDownload.quality)})',
+                      style: TextStyle(
+                        color: isOffline ? _theme.accent : Colors.white,
+                        fontWeight:
+                            isOffline ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                    subtitle: Text(
+                      isOffline
+                          ? 'Currently playing from local storage • Offline'
+                          : 'Play from local storage • No internet required',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.6),
+                        fontSize: 11,
+                      ),
+                    ),
+                    onTap: () => Navigator.pop(
+                        ctx, _QualityOption.offline(completedDownload)),
+                  ),
+                  const Divider(color: Colors.white12, height: 1),
+                ],
                 ListTile(
                   dense: true,
                   leading: Icon(
-                    _quality == VideoQuality.auto
+                    (!isOffline && _quality == VideoQuality.auto)
                         ? Icons.radio_button_checked_rounded
                         : Icons.radio_button_off_rounded,
-                    color: _quality == VideoQuality.auto
+                    color: (!isOffline && _quality == VideoQuality.auto)
                         ? _theme.accent
                         : Colors.white54,
                     size: 20,
@@ -2427,21 +2697,24 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   title: Text(
                     'Auto (Network Adaptive)',
                     style: TextStyle(
-                      color: _quality == VideoQuality.auto
+                      color: (!isOffline && _quality == VideoQuality.auto)
                           ? _theme.accent
                           : Colors.white,
-                      fontWeight: _quality == VideoQuality.auto
+                      fontWeight: (!isOffline && _quality == VideoQuality.auto)
                           ? FontWeight.w700
                           : FontWeight.w400,
                     ),
                   ),
                   subtitle: Text(
-                    'Adapts to real network speed • Currently ${_qualityShortName(_servedQuality)}',
+                    isOffline
+                        ? 'Stream online • Adapts to real network speed'
+                        : 'Adapts to real network speed • Currently ${_qualityShortName(_servedQuality)}',
                     style: TextStyle(
                         color: Colors.white.withValues(alpha: 0.6),
                         fontSize: 11),
                   ),
-                  onTap: () => Navigator.pop(ctx, VideoQuality.auto),
+                  onTap: () => Navigator.pop(
+                      ctx, const _QualityOption.quality(VideoQuality.auto)),
                 ),
                 const Divider(color: Colors.white12, height: 1),
                 ...[
@@ -2451,39 +2724,43 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   VideoQuality.hd720,
                   VideoQuality.sd480,
                 ].map(
-                  (q) => ListTile(
-                    dense: true,
-                    leading: Icon(
-                      _quality == q
-                          ? Icons.radio_button_checked_rounded
-                          : Icons.radio_button_off_rounded,
-                      color: _quality == q ? _theme.accent : Colors.white54,
-                      size: 20,
-                    ),
-                    title: Text(
-                      q.label,
-                      style: TextStyle(
-                        color: q == _quality ? _theme.accent : Colors.white,
-                        fontWeight:
-                            q == _quality ? FontWeight.w700 : FontWeight.w400,
+                  (q) {
+                    final isSelected = !isOffline && _quality == q;
+                    return ListTile(
+                      dense: true,
+                      leading: Icon(
+                        isSelected
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.radio_button_off_rounded,
+                        color: isSelected ? _theme.accent : Colors.white54,
+                        size: 20,
                       ),
-                    ),
-                    subtitle: Text(
-                      q == VideoQuality.highest
-                          ? 'Best track the stream offers • No cap'
-                          : (q == VideoQuality.uhd4k
-                              ? 'Ultra High Definition • Highest quality'
-                              : (q == VideoQuality.fullHd1080
-                                  ? 'High definition • Crisp detail'
-                                  : (q == VideoQuality.hd720
-                                      ? 'Standard HD • Smooth streaming'
-                                      : 'Standard definition • Lower data usage'))),
-                      style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.6),
-                          fontSize: 11),
-                    ),
-                    onTap: () => Navigator.pop(ctx, q),
-                  ),
+                      title: Text(
+                        q.label,
+                        style: TextStyle(
+                          color: isSelected ? _theme.accent : Colors.white,
+                          fontWeight:
+                              isSelected ? FontWeight.w700 : FontWeight.w400,
+                        ),
+                      ),
+                      subtitle: Text(
+                        q == VideoQuality.highest
+                            ? 'Best track the stream offers • No cap'
+                            : (q == VideoQuality.uhd4k
+                                ? 'Ultra High Definition • Highest quality'
+                                : (q == VideoQuality.fullHd1080
+                                    ? 'High definition • Crisp detail'
+                                    : (q == VideoQuality.hd720
+                                        ? 'Standard HD • Smooth streaming'
+                                        : 'Standard definition • Lower data usage'))),
+                        style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.6),
+                            fontSize: 11),
+                      ),
+                      onTap: () =>
+                          Navigator.pop(ctx, _QualityOption.quality(q)),
+                    );
+                  },
                 ),
                 const SizedBox(height: 16),
               ],
@@ -2493,9 +2770,166 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       ),
     );
 
-    if (result != null && result != _quality) {
-      setState(() => _quality = result);
-      settingsService.setStreamQuality(result);
+    if (result == null) {
+      _showControls();
+      return;
+    }
+
+    if (result.isOffline) {
+      final dl = result.downloadItem ?? completedDownload;
+      if (isOffline) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Already playing downloaded ${_qualityShortName(dl?.quality ?? _servedQuality)} file',
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+              duration: const Duration(seconds: 2),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: AppColors.surfaceContainerHigh,
+            ),
+          );
+        }
+      } else if (dl != null) {
+        final currentPos = _controller?.value.position ?? Duration.zero;
+        final path =
+            delivery.offlineLocalPath(dl) ?? VideoService.localDemoAsset;
+        final offlineSource = PlayableSource(
+          url: path.startsWith('http') ? path : null,
+          assetPath: path.startsWith('http') ? null : path,
+          title: widget.movie.title,
+          quality: dl.quality,
+          isOffline: true,
+          cdn: 'Local Storage',
+        );
+        _servedQuality = dl.quality;
+        _quality = dl.quality;
+        await _swapToSource(
+          offlineSource,
+          season: _seasonNumber ?? 1,
+          episode: _episodeNumber ?? 1,
+          initialPosition: currentPos,
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Switched to offline download (${_qualityShortName(dl.quality)})',
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+              duration: const Duration(seconds: 2),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: AppColors.surfaceContainerHigh,
+            ),
+          );
+        }
+      }
+      _showControls();
+      return;
+    }
+
+    final selectedQuality = result.quality;
+    if (selectedQuality == null) {
+      _showControls();
+      return;
+    }
+
+    if (isOffline) {
+      if (completedDownload != null &&
+          completedDownload.quality == selectedQuality) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Already playing downloaded ${_qualityShortName(selectedQuality)} file (Offline)',
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+              duration: const Duration(seconds: 2),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: AppColors.surfaceContainerHigh,
+            ),
+          );
+        }
+        _showControls();
+        return;
+      }
+
+      final currentPos = _controller?.value.position ?? Duration.zero;
+      setState(() => _isSwitchingStream = true);
+      _showQualityNote(
+          'Switching to ${selectedQuality.label} (Online Stream)...');
+
+      try {
+        final onlineSource = await delivery.resolveStream(
+          widget.movie,
+          season: _seasonNumber,
+          episode: _episodeNumber,
+          ignoreOffline: true,
+          qualityOverride: selectedQuality,
+        );
+        if (!mounted) return;
+        if (onlineSource.url == null || onlineSource.url!.isEmpty) {
+          throw Exception('No stream URL available');
+        }
+
+        _isPlayingOfflineSource = false;
+        _quality = selectedQuality;
+        settingsService.setStreamQuality(selectedQuality);
+        _servedQuality = (selectedQuality == VideoQuality.auto ||
+                selectedQuality == VideoQuality.highest)
+            ? VideoQuality.sd480
+            : selectedQuality;
+        StreamProxyService.instance.setQualityTarget(_servedQuality);
+
+        await _swapToSource(
+          onlineSource,
+          season: _seasonNumber ?? 1,
+          episode: _episodeNumber ?? 1,
+          initialPosition: currentPos,
+        );
+
+        if (mounted) {
+          setState(() => _isSwitchingStream = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Switched to ${selectedQuality.label} (Online Stream)',
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+              duration: const Duration(seconds: 2),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: AppColors.surfaceContainerHigh,
+            ),
+          );
+        }
+      } catch (e) {
+        DiagnosticService.instance.warning(
+          'VideoPlayer',
+          'Could not switch to online stream: $e',
+        );
+        if (mounted) {
+          setState(() => _isSwitchingStream = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Cannot switch resolution: No internet connection. Continuing offline playback.',
+                style: TextStyle(color: Colors.white, fontSize: 13),
+              ),
+              duration: Duration(seconds: 4),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: AppColors.surfaceContainerHigh,
+            ),
+          );
+        }
+      }
+      _showControls();
+      return;
+    }
+
+    if (selectedQuality != _quality) {
+      setState(() => _quality = selectedQuality);
+      settingsService.setStreamQuality(selectedQuality);
       _slowSamples = 0;
       _fastSamples = 0;
       // _preferredQuality now reflects the new _quality value.
@@ -2510,9 +2944,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              result == VideoQuality.auto
+              selectedQuality == VideoQuality.auto
                   ? 'Quality set to Auto (${_qualityShortName(_servedQuality)} via network)'
-                  : 'Quality set to ${result.label}',
+                  : 'Quality set to ${selectedQuality.label}',
               style: const TextStyle(color: Colors.white, fontSize: 13),
             ),
             duration: const Duration(seconds: 2),
@@ -2855,6 +3289,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     required int episode,
     int? providerIndex,
     bool resetStreamHistory = true,
+    Duration? initialPosition,
   }) async {
     if (!mounted) return;
     final previousEpisode = _episodeNumber;
@@ -2876,11 +3311,30 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _activeHeaders = source.headers;
     _activeCdn = source.cdn;
     _activeSubtitles = source.subtitles;
+    _activeObfHosts = source.obfHosts;
     _pendingManifest = source.masterPlaylist;
     _audioTracks = source.audioTracks;
     _audioLanguage =
         _initialAudioLanguage(context.read<SettingsService>().audioLanguage);
     StreamProxyService.instance.setAudioTarget(_proxyAudioLanguage);
+
+    _isPlayingOfflineSource = source.isOffline ||
+        (source.url != null &&
+            !source.url!.startsWith('http://') &&
+            !source.url!.startsWith('https://')) ||
+        (source.assetPath != null && source.assetPath!.isNotEmpty);
+    if (initialPosition != null) {
+      _pendingSeekPosition = initialPosition;
+    }
+
+    if (_isPlayingOfflineSource) {
+      _servedQuality = source.quality;
+      _quality = source.quality;
+    } else {
+      // Start swapped online source at low resolution for instant playback startup
+      _servedQuality = VideoQuality.sd480;
+    }
+    StreamProxyService.instance.setQualityTarget(_servedQuality);
     if (resetStreamHistory) {
       _triedStreamUrls.clear();
       _currentProviderIndex = 0;
@@ -2905,6 +3359,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _currentSubtitleText = '';
     _selectedSubtitleTrack = null;
     _subtitleController = null;
+    _subtitleLoadSeq++;
+    _loadingExternalSubs = false;
+    _externalSubsFetched = false;
+    _subtitleSheetVersion.value++;
 
     if (!mounted) return;
     setState(() {});
@@ -2973,7 +3431,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       for (final raw in (data?['episodes'] as List?) ?? const []) {
         if (raw is! Map) continue;
         final number = raw['episode_number'];
-        if (number is int && number > max) max = number;
+        if (number is int) {
+          if (number > max) max = number;
+          final epName = (raw['name'] as String?)?.trim();
+          if (epName != null && epName.isNotEmpty) {
+            _seasonEpisodeTitles[number] = epName;
+          }
+        }
       }
       if (max == 0) return null;
       _seasonEpisodeMax = max;
@@ -3089,9 +3553,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _playerFocusNode.dispose();
     _playFocusNode.dispose();
     _errorRetryFocusNode.dispose();
+    _subtitleSheetVersion.dispose();
     try {
       ScreenBrightness.instance.resetApplicationScreenBrightness();
     } catch (_) {}
+    if (!_keepScreenAwake) {
+      try {
+        WakelockPlus.disable();
+      } catch (_) {}
+    }
     _persistProgress(_controller);
     _controller?.removeListener(_onTick);
     _controller?.dispose();
@@ -3128,6 +3598,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         canPop: true,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) return;
+          _persistProgress(_controller);
           _controller?.pause();
           _delivery?.setAutoPip(enable: false);
           if (!_tvLayout) {
@@ -3170,35 +3641,39 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     ),
                   if (_boostActive) _buildBoostIndicator(),
                   if (_error != null) _buildError(),
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: _theme.enableDoubleTapSkip
-                          ? _toggleControls
-                          : _debouncedToggleControls,
-                      onDoubleTapDown: _theme.enableDoubleTapSkip
-                          ? (d) => _onDoubleTapDown(d, screenWidth)
-                          : null,
-                      onLongPressStart: _theme.enableLongPressBoost
-                          ? (_) => _onLongPressStart()
-                          : null,
-                      onLongPressEnd: _theme.enableLongPressBoost
-                          ? (_) => _onLongPressEnd()
-                          : null,
-                      onLongPressCancel:
-                          _theme.enableLongPressBoost ? _onLongPressEnd : null,
-                      onVerticalDragStart: _tvLayout
-                          ? null
-                          : (d) => _onVerticalDragStart(
-                              d, screenWidth, screenHeight),
-                      onVerticalDragUpdate: _tvLayout
-                          ? null
-                          : (d) => _onVerticalDragUpdate(d, screenHeight),
-                      onVerticalDragEnd: _tvLayout ? null : _onVerticalDragEnd,
+                  if (_error == null)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: _theme.enableDoubleTapSkip
+                            ? _toggleControls
+                            : _debouncedToggleControls,
+                        onDoubleTapDown: _theme.enableDoubleTapSkip
+                            ? (d) => _onDoubleTapDown(d, screenWidth)
+                            : null,
+                        onLongPressStart: _theme.enableLongPressBoost
+                            ? (_) => _onLongPressStart()
+                            : null,
+                        onLongPressEnd: _theme.enableLongPressBoost
+                            ? (_) => _onLongPressEnd()
+                            : null,
+                        onLongPressCancel: _theme.enableLongPressBoost
+                            ? _onLongPressEnd
+                            : null,
+                        onVerticalDragStart: _tvLayout
+                            ? null
+                            : (d) => _onVerticalDragStart(
+                                d, screenWidth, screenHeight),
+                        onVerticalDragUpdate: _tvLayout
+                            ? null
+                            : (d) => _onVerticalDragUpdate(d, screenHeight),
+                        onVerticalDragEnd:
+                            _tvLayout ? null : _onVerticalDragEnd,
+                      ),
                     ),
-                  ),
-                  if (_showGestureHud) _buildGestureHud(),
-                  if (_isBuffering) _buildBufferingIndicator(),
+                  if (_error == null && _showGestureHud) _buildGestureHud(),
+                  if (_error == null && _isBuffering)
+                    _buildBufferingIndicator(),
                   if (_error == null && !_inPip) _buildControlsOverlay(),
                 ],
               ),
@@ -3220,25 +3695,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Widget _buildBufferingIndicator() {
-    return Positioned.fill(
+    return const Positioned.fill(
       child: IgnorePointer(
         child: Center(
-          child: Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.35),
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: const SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.6,
-                valueColor: AlwaysStoppedAnimation(Colors.white),
-              ),
-            ),
+          child: CineSpinner(
+            size: 42,
+            strokeWidth: 3.2,
+            color: Colors.white,
           ),
         ),
       ),
@@ -3261,6 +3724,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     ? widget.movie.backdropUrl
                     : widget.movie.imageUrl,
                 fit: BoxFit.cover,
+                memCacheWidth: 1280,
+                maxWidthDiskCache: 1280,
                 errorWidget: (_, __, ___) => Container(color: Colors.black),
               ),
             ),
@@ -3282,13 +3747,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SizedBox(
-                  width: 40,
-                  height: 40,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 3,
-                    valueColor: AlwaysStoppedAnimation(Colors.white),
-                  ),
+                const CineSpinner(
+                  size: 44,
+                  strokeWidth: 3.4,
+                  color: AppColors.secondary,
                 ),
                 const SizedBox(height: 14),
                 Text(
@@ -3766,108 +4228,24 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           // ── Auto-next Episode overlay ──────────────────────────────────────
           if (_showNextEpisode)
             Positioned(
-              bottom: visible ? 120 : 32,
-              right: 24,
-              child: ExcludeFocusTraversal(
-                excluding: !visible,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.75),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                        color: _theme.accent.withValues(alpha: 0.7),
-                        width: 1.5),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Next Episode in $_nextEpisodeCountdown s',
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Playing next episode automatically',
-                            style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.6),
-                                fontSize: 11),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(width: 12),
-                      Row(
-                        children: [
-                          TvFocusable(
-                            semanticLabel: 'Cancel next episode',
-                            borderRadius: 999,
-                            onSelect: () {
-                              _nextEpisodeTimer?.cancel();
-                              setState(() => _showNextEpisode = false);
-                            },
-                            child: GestureDetector(
-                              onTap: () {
-                                _nextEpisodeTimer?.cancel();
-                                setState(() => _showNextEpisode = false);
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 4, vertical: 6),
-                                child: Text(
-                                  'Cancel',
-                                  style: TextStyle(
-                                      color:
-                                          Colors.white.withValues(alpha: 0.7),
-                                      fontSize: 12),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          TvFocusable(
-                            semanticLabel: 'Play next episode now',
-                            borderRadius: 999,
-                            onSelect: () {
-                              _nextEpisodeTimer?.cancel();
-                              setState(() => _showNextEpisode = false);
-                              _playNextEpisode();
-                            },
-                            child: GestureDetector(
-                              onTap: () {
-                                _nextEpisodeTimer?.cancel();
-                                setState(() => _showNextEpisode = false);
-                                _playNextEpisode();
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: _theme.accent,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: const Text(
-                                  'Play Now',
-                                  style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
+              bottom: visible ? 112 : 24,
+              right: 20,
+              child: NextEpisodeHud(
+                season: _seasonNumber ?? 1,
+                episode: (_episodeNumber ?? 1) + 1,
+                episodeTitle: _seasonEpisodeTitles[(_episodeNumber ?? 1) + 1],
+                countdownSeconds: _nextEpisodeCountdown,
+                maxCountdownSeconds: _kNextEpisodeCountdownSeconds,
+                accentColor: _theme.accent,
+                onDismiss: () {
+                  _nextEpisodeTimer?.cancel();
+                  setState(() => _showNextEpisode = false);
+                },
+                onPlayNow: () {
+                  _nextEpisodeTimer?.cancel();
+                  setState(() => _showNextEpisode = false);
+                  _playNextEpisode();
+                },
               ),
             ),
           if (_isSwitchingStream)
@@ -3877,13 +4255,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 3,
-                      valueColor: AlwaysStoppedAnimation(AppColors.secondary),
-                    ),
+                  const CineSpinner(
+                    size: 44,
+                    strokeWidth: 3.4,
+                    color: AppColors.secondary,
                   ),
                   const SizedBox(height: 18),
                   Text(
@@ -4060,12 +4435,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               width: 72,
               height: 72,
               decoration: BoxDecoration(
-                color: AppColors.primary.withValues(alpha: 0.2),
+                color: Colors.black.withValues(alpha: 0.45),
                 shape: BoxShape.circle,
-                border: Border.all(
-                  color: AppColors.primary.withValues(alpha: 0.55),
-                  width: 1.5,
-                ),
               ),
               child: AnimatedSwitcher(
                 duration: const Duration(milliseconds: 180),
@@ -4074,8 +4445,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 child: Icon(
                   playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   key: ValueKey(playing),
-                  color: AppColors.primaryLight,
-                  size: 40,
+                  color: Colors.white,
+                  size: 42,
                 ),
               ),
             ),
@@ -4334,6 +4705,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 
+  void _retryPlayback() {
+    _initRetryCount = 0;
+    _controller?.removeListener(_onTick);
+    _controller?.dispose();
+    _controller = null;
+    StreamProxyService.instance.stop();
+    setState(() => _error = null);
+    _initController();
+  }
+
   Widget _buildError() {
     return Center(
       child: Padding(
@@ -4357,45 +4738,58 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               runSpacing: 12,
               alignment: WrapAlignment.center,
               children: [
-                TextButton.icon(
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.arrow_back_rounded),
-                  label: const Text('Back'),
-                  style: TextButton.styleFrom(foregroundColor: Colors.white),
-                ),
-                FilledButton.icon(
-                  focusNode: _errorRetryFocusNode,
-                  onPressed: () {
-                    _initRetryCount = 0;
-                    _controller?.removeListener(_onTick);
-                    _controller?.dispose();
-                    _controller = null;
-                    _initController();
-                  },
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('Retry'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(999)),
+                TvFocusable(
+                  onSelect: () => Navigator.of(context).pop(),
+                  borderRadius: 999,
+                  child: TextButton.icon(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    label: const Text('Back'),
+                    style: TextButton.styleFrom(foregroundColor: Colors.white),
                   ),
                 ),
-                OutlinedButton.icon(
-                  onPressed: () {
+                TvFocusable(
+                  focusNode: _errorRetryFocusNode,
+                  autofocus: true,
+                  onSelect: _retryPlayback,
+                  borderRadius: 999,
+                  child: FilledButton.icon(
+                    onPressed: _retryPlayback,
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('Retry'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999)),
+                    ),
+                  ),
+                ),
+                TvFocusable(
+                  onSelect: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => const DiagnosticsScreen(),
                       ),
                     );
                   },
-                  icon: const Icon(Icons.bug_report_rounded, size: 18),
-                  label: const Text('View Logs'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white70,
-                    side: const BorderSide(color: Colors.white24),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(999)),
+                  borderRadius: 999,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const DiagnosticsScreen(),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.bug_report_rounded, size: 18),
+                    label: const Text('View Logs'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      side: const BorderSide(color: Colors.white24),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999)),
+                    ),
                   ),
                 ),
               ],
@@ -4421,6 +4815,20 @@ enum PlayerFitMode {
   zoom150,
   zoom200,
   customZoom,
+}
+
+class _QualityOption {
+  final VideoQuality? quality;
+  final bool isOffline;
+  final DownloadItem? downloadItem;
+
+  const _QualityOption.quality(this.quality)
+      : isOffline = false,
+        downloadItem = null;
+
+  const _QualityOption.offline(this.downloadItem)
+      : isOffline = true,
+        quality = null;
 }
 
 enum _RippleSide { left, right }
@@ -4758,6 +5166,211 @@ class _PillButton extends StatelessWidget {
               color: color,
               fontSize: 12,
               fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact glassmorphic HUD shown near the end of an episode with a countdown,
+/// concise episode label, primary Play CTA, and dismiss icon button.
+class NextEpisodeHud extends StatelessWidget {
+  final int season;
+  final int episode;
+  final String? episodeTitle;
+  final int countdownSeconds;
+  final int maxCountdownSeconds;
+  final Color accentColor;
+  final VoidCallback onPlayNow;
+  final VoidCallback onDismiss;
+
+  const NextEpisodeHud({
+    super.key,
+    required this.season,
+    required this.episode,
+    this.episodeTitle,
+    required this.countdownSeconds,
+    this.maxCountdownSeconds = 8,
+    this.accentColor = AppColors.secondary,
+    required this.onPlayNow,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = maxCountdownSeconds > 0
+        ? (countdownSeconds / maxCountdownSeconds).clamp(0.0, 1.0)
+        : 0.0;
+    final cleanTitle = episodeTitle?.trim() ?? '';
+    final headline = cleanTitle.isNotEmpty
+        ? 'S$season E$episode · $cleanTitle'
+        : 'Season $season · Episode $episode';
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 304),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.45),
+              blurRadius: 18,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF0E1118).withValues(alpha: 0.78),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                ),
+              ),
+              child: IntrinsicWidth(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(
+                                        color: accentColor,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        'UP NEXT · ${countdownSeconds}s',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.7),
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.6,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  headline,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          TvFocusable(
+                            semanticLabel: 'Play next episode now',
+                            borderRadius: 10,
+                            onSelect: onPlayNow,
+                            child: GestureDetector(
+                              onTap: onPlayNow,
+                              behavior: HitTestBehavior.opaque,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: accentColor,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.play_arrow_rounded,
+                                      color: Colors.white,
+                                      size: 15,
+                                    ),
+                                    SizedBox(width: 2),
+                                    Text(
+                                      'Play',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          TvFocusable(
+                            semanticLabel: 'Dismiss next episode',
+                            borderRadius: 999,
+                            onSelect: onDismiss,
+                            child: GestureDetector(
+                              onTap: onDismiss,
+                              behavior: HitTestBehavior.opaque,
+                              child: Container(
+                                width: 26,
+                                height: 26,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.08),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 14,
+                                  color: Colors.white.withValues(alpha: 0.72),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      height: 2,
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        backgroundColor: Colors.white.withValues(alpha: 0.08),
+                        valueColor: AlwaysStoppedAnimation<Color>(accentColor),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
