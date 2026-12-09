@@ -482,6 +482,7 @@ class MediaDeliveryService extends ChangeNotifier {
   Future<DownloadExportResult> exportDownloadAsMp4(
     String id, {
     bool deleteAfterExport = false,
+    List<String> subfolders = const [],
   }) async {
     final item = _byId(id);
     if (item == null || !item.isComplete) {
@@ -535,6 +536,7 @@ class MediaDeliveryService extends ChangeNotifier {
       final location = await PlatformMediaChannel.exportMp4ToDownloads(
         sourcePath: mp4Path,
         fileName: fileName,
+        subfolders: subfolders,
       );
 
       var sourceDeleted = false;

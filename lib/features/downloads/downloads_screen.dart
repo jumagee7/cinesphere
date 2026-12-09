@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/models/device_video_file.dart';
 import '../../core/models/movie.dart';
+import '../../core/services/device_downloads_service.dart';
 import '../../core/services/library_service.dart';
 import '../../core/services/media_delivery_service.dart';
 import '../../core/services/settings_service.dart';
@@ -31,11 +34,22 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   late final MediaDeliveryService _delivery;
   late final void Function(DownloadCompletion) _onComplete;
   final ScrollController _scroll = ScrollController();
+  final DeviceDownloadsService _deviceDownloads = DeviceDownloadsService();
 
   _BrowseLevel _level = _BrowseLevel.root;
   String? _showName;
   int? _seasonNumber;
   final Set<String> _exportingDownloads = {};
+  bool _deviceScanAttempted = false;
+  bool _isScanningDeviceDownloads = false;
+  bool _devicePermissionPermanentlyDenied = false;
+  String? _deviceDownloadsError;
+  List<DownloadItem> _deviceItems = const [];
+  final Map<String, DeviceVideoFile> _deviceVideosById = {};
+  final Map<String, String> _deviceUrisByPathSuffix = {};
+  int _folderExportedCount = 0;
+  int _folderExportTotal = 0;
+  String? _folderExportTitle;
 
   @override
   void initState() {
@@ -43,6 +57,22 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     _delivery = context.read<MediaDeliveryService>();
     _onComplete = _handleCompletion;
     _delivery.addOnCompleteCallback(_onComplete);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.active && DeviceDownloadsService.isSupported) {
+        _scanDeviceDownloads();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant DownloadsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active &&
+        !oldWidget.active &&
+        !_deviceScanAttempted &&
+        DeviceDownloadsService.isSupported) {
+      _scanDeviceDownloads();
+    }
   }
 
   @override
@@ -82,18 +112,74 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         case _BrowseLevel.season:
           _level = _BrowseLevel.show;
           _seasonNumber = null;
+          break;
         case _BrowseLevel.show:
           _level = _BrowseLevel.series;
           _showName = null;
+          break;
         case _BrowseLevel.series:
         case _BrowseLevel.movies:
           _level = _BrowseLevel.root;
+          break;
         case _BrowseLevel.root:
           break;
       }
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _restoreFocusIfLost();
+  }
+
+  Future<void> _scanDeviceDownloads() async {
+    if (_isScanningDeviceDownloads || !DeviceDownloadsService.isSupported) {
+      return;
+    }
+    _deviceScanAttempted = true;
+    setState(() {
+      _isScanningDeviceDownloads = true;
+      _deviceDownloadsError = null;
+      _devicePermissionPermanentlyDenied = false;
+    });
+
+    try {
+      final files = await _deviceDownloads.scanDownloads();
+      final items = <DownloadItem>[];
+      final videosById = <String, DeviceVideoFile>{};
+      final urisByPathSuffix = <String, String>{};
+      for (final file in files) {
+        final item = DeviceDownloadsService.toDownloadItem(file);
+        videosById[item.id] = file;
+        final relativePath = file.relativePath
+            .replaceAll('\\', '/')
+            .replaceAll(RegExp(r'^/+'), '');
+        urisByPathSuffix[(relativePath + file.displayName).toLowerCase()] =
+            file.uri;
+        items.add(item);
+      }
+      if (!mounted) return;
+      setState(() {
+        _deviceItems = items;
+        _deviceVideosById
+          ..clear()
+          ..addAll(videosById);
+        _deviceUrisByPathSuffix
+          ..clear()
+          ..addAll(urisByPathSuffix);
+      });
+    } on DeviceDownloadsPermissionException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _deviceDownloadsError =
+            'Allow video access to scan videos in the shared Downloads folder.';
+        _devicePermissionPermanentlyDenied = error.permanentlyDenied;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _deviceDownloadsError = 'Could not scan Downloads: $error';
+      });
+    } finally {
+      if (mounted) setState(() => _isScanningDeviceDownloads = false);
+    }
   }
 
   /// A folder card that opens another folder is removed with the focus ring on
@@ -161,7 +247,10 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final delivery = context.watch<MediaDeliveryService>();
     final settings = context.watch<SettingsService>();
     final library = context.watch<LibraryService>();
-    final items = delivery.downloads;
+    final privateItems = delivery.downloads
+        .where((item) => _deviceUriForItem(item, delivery) == null)
+        .toList();
+    final items = [...privateItems, ..._deviceItems];
     final isEmpty = items.isEmpty;
     final lib = _libraryFor(items);
 
@@ -230,6 +319,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                           ],
                         ),
                       ),
+                      if (DeviceDownloadsService.isSupported && _atRoot)
+                        _HeaderIconBtn(
+                          icon: Icons.refresh_rounded,
+                          tooltip: 'Scan device Downloads',
+                          onTap: _scanDeviceDownloads,
+                        ),
                       if (delivery.activeCount > 0)
                         _HeaderIconBtn(
                           icon: Icons.pause_rounded,
@@ -265,6 +360,15 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                 child: _buildStatsBar(delivery, settings),
               ),
 
+            if (_folderExportTitle != null)
+              SliverToBoxAdapter(
+                child: _FolderExportProgress(
+                  title: _folderExportTitle!,
+                  completed: _folderExportedCount,
+                  total: _folderExportTotal,
+                ),
+              ),
+
             // ── Sequential mode notice ──────────────────────────────────────
             if (_atRoot &&
                 settings.sequentialDownloads &&
@@ -272,10 +376,40 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               const SliverToBoxAdapter(child: _SequentialQueueNotice()),
 
             // ── Empty state or folder contents ──────────────────────────────
-            if (isEmpty)
-              const SliverFillRemaining(
+            if (isEmpty &&
+                _isScanningDeviceDownloads &&
+                DeviceDownloadsService.isSupported)
+              SliverFillRemaining(
                 hasScrollBody: false,
-                child: _EmptyState(),
+                child: _DeviceDownloadsEmpty(
+                  message: 'Scanning device Downloads…',
+                  isScanning: true,
+                  showSettings: false,
+                  onRetry: _scanDeviceDownloads,
+                  onOpenSettings: openAppSettings,
+                ),
+              )
+            else if (isEmpty &&
+                _deviceDownloadsError != null &&
+                DeviceDownloadsService.isSupported)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _DeviceDownloadsEmpty(
+                  message: _deviceDownloadsError!,
+                  isScanning: false,
+                  showSettings: _devicePermissionPermanentlyDenied,
+                  onRetry: _scanDeviceDownloads,
+                  onOpenSettings: openAppSettings,
+                ),
+              )
+            else if (isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _EmptyState(
+                  onBrowseDeviceDownloads: DeviceDownloadsService.isSupported
+                      ? _scanDeviceDownloads
+                      : null,
+                ),
               )
             else
               SliverList(
@@ -317,6 +451,28 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     }
   }
 
+  String? _deviceUriForPath(String? path) {
+    if (path == null || path.isEmpty) return null;
+    final normalized = path
+        .replaceAll('\\', '/')
+        .replaceFirst(RegExp(r'^file:/+'), '/')
+        .toLowerCase();
+    for (final entry in _deviceUrisByPathSuffix.entries) {
+      if (normalized.endsWith('/${entry.key}')) return entry.value;
+    }
+    return null;
+  }
+
+  String? _deviceUriForItem(
+    DownloadItem item,
+    MediaDeliveryService delivery,
+  ) =>
+      _deviceVideosById[item.id]?.uri ??
+      _deviceUriForPath(delivery.offlineLocalPath(item));
+
+  bool _isDeviceVideo(DownloadItem item, MediaDeliveryService delivery) =>
+      _deviceUriForItem(item, delivery) != null;
+
   // ── Folder rows ───────────────────────────────────────────────────────────
 
   List<Widget> _rowsFor(
@@ -329,6 +485,19 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
 
     switch (_level) {
       case _BrowseLevel.root:
+        if (_isScanningDeviceDownloads && _deviceItems.isEmpty) {
+          rows.add(const _DeviceDownloadsNotice(
+            message: 'Scanning shared Downloads…',
+            isScanning: true,
+          ));
+        } else if (_deviceDownloadsError != null) {
+          rows.add(_DeviceDownloadsNotice(
+            message: _deviceDownloadsError!,
+            onRetry: _scanDeviceDownloads,
+            onOpenSettings:
+                _devicePermissionPermanentlyDenied ? openAppSettings : null,
+          ));
+        }
         if (lib.active.isNotEmpty) {
           rows.add(_SectionHeader(
             title: 'Downloading',
@@ -345,9 +514,17 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ),
             semanticLabel: 'Movies folder, ${lib.movies.length} movies',
             onTap: _openMovies,
+            onExport: _folderExportAction(
+              'Movies',
+              lib.movies,
+              (_) => const ['Movies'],
+            ),
           ));
         }
         if (lib.shows.isNotEmpty) {
+          final allEpisodes = [
+            for (final entry in lib.shows) ...entry.episodes,
+          ];
           rows.add(_FolderCard(
             title: 'Series',
             subtitle: _folderMeta(
@@ -360,6 +537,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ),
             semanticLabel: 'Series folder, ${lib.shows.length} series',
             onTap: _openSeries,
+            onExport: _folderExportAction(
+              'Series',
+              allEpisodes,
+              _exportSubfoldersForItem,
+            ),
           ));
         }
 
@@ -385,6 +567,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ),
             semanticLabel: '${entry.name} folder',
             onTap: () => _openShow(entry.name),
+            onExport: _folderExportAction(
+              entry.name,
+              entry.episodes,
+              _exportSubfoldersForItem,
+            ),
           ));
         }
 
@@ -403,6 +590,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ),
             semanticLabel: 'Season $season folder',
             onTap: () => _openSeason(show.name, season),
+            onExport: _folderExportAction(
+              '${show.name} Season $season',
+              episodes,
+              _exportSubfoldersForItem,
+            ),
           ));
         }
 
@@ -447,6 +639,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     LibraryService library,
     MediaDeliveryService delivery,
   ) {
+    final isDeviceVideo = _isDeviceVideo(item, delivery);
     final movie = _movieForItem(item);
     final rawProgress = item.watchProgress ??
         library.getWatchProgress(
@@ -467,9 +660,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       watchProgress: watched ? 1.0 : rawProgress,
       isExporting:
           _exportingDownloads.contains(item.id) || item.exportAfterDownload,
-      onExportMp4: () => _confirmExport(delivery, item),
+      onExportMp4: isDeviceVideo ? null : () => _confirmExport(delivery, item),
       onPlay: () => _playDownload(item, playlist: playlist),
-      onDelete: () => _confirmDelete(delivery, item),
+      onDelete: isDeviceVideo ? null : () => _confirmDelete(delivery, item),
     );
   }
 
@@ -530,6 +723,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       final result = await delivery.exportDownloadAsMp4(
         item.id,
         deleteAfterExport: deleteAfterExport,
+        subfolders: _exportSubfoldersForItem(item),
       );
       if (!mounted) return;
       final message = deleteAfterExport
@@ -556,6 +750,107 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     }
   }
 
+  List<String> _exportSubfoldersForItem(DownloadItem item) {
+    if (item.season == null) return const ['Movies'];
+    final show = (item.seriesName ?? item.title).trim();
+    return ['Series', show, 'Season ${item.season}'];
+  }
+
+  VoidCallback? _folderExportAction(
+    String title,
+    List<DownloadItem> items,
+    List<String> Function(DownloadItem) subfoldersForItem,
+  ) {
+    final delivery = context.read<MediaDeliveryService>();
+    if (items.every((item) => _isDeviceVideo(item, delivery))) {
+      return null;
+    }
+    return () => _confirmExportFolder(title, items, subfoldersForItem);
+  }
+
+  Future<void> _confirmExportFolder(
+    String title,
+    List<DownloadItem> items,
+    List<String> Function(DownloadItem) subfoldersForItem,
+  ) async {
+    if (_folderExportTitle != null) return;
+    final exportable = items
+        .where(
+          (item) => !_isDeviceVideo(item, context.read<MediaDeliveryService>()),
+        )
+        .toList();
+    if (exportable.isEmpty) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.surfaceContainerLow,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Export $title?', style: AppTheme.cardTitle),
+        content: Text(
+          'Export ${exportable.length} videos as MP4 to Downloads/Vyro? '
+          'The in-app downloads will remain available.',
+          style: AppTheme.metadata.copyWith(color: AppColors.onSurfaceVariant),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Export all'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _folderExportTitle != null) return;
+
+    final delivery = context.read<MediaDeliveryService>();
+    setState(() {
+      _folderExportTitle = title;
+      _folderExportedCount = 0;
+      _folderExportTotal = exportable.length;
+    });
+
+    var succeeded = 0;
+    final failures = <String>[];
+    for (final item in exportable) {
+      if (!mounted) break;
+      setState(() => _exportingDownloads.add(item.id));
+      try {
+        await delivery.exportDownloadAsMp4(
+          item.id,
+          subfolders: subfoldersForItem(item),
+        );
+        succeeded++;
+      } catch (error) {
+        failures.add('${item.title}: $error');
+      } finally {
+        if (mounted) {
+          setState(() {
+            _exportingDownloads.remove(item.id);
+            _folderExportedCount++;
+          });
+        }
+      }
+    }
+
+    if (!mounted) return;
+    setState(() => _folderExportTitle = null);
+    final summary = 'Exported $succeeded of ${exportable.length} videos';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(failures.isEmpty
+            ? '$summary to Downloads/Vyro.'
+            : '$summary. ${failures.length} failed: '
+                '${failures.take(2).join('; ')}'),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 8),
+      ),
+    );
+  }
+
   String _count(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
 
   String _folderMeta(String counts, int totalMb) {
@@ -572,7 +867,14 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   /// Every downloaded title in the folder that contains [item]: all movies for
   /// a movie, or the show's episodes in season/episode order for an episode.
   List<DownloadItem> _queueFor(DownloadItem item) {
-    final lib = _libraryFor(context.read<MediaDeliveryService>().downloads);
+    final delivery = context.read<MediaDeliveryService>();
+    final items = [
+      ...delivery.downloads.where(
+        (download) => _deviceUriForItem(download, delivery) == null,
+      ),
+      ..._deviceItems,
+    ];
+    final lib = _libraryFor(items);
     if (item.season == null) return lib.movies;
     final show = lib.showNamed((item.seriesName ?? item.title).trim());
     return show?.episodes ?? [item];
@@ -662,7 +964,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       {List<DownloadItem> playlist = const []}) {
     HapticFeedback.lightImpact();
     final delivery = context.read<MediaDeliveryService>();
-    if (!delivery.hasReadableOfflineFile(item)) {
+    final isDeviceVideo = _isDeviceVideo(item, delivery);
+    if (!isDeviceVideo && !delivery.hasReadableOfflineFile(item)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -676,7 +979,10 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       return;
     }
     final queue = playlist
-        .where((d) => d.isComplete && delivery.hasReadableOfflineFile(d))
+        .where((d) =>
+            d.isComplete &&
+            (_deviceUriForItem(d, delivery) != null ||
+                delivery.hasReadableOfflineFile(d)))
         .toList();
     Navigator.push(context, _playerRoute(item, queue.isEmpty ? [item] : queue));
   }
@@ -691,7 +997,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final next =
         index >= 0 && index < queue.length - 1 ? queue[index + 1] : null;
 
-    final path = delivery.offlineLocalPath(item)!;
+    final path =
+        _deviceUriForItem(item, delivery) ?? delivery.offlineLocalPath(item)!;
 
     return MaterialPageRoute<void>(
       builder: (routeContext) => VideoPlayerScreen.fromUrl(
@@ -978,12 +1285,14 @@ class _FolderCard extends StatelessWidget {
   final String subtitle;
   final String semanticLabel;
   final VoidCallback onTap;
+  final VoidCallback? onExport;
 
   const _FolderCard({
     required this.title,
     required this.subtitle,
     required this.semanticLabel,
     required this.onTap,
+    this.onExport,
   });
 
   @override
@@ -1049,7 +1358,23 @@ class _FolderCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  if (onExport != null)
+                    TvFocusable(
+                      onSelect: onExport,
+                      semanticLabel: 'Export $title as MP4',
+                      scale: 1.08,
+                      borderRadius: 10,
+                      child: IconButton(
+                        onPressed: onExport,
+                        tooltip: 'Export $title as MP4',
+                        icon: const Icon(
+                          Icons.file_upload_outlined,
+                          color: AppColors.primaryLight,
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 4),
                   const Icon(Icons.chevron_right_rounded,
                       color: AppColors.onSurfaceVariant, size: 22),
                 ],
@@ -1411,33 +1736,36 @@ class _DownloadItemCard extends StatelessWidget {
 
               // Actions cleanly contained inside the card
               if (isComplete) ...[
-                _action(
-                  icon: Icon(
-                    isExporting
-                        ? Icons.hourglass_top_rounded
-                        : Icons.file_upload_outlined,
-                    color: AppColors.primaryLight,
-                    size: 20,
+                if (onExportMp4 != null)
+                  _action(
+                    icon: Icon(
+                      isExporting
+                          ? Icons.hourglass_top_rounded
+                          : Icons.file_upload_outlined,
+                      color: AppColors.primaryLight,
+                      size: 20,
+                    ),
+                    onPressed: isExporting ? null : onExportMp4,
+                    tooltip: isExporting ? 'Exporting MP4' : 'Export as MP4',
                   ),
-                  onPressed: isExporting ? null : onExportMp4,
-                  tooltip: isExporting ? 'Exporting MP4' : 'Export as MP4',
-                ),
-                _action(
-                  icon: const Icon(Icons.play_circle_fill_rounded,
-                      color: AppColors.secondary, size: 32),
-                  onPressed: onPlay,
-                  tooltip: isWatched
-                      ? 'Watch again'
-                      : (watchProgress != null && watchProgress! > 0.01
-                          ? 'Resume'
-                          : 'Play offline'),
-                ),
-                _action(
-                  icon: const Icon(Icons.delete_outline_rounded,
-                      color: AppColors.onSurfaceVariant, size: 20),
-                  onPressed: onDelete,
-                  tooltip: 'Delete download',
-                ),
+                if (onPlay != null)
+                  _action(
+                    icon: const Icon(Icons.play_circle_fill_rounded,
+                        color: AppColors.secondary, size: 32),
+                    onPressed: onPlay,
+                    tooltip: isWatched
+                        ? 'Watch again'
+                        : (watchProgress != null && watchProgress! > 0.01
+                            ? 'Resume'
+                            : 'Play offline'),
+                  ),
+                if (onDelete != null)
+                  _action(
+                    icon: const Icon(Icons.delete_outline_rounded,
+                        color: AppColors.onSurfaceVariant, size: 20),
+                    onPressed: onDelete,
+                    tooltip: 'Delete download',
+                  ),
               ] else if (isPaused || isFailed) ...[
                 _action(
                   icon: const Icon(Icons.play_arrow_rounded,
@@ -1588,7 +1916,9 @@ class _StatPill extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState();
+  final VoidCallback? onBrowseDeviceDownloads;
+
+  const _EmptyState({this.onBrowseDeviceDownloads});
 
   @override
   Widget build(BuildContext context) {
@@ -1610,7 +1940,177 @@ class _EmptyState extends StatelessWidget {
               color: AppColors.onSurfaceVariant.withValues(alpha: 0.6),
               height: 1.6),
         ),
+        if (onBrowseDeviceDownloads != null) ...[
+          const SizedBox(height: 20),
+          TvButton(
+            onSelect: onBrowseDeviceDownloads,
+            semanticLabel: 'Scan device Downloads',
+            borderRadius: 10,
+            child: OutlinedButton.icon(
+              onPressed: onBrowseDeviceDownloads,
+              icon: const Icon(Icons.folder_open_rounded),
+              label: const Text('Scan Device Downloads'),
+            ),
+          ),
+        ],
       ],
     ).animate().fadeIn(duration: 400.ms);
+  }
+}
+
+class _DeviceDownloadsNotice extends StatelessWidget {
+  final String message;
+  final bool isScanning;
+  final VoidCallback? onRetry;
+  final VoidCallback? onOpenSettings;
+
+  const _DeviceDownloadsNotice({
+    required this.message,
+    this.isScanning = false,
+    this.onRetry,
+    this.onOpenSettings,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            if (isScanning)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              const Icon(Icons.info_outline_rounded,
+                  color: AppColors.primaryLight, size: 18),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message,
+                style: AppTheme.metadata
+                    .copyWith(color: AppColors.onSurfaceVariant),
+              ),
+            ),
+            if (onRetry != null)
+              IconButton(
+                onPressed: onRetry,
+                tooltip: 'Scan Downloads again',
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            if (onOpenSettings != null)
+              TextButton(
+                onPressed: onOpenSettings,
+                child: const Text('Settings'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FolderExportProgress extends StatelessWidget {
+  final String title;
+  final int completed;
+  final int total;
+
+  const _FolderExportProgress({
+    required this.title,
+    required this.completed,
+    required this.total,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = total == 0 ? 0.0 : completed / total;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Exporting $title  •  $completed/$total',
+                style: AppTheme.metadata.copyWith(color: AppColors.onSurface)),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: progress),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DeviceDownloadsEmpty extends StatelessWidget {
+  final String message;
+  final bool isScanning;
+  final bool showSettings;
+  final VoidCallback onRetry;
+  final VoidCallback onOpenSettings;
+
+  const _DeviceDownloadsEmpty({
+    required this.message,
+    required this.isScanning,
+    required this.showSettings,
+    required this.onRetry,
+    required this.onOpenSettings,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(
+          Icons.video_library_outlined,
+          size: 64,
+          color: AppColors.onSurfaceVariant.withValues(alpha: 0.35),
+        ),
+        const SizedBox(height: 16),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Text(
+            message,
+            textAlign: TextAlign.center,
+            style: AppTheme.metadata
+                .copyWith(color: AppColors.onSurfaceVariant, height: 1.5),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (isScanning)
+          const CircularProgressIndicator()
+        else
+          TvButton(
+            onSelect: onRetry,
+            semanticLabel: 'Scan Downloads again',
+            borderRadius: 10,
+            child: OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Scan Again'),
+            ),
+          ),
+        if (showSettings) ...[
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: onOpenSettings,
+            child: const Text('Open app settings'),
+          ),
+        ],
+      ],
+    ).animate().fadeIn(duration: 300.ms);
   }
 }

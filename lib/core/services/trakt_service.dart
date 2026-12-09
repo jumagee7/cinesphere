@@ -267,8 +267,18 @@ class TraktService {
       Uri.parse('$_baseUrl/sync/playback?limit=$limit&extended=full'),
       headers: _authHeaders(token),
     );
-    if (res.statusCode == 200) return jsonDecode(res.body);
-    return [];
+    if (res.statusCode != 200) {
+      throw StateError(
+        'Trakt playback sync failed with HTTP ${res.statusCode}.',
+      );
+    }
+    final decoded = jsonDecode(res.body);
+    if (decoded is! List) {
+      throw const FormatException(
+        'Trakt playback response was not a list.',
+      );
+    }
+    return decoded;
   }
 
   /// Removes a single paused playback entry from Trakt Continue Watching.

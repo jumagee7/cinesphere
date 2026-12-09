@@ -135,9 +135,7 @@ class LibraryService extends ChangeNotifier {
     if (a.isTV != b.isTV) return false;
     if (a.id.isNotEmpty && a.id == b.id) return true;
     if (a.tmdbId > 0 && a.tmdbId == b.tmdbId) return true;
-    if (a.imdbId != null &&
-        a.imdbId!.isNotEmpty &&
-        a.imdbId == b.imdbId) {
+    if (a.imdbId != null && a.imdbId!.isNotEmpty && a.imdbId == b.imdbId) {
       return true;
     }
     final ta = a.title.trim().toLowerCase();
@@ -152,7 +150,8 @@ class LibraryService extends ChangeNotifier {
     final kind = m.isTV ? 'tv' : 'mv';
     if (m.tmdbId > 0) return '$kind:tmdb:${m.tmdbId}';
     if (m.id.isNotEmpty) return '$kind:id:${m.id}';
-    if (m.imdbId != null && m.imdbId!.isNotEmpty) return '$kind:imdb:${m.imdbId}';
+    if (m.imdbId != null && m.imdbId!.isNotEmpty)
+      return '$kind:imdb:${m.imdbId}';
     return '$kind:title:${m.title.trim().toLowerCase()}';
   }
 
@@ -344,7 +343,11 @@ class LibraryService extends ChangeNotifier {
     }
     if (movie.watchProgress != null &&
         movie.watchProgress! >= watchedThreshold &&
-        (season == null || !movie.isTV || (movie is TVShow && movie.season == season && movie.episode == episode))) {
+        (season == null ||
+            !movie.isTV ||
+            (movie is TVShow &&
+                movie.season == season &&
+                movie.episode == episode))) {
       return true;
     }
     return false;
@@ -430,9 +433,8 @@ class LibraryService extends ChangeNotifier {
     if (movie.watchProgress != null && movie.watchProgress! > 0) {
       return movie.watchProgress;
     }
-    final match = _continueWatching
-        .where((m) => _sameTitle(m, movie))
-        .firstOrNull;
+    final match =
+        _continueWatching.where((m) => _sameTitle(m, movie)).firstOrNull;
     if (match?.watchProgress != null && match!.watchProgress! > 0) {
       return match.watchProgress;
     }
@@ -465,7 +467,7 @@ class LibraryService extends ChangeNotifier {
   /// Trakt, deduplicates strictly to at most one card per series/movie (newest
   /// activity wins), enriches artwork from local cache or TMDB, and updates
   /// `continueWatching` + history.
-  Future<void> syncFromTrakt(
+  Future<bool> syncFromTrakt(
     String token, {
     bool history = true,
     bool watchlist = false,
@@ -564,8 +566,7 @@ class LibraryService extends ChangeNotifier {
             final int epNum = (ep?['number'] as num?)?.toInt() ?? 1;
             if (seasonNum <= 0 || epNum <= 0) continue;
 
-            final String epTitle =
-                ep?['title']?.toString() ?? 'Episode $epNum';
+            final String epTitle = ep?['title']?.toString() ?? 'Episode $epNum';
             final ids =
                 (show['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
             final tmdbId = (ids['tmdb'] as num?)?.toInt() ?? 0;
@@ -584,9 +585,10 @@ class LibraryService extends ChangeNotifier {
               backdropUrl: '',
               rating: (show['rating'] as num?)?.toDouble() ?? 0.0,
               duration: '',
-              genres:
-                  (show['genres'] as List?)?.map((e) => e.toString()).toList() ??
-                      const [],
+              genres: (show['genres'] as List?)
+                      ?.map((e) => e.toString())
+                      .toList() ??
+                  const [],
               badges: ['Trakt', 'TV', 'S$seasonNum:E$epNum'],
               year: year,
               ageRating: '',
@@ -618,7 +620,8 @@ class LibraryService extends ChangeNotifier {
           final item = raw.cast<String, dynamic>();
           final show = (item['show'] as Map?)?.cast<String, dynamic>();
           if (show == null) continue;
-          final ids = (show['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
+          final ids =
+              (show['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
           final tmdbId = (ids['tmdb'] as num?)?.toInt() ?? 0;
           final imdb = ids['imdb']?.toString();
           final traktId = ids['trakt'];
@@ -663,8 +666,8 @@ class LibraryService extends ChangeNotifier {
           upNextJobs.add(() async {
             try {
               final progressResp = await fetchShowProgress(token, lookupId);
-              final nextEp =
-                  (progressResp?['next_episode'] as Map?)?.cast<String, dynamic>();
+              final nextEp = (progressResp?['next_episode'] as Map?)
+                  ?.cast<String, dynamic>();
               if (nextEp == null) return null;
               final nextSeason = (nextEp['season'] as num?)?.toInt() ?? 0;
               final nextEpNum = (nextEp['number'] as num?)?.toInt() ?? 0;
@@ -679,7 +682,8 @@ class LibraryService extends ChangeNotifier {
                 }
               }
 
-              if (isWatched(probeShow, season: nextSeason, episode: nextEpNum)) {
+              if (isWatched(probeShow,
+                  season: nextSeason, episode: nextEpNum)) {
                 return null;
               }
 
@@ -764,14 +768,13 @@ class LibraryService extends ChangeNotifier {
           } else if (movie.tmdbId > 0 && enrichBudget > 0) {
             enrichBudget--;
             try {
-              final details =
-                  await fetchTmdb(movie.tmdbId, isTv: movie.isTV);
+              final details = await fetchTmdb(movie.tmdbId, isTv: movie.isTV);
               if (details != null) {
                 movie = movie.withArtwork(
-                  imageUrl: TmdbService.poster(
-                      details['poster_path'] as String?),
-                  backdropUrl: TmdbService.backdrop(
-                      details['backdrop_path'] as String?),
+                  imageUrl:
+                      TmdbService.poster(details['poster_path'] as String?),
+                  backdropUrl:
+                      TmdbService.backdrop(details['backdrop_path'] as String?),
                 );
               }
             } catch (_) {}
@@ -804,8 +807,10 @@ class LibraryService extends ChangeNotifier {
         );
       }
       if (watchlist) await _pullTraktWatchlist(token);
+      return true;
     } catch (e) {
       debugPrint('Error syncing Trakt playback: $e');
+      return false;
     }
   }
 

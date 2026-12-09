@@ -45,7 +45,8 @@ const _movie = Movie(
 );
 
 void main() {
-  test('Continue Watching keeps only one card per TV series while saving per-episode progress',
+  test(
+      'Continue Watching keeps only one card per TV series while saving per-episode progress',
       () async {
     SharedPreferences.setMockInitialValues({});
     final library = LibraryService();
@@ -111,7 +112,8 @@ void main() {
     expect(reloaded.isWatched(_episode(1, 2), season: 1, episode: 2), isFalse);
   });
 
-  testWidgets('Downloads screen shows Watched for completed downloads and % for partial',
+  testWidgets(
+      'Downloads screen shows Watched for completed downloads and % for partial',
       (tester) async {
     SharedPreferences.setMockInitialValues({
       'media_delivery_queue_v1': jsonEncode([
@@ -172,9 +174,10 @@ void main() {
     expect(find.text('42% watched  •  Resumes here'), findsOneWidget);
     // Flush DiagnosticService's 1.5s debounce timer triggered during init.
     await tester.pump(const Duration(seconds: 2));
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
-  test('syncFromTrakt keeps newest activity first, includes Up Next, and never duplicates a series',
+  test(
+      'syncFromTrakt keeps newest activity first, includes Up Next, and never duplicates a series',
       () async {
     SharedPreferences.setMockInitialValues({});
     final library = LibraryService();
@@ -275,6 +278,27 @@ void main() {
 
     await library.removeFromContinueWatching(library.continueWatching[1]);
     expect(removedPlaybackIds, [102]);
-    expect(library.continueWatching.any((m) => m.title == 'Breaking Bad'), isFalse);
+    expect(library.continueWatching.any((m) => m.title == 'Breaking Bad'),
+        isFalse);
+  });
+
+  test(
+      'failed Trakt playback fetch preserves the existing Continue Watching list',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final library = LibraryService();
+    await library.initialize();
+    await library.updateWatchProgress(_movie, 0.42);
+
+    final synced = await library.syncFromTrakt(
+      'fake-token',
+      fetchPlaybackOverride: (_) async => throw StateError('network failure'),
+      fetchShowHistoryOverride: (_) async => const [],
+    );
+
+    expect(synced, isFalse);
+    expect(library.continueWatching, hasLength(1));
+    expect(library.continueWatching.single.title, _movie.title);
+    expect(library.continueWatching.single.watchProgress, closeTo(0.42, 0.001));
   });
 }

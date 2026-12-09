@@ -521,7 +521,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     messenger.showSnackBar(
       const SnackBar(content: Text('Syncing with Trakt…')),
     );
-    await library.syncFromTrakt(
+    final success = await library.syncFromTrakt(
       token,
       history: settings.syncWatchHistory,
       watchlist: settings.syncWatchlist,
@@ -529,8 +529,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text('Synced — ${library.history.length} in history, '
-            '${library.continueWatching.length} in progress'),
+        content: Text(success
+            ? 'Synced — ${library.history.length} in history, '
+                '${library.continueWatching.length} in progress'
+            : 'Trakt sync failed. Your existing library was kept.'),
       ),
     );
   }

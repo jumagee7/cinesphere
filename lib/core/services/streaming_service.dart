@@ -75,50 +75,21 @@ class StreamingService {
       _cache.remove(cacheKey);
     }
 
-    // 1. Primary direct HTTP resolver (BingeAPI) — multi-server (4K/1080p)
-    //    with built-in subtitles, audio renditions, and verified HLS manifests.
-    try {
-      final bingeStream = await BingeApiResolverService.resolve(
-        tmdbId: tmdbId,
-        isTV: movie.isTV,
-        season: season ?? 1,
-        episode: episode ?? 1,
-        expectedTitle: movie.title,
-        expectedImdbId: movie.imdbId,
-        excludeUrls: excludeUrls,
-        startProviderIndex: startProviderIndex,
-        forDownload: forDownload,
-      );
-      if (bingeStream != null &&
-          bingeStream.url.isNotEmpty &&
-          !excludeUrls.contains(bingeStream.url)) {
-        _dlog('⚡ Stream resolved via BingeAPI: ${bingeStream.url}',
-            level: LogLevel.success);
-        return _remember(useCache, cacheKey, bingeStream);
-      }
-    } catch (e) {
-      _dlog('BingeAPI resolver failed, trying VixSrc: $e',
-          level: LogLevel.warning);
-    }
-
-    // 2. Secondary direct HTTP resolver (VixSrc) — fast fallback without WebView.
-    try {
-      final directStream = await VixsrcResolverService.resolve(
-        tmdbId: tmdbId,
-        isTV: movie.isTV,
-        season: season ?? 1,
-        episode: episode ?? 1,
-      );
-      if (directStream != null &&
-          directStream.url.isNotEmpty &&
-          !excludeUrls.contains(directStream.url)) {
-        _dlog('⚡ Stream resolved via VixSrc direct resolver: ${directStream.url}',
-            level: LogLevel.success);
-        return _remember(useCache, cacheKey, directStream);
-      }
-    } catch (e) {
-      _dlog('VixSrc direct resolver failed, trying WebView fallback: $e',
-          level: LogLevel.warning);
+    // Race the lightweight HTTP resolvers so an unhealthy provider does not
+    // block a working one. WebView resolution remains sequential afterward.
+    final directStream = await _resolveDirectResolvers(
+      tmdbId: tmdbId,
+      movie: movie,
+      season: season,
+      episode: episode,
+      excludeUrls: excludeUrls,
+      startProviderIndex: startProviderIndex,
+      forDownload: forDownload,
+    );
+    if (directStream != null) {
+      _dlog('⚡ Stream resolved via direct HTTP resolver: ${directStream.url}',
+          level: LogLevel.success);
+      return _remember(useCache, cacheKey, directStream);
     }
 
     // Resolve the IMDb id only for the WebView fallback — direct resolvers key
@@ -129,8 +100,8 @@ class StreamingService {
         final details = movie.isTV
             ? await TmdbService.getTVDetails(tmdbId)
             : await TmdbService.getMovieDetails(tmdbId);
-        imdbId = (details?['imdb_id'] ??
-            details?['external_ids']?['imdb_id']) as String?;
+        imdbId = (details?['imdb_id'] ?? details?['external_ids']?['imdb_id'])
+            as String?;
       } catch (_) {}
     }
 
@@ -176,6 +147,69 @@ class StreamingService {
     }
 
     return null;
+  }
+
+  Future<ResolvedStream?> _resolveDirectResolvers({
+    required int tmdbId,
+    required Movie movie,
+    required int? season,
+    required int? episode,
+    required List<String> excludeUrls,
+    required int startProviderIndex,
+    required bool forDownload,
+  }) {
+    final completer = Completer<ResolvedStream?>();
+    var pending = 2;
+
+    void settle(ResolvedStream? stream) {
+      if (completer.isCompleted) return;
+      if (stream != null &&
+          stream.url.isNotEmpty &&
+          !excludeUrls.contains(stream.url)) {
+        completer.complete(stream);
+        return;
+      }
+      pending--;
+      if (pending == 0) completer.complete(null);
+    }
+
+    Future<void> attempt(
+      String provider,
+      Future<ResolvedStream?> Function() resolve,
+    ) async {
+      try {
+        settle(await resolve());
+      } catch (error) {
+        _dlog('$provider direct resolver failed: $error',
+            level: LogLevel.warning);
+        settle(null);
+      }
+    }
+
+    unawaited(attempt(
+      'BingeAPI',
+      () => BingeApiResolverService.resolve(
+        tmdbId: tmdbId,
+        isTV: movie.isTV,
+        season: season ?? 1,
+        episode: episode ?? 1,
+        expectedTitle: movie.title,
+        expectedImdbId: movie.imdbId,
+        excludeUrls: excludeUrls,
+        startProviderIndex: startProviderIndex,
+        forDownload: forDownload,
+      ),
+    ));
+    unawaited(attempt(
+      'VixSrc',
+      () => VixsrcResolverService.resolve(
+        tmdbId: tmdbId,
+        isTV: movie.isTV,
+        season: season ?? 1,
+        episode: episode ?? 1,
+      ),
+    ));
+    return completer.future;
   }
 
   static void _dlog(String msg, {LogLevel level = LogLevel.info}) {

@@ -1,10 +1,12 @@
 package com.majumaink.cinesphere
 
+import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -274,6 +276,7 @@ class MainActivity : FlutterFragmentActivity() {
         // 7b. Storage & SAF folder picker / export channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
+                "getAndroidSdkInt" -> result.success(Build.VERSION.SDK_INT)
                 "pickDownloadFolder" -> {
                     if (pendingFolderPickResult != null) {
                         result.error("BUSY", "Folder picker already open", null)
@@ -317,17 +320,38 @@ class MainActivity : FlutterFragmentActivity() {
                 "exportMp4ToDownloads" -> {
                     val sourcePath = call.argument<String>("sourcePath")
                     val fileName = call.argument<String>("fileName")
+                    val subfolders = call.argument<List<String>>("subfolders") ?: emptyList()
                     if (sourcePath.isNullOrBlank() || fileName.isNullOrBlank()) {
                         result.error("BAD_ARGS", "sourcePath and fileName are required", null)
                         return@setMethodCallHandler
                     }
                     Thread {
                         try {
-                            val uri = exportMp4ToDownloads(sourcePath, fileName)
+                            val uri = exportMp4ToDownloads(sourcePath, fileName, subfolders)
                             runOnUiThread { result.success(uri.toString()) }
                         } catch (e: Exception) {
                             runOnUiThread {
                                 result.error("EXPORT_FAILED", e.message, null)
+                            }
+                        }
+                    }.start()
+                }
+                "scanDownloadsVideos" -> {
+                    if (!hasDeviceVideoReadPermission()) {
+                        result.error(
+                            "PERMISSION_DENIED",
+                            "Video library permission is required to scan Downloads.",
+                            null
+                        )
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            val videos = queryDownloadsVideos()
+                            runOnUiThread { result.success(videos) }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                result.error("SCAN_FAILED", e.message, null)
                             }
                         }
                     }.start()
@@ -423,6 +447,102 @@ class MainActivity : FlutterFragmentActivity() {
         } else {
             registerReceiver(pipReceiver, filter)
         }
+    }
+
+    private fun hasDeviceVideoReadPermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= 34 &&
+            checkSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") ==
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            return true
+        }
+        val permission = when {
+            Build.VERSION.SDK_INT >= 33 -> Manifest.permission.READ_MEDIA_VIDEO
+            Build.VERSION.SDK_INT >= 23 -> Manifest.permission.READ_EXTERNAL_STORAGE
+            else -> return true
+        }
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryDownloadsVideos(): List<Map<String, Any?>> {
+        val downloadsPath =
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                .absolutePath
+        val usesRelativePath = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val pathColumn = if (usesRelativePath) {
+            MediaStore.MediaColumns.RELATIVE_PATH
+        } else {
+            MediaStore.MediaColumns.DATA
+        }
+        val pathPattern = if (usesRelativePath) {
+            "${Environment.DIRECTORY_DOWNLOADS}/%"
+        } else {
+            "$downloadsPath/%"
+        }
+        val projection = if (usesRelativePath) {
+            arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.Video.Media.SIZE,
+                MediaStore.Video.Media.DURATION
+            )
+        } else {
+            arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATA,
+                MediaStore.Video.Media.SIZE,
+                MediaStore.Video.Media.DURATION
+            )
+        }
+        val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val rows = mutableListOf<Map<String, Any?>>()
+
+        contentResolver.query(
+            collection,
+            projection,
+            "$pathColumn LIKE ?",
+            arrayOf(pathPattern),
+            "${MediaStore.Video.Media.DISPLAY_NAME} COLLATE NOCASE ASC"
+        )?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+            val nameColumn =
+                cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+            val pathIndex = cursor.getColumnIndexOrThrow(pathColumn)
+            val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+            val durationColumn =
+                cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idColumn)
+                val storedPath = cursor.getString(pathIndex).orEmpty()
+                val relativePath = if (usesRelativePath) {
+                    storedPath
+                } else {
+                    val relativeDirectory = storedPath
+                        .removePrefix("$downloadsPath/")
+                        .substringBeforeLast('/', "")
+                    if (relativeDirectory.isEmpty()) {
+                        "${Environment.DIRECTORY_DOWNLOADS}/"
+                    } else {
+                        "${Environment.DIRECTORY_DOWNLOADS}/$relativeDirectory/"
+                    }
+                }
+                rows.add(
+                    mapOf(
+                        "id" to id,
+                        "uri" to ContentUris.withAppendedId(collection, id).toString(),
+                        "displayName" to cursor.getString(nameColumn).orEmpty(),
+                        "relativePath" to relativePath,
+                        "sizeBytes" to cursor.getLong(sizeColumn),
+                        "durationMs" to cursor.getLong(durationColumn)
+                    )
+                )
+            }
+        }
+        return rows
     }
 
     override fun onUserLeaveHint() {
@@ -693,11 +813,22 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    private fun exportMp4ToDownloads(sourcePath: String, rawFileName: String): Uri {
+    private fun exportMp4ToDownloads(
+        sourcePath: String,
+        rawFileName: String,
+        rawSubfolders: List<String> = emptyList()
+    ): Uri {
         val fileName = rawFileName
             .substringAfterLast('/')
             .substringAfterLast('\\')
             .ifBlank { "video.mp4" }
+        val subfolders = rawSubfolders.mapNotNull { folder ->
+            val safeFolder = folder.trim()
+                .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                .trim('.', ' ')
+                .take(80)
+            safeFolder.takeIf { it.isNotEmpty() && it != ".." }
+        }
         val sourceUri = Uri.parse(sourcePath)
         val sourceFile = if (sourceUri.scheme == "content") null else File(
             if (sourceUri.scheme == "file") sourceUri.path ?: sourcePath else sourcePath
@@ -732,7 +863,8 @@ class MainActivity : FlutterFragmentActivity() {
                 put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
                 put(
                     MediaStore.MediaColumns.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOWNLOADS}/Vyro"
+                    (listOf(Environment.DIRECTORY_DOWNLOADS, "Vyro") + subfolders)
+                        .joinToString("/")
                 )
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
@@ -762,10 +894,13 @@ class MainActivity : FlutterFragmentActivity() {
             ),
             "Vyro"
         )
-        if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
+        val targetDir = subfolders.fold(downloadsDir) { directory, folder ->
+            File(directory, folder)
+        }
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
             throw IllegalStateException("Could not create the Downloads/Vyro folder.")
         }
-        var target = File(downloadsDir, fileName)
+        var target = File(targetDir, fileName)
         var suffix = 2
         while (target.exists()) {
             target = File(downloadsDir, "${fileName.removeSuffix(".mp4")} ($suffix).mp4")

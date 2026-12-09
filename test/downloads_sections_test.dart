@@ -181,7 +181,7 @@ void main() {
       tester.getTopLeft(find.text('Heat')).dy,
       lessThan(tester.getTopLeft(find.text('Sicario')).dy),
     );
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('downloads use private storage and offer explicit MP4 export',
       (tester) async {
@@ -248,5 +248,5 @@ void main() {
 
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

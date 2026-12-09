@@ -35,8 +35,11 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final PageController _heroController = PageController();
+  final Map<int, FocusNode> _heroWatchFocusNodes = {};
   Timer? _heroAutoScrollTimer;
   bool _traktSyncing = false;
+  bool _heroNavigating = false;
+  int _heroPageIndex = 0;
 
   /// Subtree handle for the hero carousel: its `hasFocus` is true whenever a
   /// remote is parked on anything inside, which is what stops auto-rotation.
@@ -89,24 +92,94 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) _syncFromTrakt();
   }
 
-  Future<void> _syncFromTrakt() async {
-    if (_traktSyncing) return;
+  Future<void> _syncFromTrakt({bool showFeedback = false}) async {
+    if (_traktSyncing) {
+      if (showFeedback) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Trakt sync is already in progress.')),
+        );
+      }
+      return;
+    }
     final auth = context.read<AuthService>();
     final settings = context.read<SettingsService>();
     if (!auth.isLoggedIn ||
         auth.accessToken == null ||
         !(settings.syncWatchHistory || settings.syncWatchlist)) {
+      if (showFeedback) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Connect Trakt and enable watch-history sync to refresh Continue Watching.',
+            ),
+          ),
+        );
+      }
       return;
     }
     _traktSyncing = true;
+    if (showFeedback && mounted) setState(() {});
     try {
-      await context.read<LibraryService>().syncFromTrakt(
+      final success = await context.read<LibraryService>().syncFromTrakt(
             auth.accessToken!,
             history: settings.syncWatchHistory,
             watchlist: settings.syncWatchlist,
           );
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(success
+                ? 'Continue Watching synced from Trakt.'
+                : 'Trakt sync failed. Your previous Continue Watching list was kept.'),
+          ),
+        );
+      }
     } finally {
       _traktSyncing = false;
+      if (showFeedback && mounted) setState(() {});
+    }
+  }
+
+  FocusNode _heroWatchFocusNode(int index) => _heroWatchFocusNodes.putIfAbsent(
+        index,
+        () => FocusNode(debugLabel: 'Hero watch now $index'),
+      );
+
+  KeyEventResult _handleHeroKey(FocusNode _, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final delta = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowLeft => -1,
+      LogicalKeyboardKey.arrowRight => 1,
+      _ => 0,
+    };
+    if (delta == 0) return KeyEventResult.ignored;
+    unawaited(_moveHeroPage(delta));
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _moveHeroPage(int delta) async {
+    if (_heroNavigating || !_heroController.hasClients) return;
+    final count = context.read<MovieProvider>().featured.length;
+    if (count < 2) return;
+    final current = _heroController.page?.round() ?? _heroPageIndex;
+    final next = (current + delta).clamp(0, count - 1);
+    if (next == current) return;
+
+    _heroNavigating = true;
+    try {
+      await _heroController.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _heroPageIndex != next) return;
+      final focusNode = _heroWatchFocusNode(next);
+      if (focusNode.context != null) focusNode.requestFocus();
+    } finally {
+      _heroNavigating = false;
     }
   }
 
@@ -141,6 +214,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _heroAutoScrollTimer?.cancel();
     _heroController.dispose();
     _heroFocusNode.dispose();
+    for (final node in _heroWatchFocusNodes.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -167,6 +243,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final isGenreFilter = _isGenreFilter;
 
     final library = context.watch<LibraryService>();
+    final canSyncTrakt = context.select((AuthService s) => s.isLoggedIn) &&
+        context.select((SettingsService s) => s.syncWatchHistory);
     final provider = context.watch<MovieProvider>();
     final continueWatchingList = library.continueWatching;
     final tvContinueWatching =
@@ -212,18 +290,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               items: trendingTV,
               onAction: () => _navigateToExploreCategory('TV Shows'),
             ),
-            if (tvContinueWatching.isNotEmpty) ...[
+            if (tvContinueWatching.isNotEmpty || canSyncTrakt) ...[
               SliverToBoxAdapter(child: SizedBox(height: 32 * mult)),
               SliverToBoxAdapter(
                 child: SectionHeader(
                   title: 'Continue Watching TV',
-                  actionLabel: 'History',
-                  onAction: () {},
+                  actionLabel: _traktSyncing ? 'Syncing…' : 'Sync',
+                  onAction: () => _syncFromTrakt(showFeedback: true),
                 ),
               ),
-              SliverToBoxAdapter(child: SizedBox(height: 16 * mult)),
-              SliverToBoxAdapter(
-                  child: _buildContinueWatching(items: tvContinueWatching)),
+              if (tvContinueWatching.isNotEmpty) ...[
+                SliverToBoxAdapter(child: SizedBox(height: 16 * mult)),
+                SliverToBoxAdapter(
+                    child: _buildContinueWatching(items: tvContinueWatching)),
+              ] else
+                SliverToBoxAdapter(child: _continueWatchingEmptyHint()),
             ],
           ] else if (isMovieFilter) ...[
             // ── Movies Filter View ────────────────────────────────
@@ -260,18 +341,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ] else ...[
             // ── Full Home View (Includes TV Shows & Movies) ───────
             // Continue Watching (hidden if empty from Trakt / library)
-            if (continueWatchingList.isNotEmpty) ...[
+            if (continueWatchingList.isNotEmpty || canSyncTrakt) ...[
               SliverToBoxAdapter(child: SizedBox(height: 32 * mult)),
               SliverToBoxAdapter(
                 child: SectionHeader(
                   title: 'Continue Watching',
-                  actionLabel: 'History',
-                  onAction: () {},
+                  actionLabel: _traktSyncing ? 'Syncing…' : 'Sync',
+                  onAction: () => _syncFromTrakt(showFeedback: true),
                 ),
               ),
-              SliverToBoxAdapter(child: SizedBox(height: 16 * mult)),
-              SliverToBoxAdapter(
-                  child: _buildContinueWatching(items: continueWatchingList)),
+              if (continueWatchingList.isNotEmpty) ...[
+                SliverToBoxAdapter(child: SizedBox(height: 16 * mult)),
+                SliverToBoxAdapter(
+                    child: _buildContinueWatching(items: continueWatchingList)),
+              ] else
+                SliverToBoxAdapter(child: _continueWatchingEmptyHint()),
             ],
 
             ..._section(
@@ -471,10 +555,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           height: heroHeight,
           child: Focus(
             focusNode: _heroFocusNode,
+            onKeyEvent: _handleHeroKey,
             child: PageView.builder(
               controller: _heroController,
               itemCount: movies.length,
-              itemBuilder: (_, i) => _HeroCard(movie: movies[i]),
+              onPageChanged: (index) {
+                if (_heroPageIndex != index) {
+                  setState(() => _heroPageIndex = index);
+                }
+              },
+              itemBuilder: (_, i) => _HeroCard(
+                movie: movies[i],
+                watchNowFocusNode: _heroWatchFocusNode(i),
+                onWatchKeyEvent: _handleHeroKey,
+              ),
             ),
           ),
         ),
@@ -508,6 +602,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _continueWatchingEmptyHint() => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Text(
+          'No in-progress videos yet. Sync to check your Trakt activity.',
+          style: AppTheme.metadata.copyWith(color: AppColors.onSurfaceVariant),
+        ),
+      );
 
   /// Landscape card is 16:9 plus progress bar and two text lines (~64px).
   static double _landscapeRowHeight(double cardWidth) =>
@@ -573,8 +675,14 @@ class _GenreLoadingStrip extends StatelessWidget {
 // Hero banner card
 class _HeroCard extends StatelessWidget {
   final Movie movie;
+  final FocusNode watchNowFocusNode;
+  final KeyEventResult Function(FocusNode, KeyEvent) onWatchKeyEvent;
 
-  const _HeroCard({required this.movie});
+  const _HeroCard({
+    required this.movie,
+    required this.watchNowFocusNode,
+    required this.onWatchKeyEvent,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -733,7 +841,11 @@ class _HeroCard extends StatelessWidget {
                         Expanded(
                           child: Align(
                             alignment: Alignment.centerLeft,
-                            child: _WatchNowButton(movie: movie),
+                            child: _WatchNowButton(
+                              movie: movie,
+                              focusNode: watchNowFocusNode,
+                              onKeyEvent: onWatchKeyEvent,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -806,11 +918,20 @@ class _HeroCard extends StatelessWidget {
 
 class _WatchNowButton extends StatelessWidget {
   final Movie movie;
-  const _WatchNowButton({required this.movie});
+  final FocusNode focusNode;
+  final KeyEventResult Function(FocusNode, KeyEvent) onKeyEvent;
+
+  const _WatchNowButton({
+    required this.movie,
+    required this.focusNode,
+    required this.onKeyEvent,
+  });
 
   @override
   Widget build(BuildContext context) {
     return TvFocusable(
+      focusNode: focusNode,
+      onKeyEvent: onKeyEvent,
       onSelect: () => launchPlayer(context, movie),
       semanticLabel: 'Watch ${movie.title}',
       borderRadius: 999,

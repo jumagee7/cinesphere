@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../models/device_video_file.dart';
+
 /// Platform channel wrapper for native Android multimedia features (PiP, TrafficStats, Video Preview scrubbing).
 class PlatformMediaChannel {
   static const MethodChannel _previewChannel =
@@ -150,6 +152,36 @@ class PlatformMediaChannel {
   static const MethodChannel _storageChannel =
       MethodChannel('cinesphere/storage');
 
+  static Future<int> getAndroidSdkInt() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      throw UnsupportedError(
+          'Android SDK information is only available on Android.');
+    }
+    final sdkInt = await _storageChannel.invokeMethod<num>('getAndroidSdkInt');
+    if (sdkInt == null) {
+      throw StateError('Android did not return its SDK version.');
+    }
+    return sdkInt.toInt();
+  }
+
+  /// Lists video files indexed under the shared Downloads folder.
+  static Future<List<DeviceVideoFile>> scanDownloadsVideos() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      throw UnsupportedError(
+          'Device Downloads scanning is only available on Android.');
+    }
+
+    final entries =
+        await _storageChannel.invokeListMethod<Object?>('scanDownloadsVideos');
+    return (entries ?? const <Object?>[]).map((entry) {
+      if (entry is! Map) {
+        throw const FormatException(
+            'Invalid video entry returned by MediaStore');
+      }
+      return DeviceVideoFile.fromMap(Map<Object?, Object?>.from(entry));
+    }).toList(growable: false);
+  }
+
   /// Remuxes concatenated MPEG-TS / fMP4 segments into a single MP4 file without
   /// re-encoding, falling back to segment-by-segment muxing if provided.
   static Future<bool> muxTsToMp4({
@@ -236,13 +268,18 @@ class PlatformMediaChannel {
   static Future<String> exportMp4ToDownloads({
     required String sourcePath,
     required String fileName,
+    List<String> subfolders = const [],
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       throw UnsupportedError('MP4 export is only available on Android.');
     }
     final uri = await _storageChannel.invokeMethod<String>(
       'exportMp4ToDownloads',
-      {'sourcePath': sourcePath, 'fileName': fileName},
+      {
+        'sourcePath': sourcePath,
+        'fileName': fileName,
+        'subfolders': subfolders,
+      },
     );
     if (uri == null || uri.isEmpty) {
       throw StateError('Android did not return the exported MP4 location.');
