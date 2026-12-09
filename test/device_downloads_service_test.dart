@@ -71,4 +71,32 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test('matches shared Downloads paths but not app-specific storage paths',
+      () {
+    const video = DeviceVideoFile(
+      id: 20,
+      uri: 'content://media/external/video/media/20',
+      displayName: 'My Movie.mp4',
+      relativePath: 'Download/Vyro/Movies/',
+      sizeBytes: 1024,
+      durationMs: 60000,
+    );
+
+    expect(
+      DeviceDownloadsService.contentUriForPath(
+        '/storage/emulated/0/Download/Vyro/Movies/My Movie.mp4',
+        [video],
+      ),
+      video.uri,
+    );
+    expect(
+      DeviceDownloadsService.contentUriForPath(
+        '/storage/emulated/0/Android/data/com.example.app/files/Download/'
+        'Vyro/Movies/My Movie.mp4',
+        [video],
+      ),
+      isNull,
+    );
+  });
 }

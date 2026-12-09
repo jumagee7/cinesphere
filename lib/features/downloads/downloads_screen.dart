@@ -46,7 +46,6 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   String? _deviceDownloadsError;
   List<DownloadItem> _deviceItems = const [];
   final Map<String, DeviceVideoFile> _deviceVideosById = {};
-  final Map<String, String> _deviceUrisByPathSuffix = {};
   int _folderExportedCount = 0;
   int _folderExportTotal = 0;
   String? _folderExportTitle;
@@ -144,15 +143,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       final files = await _deviceDownloads.scanDownloads();
       final items = <DownloadItem>[];
       final videosById = <String, DeviceVideoFile>{};
-      final urisByPathSuffix = <String, String>{};
       for (final file in files) {
         final item = DeviceDownloadsService.toDownloadItem(file);
         videosById[item.id] = file;
-        final relativePath = file.relativePath
-            .replaceAll('\\', '/')
-            .replaceAll(RegExp(r'^/+'), '');
-        urisByPathSuffix[(relativePath + file.displayName).toLowerCase()] =
-            file.uri;
         items.add(item);
       }
       if (!mounted) return;
@@ -161,9 +154,6 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         _deviceVideosById
           ..clear()
           ..addAll(videosById);
-        _deviceUrisByPathSuffix
-          ..clear()
-          ..addAll(urisByPathSuffix);
       });
     } on DeviceDownloadsPermissionException catch (error) {
       if (!mounted) return;
@@ -452,15 +442,10 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   }
 
   String? _deviceUriForPath(String? path) {
-    if (path == null || path.isEmpty) return null;
-    final normalized = path
-        .replaceAll('\\', '/')
-        .replaceFirst(RegExp(r'^file:/+'), '/')
-        .toLowerCase();
-    for (final entry in _deviceUrisByPathSuffix.entries) {
-      if (normalized.endsWith('/${entry.key}')) return entry.value;
-    }
-    return null;
+    return DeviceDownloadsService.contentUriForPath(
+      path,
+      _deviceVideosById.values,
+    );
   }
 
   String? _deviceUriForItem(

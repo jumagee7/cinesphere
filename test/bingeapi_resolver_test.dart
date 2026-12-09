@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cinesphere/core/services/bingeapi_resolver_service.dart';
+import 'package:cinesphere/core/services/settings_service.dart';
 import 'package:cinesphere/core/services/stream_resolver_service.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,7 +45,8 @@ void main() {
     expect(decrypted['url'], 'https://cdn.example/master.m3u8');
   });
 
-  test('BingeApiResolverService detects and rewrites obfuscated .m3u8 URLs', () {
+  test('BingeApiResolverService detects and rewrites obfuscated .m3u8 URLs',
+      () {
     const hosts = ['brewerynearyou.cfd', '9199c425.uda7w02y.workers.dev'];
     const url = 'https://9199c425.uda7w02y.workers.dev/abc/master.m3u8?r=xyz';
 
@@ -68,8 +70,7 @@ void main() {
     expect(
         StreamManifestUtils.isValidHlsManifest('<!DOCTYPE html><html></html>'),
         isFalse);
-    expect(
-        StreamManifestUtils.looksLikeHtml('  <!doctype html><html></html>'),
+    expect(StreamManifestUtils.looksLikeHtml('  <!doctype html><html></html>'),
         isTrue);
     expect(
       StreamManifestUtils.bytesLookLikeHtml(
@@ -82,7 +83,8 @@ void main() {
     );
   });
 
-  test('BingeApiResolverService rejects mismatched title or IMDb ID from player config',
+  test(
+      'BingeApiResolverService rejects mismatched title or IMDb ID from player config',
       () {
     expect(
       BingeApiResolverService.matchesExpectedMetadata(
@@ -109,5 +111,39 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  test(
+      'BingeAPI prefers the best server at or below the requested download quality',
+      () {
+    final servers = [
+      {'label': '4K server', 'quality': '2160p'},
+      {'label': '1080p server', 'quality': '1080p'},
+      {'label': '720p server', 'quality': '720p'},
+      {'label': 'unknown server'},
+    ];
+
+    final ordered = BingeApiResolverService.orderServersForQuality(
+      servers,
+      VideoQuality.fullHd1080,
+    );
+
+    expect(ordered.map((server) => server['label']), [
+      '1080p server',
+      '720p server',
+      '4K server',
+      'unknown server',
+    ]);
+
+    final highest = BingeApiResolverService.orderServersForQuality(
+      servers,
+      VideoQuality.highest,
+    );
+    expect(highest.map((server) => server['label']), [
+      '4K server',
+      '1080p server',
+      '720p server',
+      'unknown server',
+    ]);
   });
 }

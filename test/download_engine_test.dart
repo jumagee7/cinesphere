@@ -16,6 +16,14 @@ const _master = '''#EXTM3U
 /720p.m3u8
 ''';
 
+const _masterWithTargetTie = '''#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=2560x1440
+/1440p.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720
+/720p.m3u8
+''';
+
 const _playlist360p = '''#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:4
@@ -82,6 +90,9 @@ class _Server {
           return;
         }
         if (path == '/master.m3u8') return await _write(req, _master);
+        if (path == '/master_target_tie.m3u8') {
+          return await _write(req, _masterWithTargetTie);
+        }
         if (path == '/obf_master.txt' ||
             path == '/720p.txt' ||
             path == '/audio.txt') {
@@ -141,6 +152,7 @@ class _Server {
         }
         if (path == '/360p.m3u8') return await _write(req, _playlist360p);
         if (path == '/720p.m3u8') return await _write(req, _playlist720p);
+        if (path == '/1440p.m3u8') return await _write(req, _playlist720p);
         if (path == '/audio.m3u8') return await _write(req, _audio);
         if (path == '/ranged.m3u8') return await _write(req, _ranged);
         if (path == '/key.bin') return await _bytes(req, List.filled(16, 7));
@@ -277,6 +289,22 @@ void main() {
     expect(File('${tempDir.path}/v_seg_0000.ts').readAsStringSync(), 'V720-0');
     expect(File('${tempDir.path}/v_seg_0001.ts').readAsStringSync(), 'V720-1');
     expect(File('${tempDir.path}/a_seg_0000.ts').readAsStringSync(), 'AUDIO-0');
+  });
+
+  test('does not exceed the selected quality when equally close variants exist',
+      () async {
+    await _download(
+      server,
+      '/master_target_tie.m3u8',
+      dir: tempDir.path,
+      quality: VideoQuality.fullHd1080,
+    );
+
+    final master = File('${tempDir.path}/index.m3u8').readAsStringSync();
+    expect(master, contains('RESOLUTION=1280x720'));
+    expect(master, isNot(contains('RESOLUTION=2560x1440')));
+    expect(server.hits['/720p.m3u8'], 1);
+    expect(server.hits['/1440p.m3u8'] ?? 0, 0);
   });
 
   test('honours HTTP byte ranges as standalone local segments', () async {

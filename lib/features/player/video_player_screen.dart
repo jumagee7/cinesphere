@@ -409,7 +409,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   String? _pendingManifest;
 
   VideoQuality get _preferredQuality {
-    if (_quality == VideoQuality.auto) return VideoQuality.fullHd1080;
+    if (_quality == VideoQuality.auto) {
+      return _tvLayout ? VideoQuality.hd720 : VideoQuality.fullHd1080;
+    }
     // highest means "use the best the link allows" — treat it as the top rung.
     if (_quality == VideoQuality.highest) return VideoQuality.uhd4k;
     return _quality;
@@ -433,6 +435,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// without tearing down and recreating [VideoPlayerController] mid-playback.
   bool get _usesNativeAutoAbr =>
       _quality == VideoQuality.auto &&
+      !_tvLayout &&
       !_isCurrentSourceOffline &&
       _isNetworkPlayback &&
       _activeUrl != null &&
@@ -480,6 +483,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// Switches the variant the proxy serves, then reloads playback at the
   /// current position so the change takes effect without losing the place.
   void _setServedQuality(VideoQuality next, {String? note}) {
+    if (_tvLayout && _quality == VideoQuality.auto) {
+      if (next == VideoQuality.auto ||
+          _rungOf(next) > _rungOf(VideoQuality.hd720)) {
+        next = VideoQuality.hd720;
+      }
+    }
     final sameFixed = next != VideoQuality.auto &&
         _servedQuality != VideoQuality.auto &&
         _rungOf(next) == _rungOf(_servedQuality);
@@ -1313,9 +1322,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _servedQuality = completedDl.quality;
       _quality = completedDl.quality;
     } else if (_quality == VideoQuality.auto) {
-      // Let ExoPlayer handle smooth native multi-variant HLS ABR from the
-      // master playlist instead of starting locked at 480p and reloading.
-      _servedQuality = VideoQuality.auto;
+      // TV decoders are less consistent, so keep Auto adaptive but cap its
+      // available HLS variants at 720p.
+      _servedQuality = _tvLayout ? VideoQuality.hd720 : VideoQuality.auto;
     } else {
       _servedQuality = _preferredQuality;
     }
@@ -1413,7 +1422,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     DiagnosticService.instance.info(
       'VideoPlayer',
-      'Initializing player (attempt ${_initRetryCount + 1}). networkUrl=$networkUrl assetPath=$assetPath',
+      'Initializing player (attempt ${_initRetryCount + 1}). '
+          'quality=${_quality.name} served=${_servedQuality.name} tv=$_tvLayout '
+          'networkUrl=$networkUrl assetPath=$assetPath',
     );
 
     // ── Local offline file playback check ─────────────────────────────────
@@ -1589,7 +1600,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _pendingManifest = null;
       DiagnosticService.instance.success(
         'VideoPlayer',
-        'Player initialized successfully. Duration: ${controller.value.duration}',
+        'Player initialized successfully. Duration: ${controller.value.duration}, '
+            'size=${controller.value.size}, requested=${_quality.name}, '
+            'served=${_servedQuality.name}, tv=$_tvLayout',
       );
       controller.setLooping(_theme.loop);
       _applyControllerVolume(controller);
@@ -1657,7 +1670,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted || _controller != controller) return;
       DiagnosticService.instance.error(
         'VideoPlayer',
-        'VideoPlayer initialization error (attempt ${_initRetryCount + 1}): $err',
+        'VideoPlayer initialization error (attempt ${_initRetryCount + 1}, '
+            'requested=${_quality.name}, served=${_servedQuality.name}, '
+            'tv=$_tvLayout): $err',
         err,
       );
       debugPrint('VideoPlayer error: $err');
@@ -1753,7 +1768,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (fatal != null && fatal.isNotEmpty && _error == null) {
         DiagnosticService.instance.error(
           'VideoPlayer',
-          'Playback failed after start: $fatal',
+          'Playback failed after start (size=${c.value.size}, '
+              'requested=${_quality.name}, served=${_servedQuality.name}, '
+              'tv=$_tvLayout): $fatal',
         );
         _wantsPlayback = false;
         _showPlaybackError(
@@ -2963,9 +2980,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   subtitle: Text(
                     isOffline
                         ? 'Stream online • Adapts to real network speed'
-                        : _servedQuality == VideoQuality.auto
-                            ? 'Seamless adaptive streaming across available resolutions'
-                            : 'Adapts to real network speed • Currently ${_qualityShortName(_servedQuality)}',
+                        : (_tvLayout && _quality == VideoQuality.auto)
+                            ? 'Adaptive streaming capped at 720p for TV decoders'
+                            : _servedQuality == VideoQuality.auto
+                                ? 'Seamless adaptive streaming across available resolutions'
+                                : 'Adapts to real network speed • Currently ${_qualityShortName(_servedQuality)}',
                     style: TextStyle(
                         color: Colors.white.withValues(alpha: 0.6),
                         fontSize: 11),
@@ -3592,7 +3611,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _servedQuality = source.quality;
       _quality = source.quality;
     } else if (_quality == VideoQuality.auto) {
-      _servedQuality = VideoQuality.auto;
+      _servedQuality = _tvLayout ? VideoQuality.hd720 : VideoQuality.auto;
     } else {
       _servedQuality = _preferredQuality;
     }

@@ -12,6 +12,7 @@ import '../../core/theme/screen_metrics.dart';
 import '../../core/models/movie.dart';
 import '../../core/providers/movie_provider.dart';
 import '../../core/services/library_service.dart';
+import '../../core/services/search_history_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../shared/widgets/app_widgets.dart';
 import '../../shared/widgets/cine_artwork.dart';
@@ -31,11 +32,13 @@ class ExploreScreen extends StatefulWidget {
   State<ExploreScreen> createState() => _ExploreScreenState();
 }
 
-class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserver {
+class _ExploreScreenState extends State<ExploreScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   late final FocusNode _searchFocusNode;
   String _query = '';
+  List<String> _recentSearches = const [];
   late String _activeCategory;
   bool _isEditing = false;
 
@@ -144,6 +147,7 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
     _searchFocusNode = FocusNode()
       ..onKeyEvent = _onSearchArrow
       ..addListener(_onSearchFocusChanged);
+    unawaited(_loadRecentSearches());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (widget.autoFocusSearch) _searchFocusNode.requestFocus();
@@ -171,6 +175,86 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
       _isEditing = false;
     }
     setState(() {});
+  }
+
+  Future<void> _loadRecentSearches() async {
+    final searches = await SearchHistoryService.load();
+    if (mounted) setState(() => _recentSearches = searches);
+  }
+
+  Future<void> _rememberSearch(String query) async {
+    final searches = await SearchHistoryService.remember(query);
+    if (mounted) setState(() => _recentSearches = searches);
+  }
+
+  void _searchRecent(String query) {
+    _searchController.value = TextEditingValue(
+      text: query,
+      selection: TextSelection.collapsed(offset: query.length),
+    );
+    setState(() {
+      _query = query;
+      _isEditing = false;
+    });
+    context.read<MovieProvider>().search(query);
+    _hideTvKeyboard();
+    unawaited(_rememberSearch(query));
+  }
+
+  Widget _buildRecentSearches() {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Recent searches',
+              style:
+                  AppTheme.metadata.copyWith(color: AppColors.onSurfaceVariant),
+            ),
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final query in _recentSearches)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: TvFocusable(
+                        semanticLabel: 'Search $query again',
+                        borderRadius: 999,
+                        onSelect: () => _searchRecent(query),
+                        child: GestureDetector(
+                          onTap: () => _searchRecent(query),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: AppColors.outlineVariant,
+                              ),
+                            ),
+                            child: Text(
+                              query,
+                              style: AppTheme.metadata
+                                  .copyWith(color: AppColors.white),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _showTvKeyboard() {
@@ -413,6 +497,8 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
         ),
         slivers: [
           _buildSearchHeader(),
+          if (_query.trim().isEmpty && _recentSearches.isNotEmpty)
+            _buildRecentSearches(),
           SliverPersistentHeader(
             pinned: true,
             delegate: StickyFilterHeaderDelegate(child: _buildCategories()),
@@ -607,6 +693,7 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
                             setState(() => _isEditing = false);
                             _hideTvKeyboard();
                             context.read<MovieProvider>().search(v);
+                            unawaited(_rememberSearch(v));
                           },
                           onChanged: (v) {
                             setState(() => _query = v);
@@ -893,4 +980,3 @@ class _SearchResultCard extends StatelessWidget {
     );
   }
 }
-

@@ -478,6 +478,10 @@ class LibraryService extends ChangeNotifier {
     @visibleForTesting
     Future<List<dynamic>> Function(String token)? fetchMovieHistoryOverride,
     @visibleForTesting
+    Future<List<dynamic>> Function(String token)? fetchWatchedMoviesOverride,
+    @visibleForTesting
+    Future<List<dynamic>> Function(String token)? fetchWatchedShowsOverride,
+    @visibleForTesting
     Future<Map<String, dynamic>?> Function(String token, Object showId)?
         fetchShowProgressOverride,
     @visibleForTesting
@@ -489,7 +493,13 @@ class LibraryService extends ChangeNotifier {
         final fetchPlayback = fetchPlaybackOverride ??
             ((t) => TraktService.getPlaybackProgress(t, limit: 40));
         final fetchShowHistory = fetchShowHistoryOverride ??
-            ((t) => TraktService.getWatchHistoryShows(t, limit: 20));
+            ((t) => TraktService.getWatchHistoryShows(t, limit: 100));
+        final fetchMovieHistory = fetchMovieHistoryOverride ??
+            ((t) => TraktService.getWatchHistory(t, limit: 100));
+        final fetchWatchedMovies =
+            fetchWatchedMoviesOverride ?? TraktService.getWatchedMovies;
+        final fetchWatchedShows =
+            fetchWatchedShowsOverride ?? TraktService.getWatchedShows;
         final fetchShowProgress = fetchShowProgressOverride ??
             ((t, id) => TraktService.getShowWatchedProgress(t, id));
         final fetchTmdb = fetchTmdbDetailsOverride ??
@@ -497,9 +507,12 @@ class LibraryService extends ChangeNotifier {
                 ? TmdbService.getTVDetails(id)
                 : TmdbService.getMovieDetails(id));
 
-        final results = await Future.wait([
+        final results = await Future.wait<List<dynamic>>([
           fetchPlayback(token),
           fetchShowHistory(token),
+          fetchMovieHistory(token),
+          fetchWatchedMovies(token),
+          fetchWatchedShows(token),
         ]);
         final playback = results[0];
         final showHistory = results[1];
@@ -800,9 +813,10 @@ class LibraryService extends ChangeNotifier {
         notifyListeners();
 
         await _pullTraktHistory(
-          token,
           preFetchedShows: showHistory,
-          fetchMovieHistoryOverride: fetchMovieHistoryOverride,
+          preFetchedMovies: results[2],
+          watchedMovies: results[3],
+          watchedShows: results[4],
           fetchTmdbDetailsOverride: fetchTmdbDetailsOverride,
         );
       }
@@ -817,10 +831,11 @@ class LibraryService extends ChangeNotifier {
   /// Imports Trakt's watched history into the local History tab. Entries
   /// already on this device keep their place and their artwork; only new ones
   /// are enriched through TMDB, so repeat syncs cost nothing.
-  Future<void> _pullTraktHistory(
-    String token, {
-    List<dynamic>? preFetchedShows,
-    Future<List<dynamic>> Function(String token)? fetchMovieHistoryOverride,
+  Future<void> _pullTraktHistory({
+    required List<dynamic> preFetchedMovies,
+    required List<dynamic> preFetchedShows,
+    required List<dynamic> watchedMovies,
+    required List<dynamic> watchedShows,
     Future<Map<String, dynamic>?> Function(int tmdbId, {required bool isTv})?
         fetchTmdbDetailsOverride,
   }) async {
@@ -840,9 +855,17 @@ class LibraryService extends ChangeNotifier {
       final imdbId = ids['imdb'] as String?;
       final title = data['title'] as String? ?? 'Untitled';
       final id = tmdbId > 0 ? '$tmdbId' : title;
-      if (remote.any((m) => m.id == id)) return;
+      final episode = item['episode'] as Map<String, dynamic>?;
+      final seasonNum = (episode?['season'] as num?)?.toInt() ?? 1;
+      final epNum = (episode?['number'] as num?)?.toInt() ?? 1;
+      final alreadyCollected = isShow
+          ? remote.whereType<TVShow>().any(
+              (m) => m.id == id && m.season == seasonNum && m.episode == epNum)
+          : remote.any((m) => !m.isTV && m.id == id);
+      if (alreadyCollected) return;
 
-      final local = _history.where((m) => m.id == id).firstOrNull;
+      final local = _history.where((m) => m.id == id).firstOrNull ??
+          remote.where((m) => m.id == id).firstOrNull;
       var posterUrl = local?.imageUrl ?? '';
       var backdropUrl = local?.backdropUrl ?? '';
       if (local == null && tmdbId > 0 && enrichBudget > 0) {
@@ -857,15 +880,12 @@ class LibraryService extends ChangeNotifier {
         } catch (_) {}
       }
 
-      final episode = (item['episode'] as Map<String, dynamic>?);
       final genres =
           (data['genres'] as List?)?.map((e) => e.toString()).toList() ??
               const <String>[];
       final year = (data['year'] as num?)?.toInt() ?? 0;
       final rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
       if (isShow) {
-        final seasonNum = (episode?['season'] as num?)?.toInt() ?? 1;
-        final epNum = (episode?['number'] as num?)?.toInt() ?? 1;
         remote.add(TVShow(
           id: id,
           tmdbId: tmdbId,
@@ -903,14 +923,10 @@ class LibraryService extends ChangeNotifier {
       }
     }
 
-    final movieHistory = await (fetchMovieHistoryOverride ??
-        ((t) => TraktService.getWatchHistory(t, limit: 20)))(token);
-    for (final raw in movieHistory) {
+    for (final raw in preFetchedMovies) {
       if (raw is Map) await collect(raw.cast<String, dynamic>(), false);
     }
-    final showHistory = preFetchedShows ??
-        await TraktService.getWatchHistoryShows(token, limit: 20);
-    for (final raw in showHistory) {
+    for (final raw in preFetchedShows) {
       if (raw is Map) await collect(raw.cast<String, dynamic>(), true);
     }
 
@@ -924,13 +940,101 @@ class LibraryService extends ChangeNotifier {
         if (item is TVShow) _episodeProgress[k] = 1.0;
       }
     }
+
+    for (final raw in watchedMovies) {
+      if (raw is! Map) continue;
+      final item = raw.cast<String, dynamic>();
+      final data = (item['movie'] as Map?)?.cast<String, dynamic>();
+      if (data == null) continue;
+      final ids = (data['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
+      final tmdbId = (ids['tmdb'] as num?)?.toInt() ?? 0;
+      final id = tmdbId > 0
+          ? '$tmdbId'
+          : (ids['imdb']?.toString() ?? data['title']?.toString() ?? '');
+      if (id.isEmpty) continue;
+      final movie = Movie(
+        id: id,
+        tmdbId: tmdbId,
+        imdbId: ids['imdb']?.toString(),
+        title: data['title']?.toString() ?? 'Untitled',
+        description: '',
+        imageUrl: '',
+        backdropUrl: '',
+        rating: 0,
+        duration: '',
+        genres: const [],
+        badges: const [],
+        year: 0,
+        ageRating: '',
+      );
+      for (final key in _watchedTokensFor(movie)) {
+        if (_watchedKeys.add(key)) watchedChanged = true;
+      }
+    }
+
+    for (final raw in watchedShows) {
+      if (raw is! Map) continue;
+      final item = raw.cast<String, dynamic>();
+      final show = (item['show'] as Map?)?.cast<String, dynamic>();
+      if (show == null) continue;
+      final ids = (show['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
+      final tmdbId = (ids['tmdb'] as num?)?.toInt() ?? 0;
+      final id = tmdbId > 0
+          ? '$tmdbId'
+          : (ids['imdb']?.toString() ?? show['title']?.toString() ?? '');
+      if (id.isEmpty) continue;
+      final showIdentity = TVShow(
+        id: id,
+        tmdbId: tmdbId,
+        imdbId: ids['imdb']?.toString(),
+        title: show['title']?.toString() ?? 'Untitled',
+        description: '',
+        imageUrl: '',
+        backdropUrl: '',
+        rating: 0,
+        duration: '',
+        genres: const [],
+        badges: const [],
+        year: 0,
+        ageRating: '',
+        season: 1,
+        episode: 1,
+        episodeTitle: '',
+      );
+      final seasons = item['seasons'] as List? ?? const [];
+      for (final rawSeason in seasons) {
+        if (rawSeason is! Map) continue;
+        final seasonData = rawSeason.cast<String, dynamic>();
+        final season = (seasonData['number'] as num?)?.toInt() ?? 0;
+        if (season <= 0) continue;
+        final episodes = seasonData['episodes'] as List? ?? const [];
+        for (final rawEpisode in episodes) {
+          if (rawEpisode is! Map) continue;
+          final episode = rawEpisode.cast<String, dynamic>();
+          final episodeNumber = (episode['number'] as num?)?.toInt() ?? 0;
+          final plays = (episode['plays'] as num?)?.toInt();
+          if (episodeNumber <= 0 || (plays != null && plays <= 0)) continue;
+          for (final key in _watchedTokensFor(
+            showIdentity,
+            season: season,
+            episode: episodeNumber,
+          )) {
+            if (_watchedKeys.add(key)) watchedChanged = true;
+            _episodeProgress[key] = 1.0;
+          }
+        }
+      }
+    }
+
     if (watchedChanged) {
       await _saveWatchedKeys();
       await _saveEpisodeProgress();
     }
 
-    final known = _history.map((m) => m.id).toSet();
-    final incoming = remote.where((m) => !known.contains(m.id)).toList();
+    final incoming = remote
+        .where(
+            (item) => !_history.any((existing) => _sameEpisode(existing, item)))
+        .toList();
     if (incoming.isEmpty) {
       if (watchedChanged) notifyListeners();
       return;

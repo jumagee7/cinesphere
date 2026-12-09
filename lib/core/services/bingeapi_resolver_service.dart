@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'diagnostic_service.dart';
+import 'settings_service.dart';
 import 'stream_resolver_service.dart';
 
 /// Direct HTTP extractor for BingeAPI (`bingeapi.st`).
@@ -22,8 +23,38 @@ class BingeApiResolverService {
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
   static const List<int> _rawObfSeed = [
-    86, 82, 132, 178, 234, 93, 156, 216, 222, 68, 110, 37, 115, 52, 99, 18,
-    159, 22, 49, 115, 77, 91, 187, 73, 74, 71, 15, 77, 48, 204, 58, 69,
+    86,
+    82,
+    132,
+    178,
+    234,
+    93,
+    156,
+    216,
+    222,
+    68,
+    110,
+    37,
+    115,
+    52,
+    99,
+    18,
+    159,
+    22,
+    49,
+    115,
+    77,
+    91,
+    187,
+    73,
+    74,
+    71,
+    15,
+    77,
+    48,
+    204,
+    58,
+    69,
   ];
 
   // Remember timed-out/dead BingeAPI CDN labels briefly so consecutive loads
@@ -98,9 +129,8 @@ class BingeApiResolverService {
         input[ctrOffset + 3] = counter & 0xFF;
 
         final pad = sha256.convert(input).bytes;
-        final chunkLen = (cipher.length - offset) > 32
-            ? 32
-            : (cipher.length - offset);
+        final chunkLen =
+            (cipher.length - offset) > 32 ? 32 : (cipher.length - offset);
         for (var j = 0; j < chunkLen; j++) {
           plain[offset + j] = cipher[offset + j] ^ pad[j];
         }
@@ -150,6 +180,61 @@ class BingeApiResolverService {
     return true;
   }
 
+  @visibleForTesting
+  static List<Map<String, dynamic>> orderServersForQuality(
+    List<Map<String, dynamic>> servers,
+    VideoQuality quality,
+  ) {
+    final targetHeight = _targetHeight(quality);
+    if (quality == VideoQuality.auto ||
+        (quality != VideoQuality.highest && targetHeight == null) ||
+        !servers.any((server) => _serverHeight(server['quality']) != null)) {
+      return List<Map<String, dynamic>>.of(servers);
+    }
+
+    int rank(Map<String, dynamic> server) {
+      final height = _serverHeight(server['quality']);
+      if (height == null) return 1 << 30;
+      if (quality == VideoQuality.highest) return -height;
+      final target = targetHeight!;
+      if (height <= target) return target - height;
+      return 100000 + height - target;
+    }
+
+    final indexed = servers.asMap().entries.toList()
+      ..sort((a, b) {
+        final byQuality = rank(a.value).compareTo(rank(b.value));
+        return byQuality != 0 ? byQuality : a.key.compareTo(b.key);
+      });
+    return indexed.map((entry) => entry.value).toList(growable: false);
+  }
+
+  static int? _targetHeight(VideoQuality quality) {
+    switch (quality) {
+      case VideoQuality.uhd4k:
+        return 2160;
+      case VideoQuality.fullHd1080:
+        return 1080;
+      case VideoQuality.hd720:
+        return 720;
+      case VideoQuality.sd480:
+        return 480;
+      case VideoQuality.auto:
+      case VideoQuality.highest:
+        return null;
+    }
+  }
+
+  static int? _serverHeight(Object? rawQuality) {
+    int? validHeight(int? height) =>
+        height != null && height >= 144 && height <= 4320 ? height : null;
+    if (rawQuality is num) return validHeight(rawQuality.toInt());
+    final label = rawQuality?.toString().toLowerCase() ?? '';
+    if (label.contains('4k')) return 2160;
+    final match = RegExp(r'(\d{3,4})\s*p?').firstMatch(label);
+    return match == null ? null : validHeight(int.tryParse(match.group(1)!));
+  }
+
   /// Resolves a playable HLS stream from BingeAPI for [tmdbId].
   static Future<ResolvedStream?> resolve({
     required int tmdbId,
@@ -161,6 +246,7 @@ class BingeApiResolverService {
     List<String> excludeUrls = const [],
     int startProviderIndex = 0,
     bool forDownload = false,
+    VideoQuality quality = VideoQuality.auto,
   }) async {
     final client = http.Client();
     try {
@@ -187,7 +273,8 @@ class BingeApiResolverService {
 
       final configText = _decodeEmbedConfig(embedRes.body);
       if (configText == null) {
-        _log('Failed to decode BingeAPI player config', level: LogLevel.warning);
+        _log('Failed to decode BingeAPI player config',
+            level: LogLevel.warning);
         return null;
       }
 
@@ -290,6 +377,12 @@ class BingeApiResolverService {
           return ra.compareTo(rb);
         });
       }
+      if (quality != VideoQuality.auto) {
+        final qualityOrdered = orderServersForQuality(servers, quality);
+        servers
+          ..clear()
+          ..addAll(qualityOrdered);
+      }
 
       final shift = servers.isEmpty ? 0 : startProviderIndex % servers.length;
       final shifted = shift > 0
@@ -311,6 +404,7 @@ class BingeApiResolverService {
         }
       }
       final ordered = [...healthy, ...cooled];
+      var closingAfterWinner = false;
 
       Future<ResolvedStream?> probeServer(Map<String, dynamic> srv) async {
         final label = srv['label'] as String? ?? 'Server';
@@ -378,7 +472,10 @@ class BingeApiResolverService {
 
           final tracks = masterBody != null
               ? StreamManifestUtils.parseMasterTracks(masterBody, streamUrl)
-              : (subtitles: <SubtitleTrack>[], audioTracks: <AudioTrackOption>[]);
+              : (
+                  subtitles: <SubtitleTrack>[],
+                  audioTracks: <AudioTrackOption>[]
+                );
 
           final mergedSubs = _mergeSubtitles(
             resolved['subtitles'],
@@ -402,23 +499,71 @@ class BingeApiResolverService {
             obfHosts: obfHosts,
           );
         } catch (e) {
-          _serverCooldownUntil[label] =
-              DateTime.now().add(_serverCooldownDuration);
-          _log('Server $label error: $e', level: LogLevel.warning);
+          if (closingAfterWinner) {
+            _log(
+                'Canceled remaining probe for $label after another server resolved');
+          } else {
+            _serverCooldownUntil[label] =
+                DateTime.now().add(_serverCooldownDuration);
+            _log('Server $label error: $e', level: LogLevel.warning);
+          }
           return null;
         }
       }
 
-      // Probe servers in concurrent waves of 3 while still returning the
-      // highest-priority valid server in each wave — slashes cold-start stalls
-      // when top servers hang or time out.
+      Future<ResolvedStream?> probeFirstAvailable(
+        List<Map<String, dynamic>> wave,
+      ) {
+        final completer = Completer<ResolvedStream?>();
+        var pending = wave.length;
+
+        void markUnavailable() {
+          pending--;
+          if (pending == 0 && !completer.isCompleted) {
+            completer.complete(null);
+          }
+        }
+
+        for (final server in wave) {
+          unawaited(
+            probeServer(server).then(
+              (stream) {
+                if (stream != null && !completer.isCompleted) {
+                  closingAfterWinner = true;
+                  completer.complete(stream);
+                } else if (stream == null) {
+                  markUnavailable();
+                }
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                _log('Server probe failed: $error', level: LogLevel.warning);
+                markUnavailable();
+              },
+            ),
+          );
+        }
+        return completer.future;
+      }
+
+      // Probe small waves concurrently, but don't wait for slower servers once
+      // one has returned a verified playable source.
       const batchSize = 3;
       for (var i = 0; i < ordered.length; i += batchSize) {
-        final wave = ordered.sublist(i, (i + batchSize).clamp(0, ordered.length));
-        final results = await Future.wait(wave.map(probeServer));
-        for (final r in results) {
-          if (r != null) return r;
+        final wave =
+            ordered.sublist(i, (i + batchSize).clamp(0, ordered.length));
+        ResolvedStream? stream;
+        if (!forDownload && quality == VideoQuality.auto) {
+          stream = await probeFirstAvailable(wave);
+        } else {
+          final results = await Future.wait(wave.map(probeServer));
+          for (final result in results) {
+            if (result != null) {
+              stream = result;
+              break;
+            }
+          }
         }
+        if (stream != null) return stream;
       }
 
       _log('All ${ordered.length} BingeAPI servers failed verification',
@@ -457,7 +602,8 @@ class BingeApiResolverService {
     return text;
   }
 
-  static Future<bool> _verifyNonHtmlMedia(http.Client client, String url) async {
+  static Future<bool> _verifyNonHtmlMedia(
+      http.Client client, String url) async {
     try {
       final req = http.Request('GET', Uri.parse(url))
         ..headers.addAll(const {

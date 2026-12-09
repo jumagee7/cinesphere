@@ -22,8 +22,8 @@ import kotlin.math.max
 object TsMuxer {
     private const val TAG = "TsMuxer"
     private const val INITIAL_BUFFER_SIZE = 4 * 1024 * 1024
-    private const val FORWARD_JUMP_THRESHOLD_US = 2_000_000L
-    private const val BACKWARD_JUMP_THRESHOLD_US = 500_000L
+    private const val MIN_PTS_JUMP_THRESHOLD_US = 250_000L
+    private const val DURATION_TOLERANCE = 0.25
 
     fun mux(
         videoPath: String,
@@ -134,10 +134,10 @@ object TsMuxer {
 
             if (expectedDurationMs != null && expectedDurationMs > 10_000L) {
                 val actualMs = max(readMp4DurationMs(outputPath), videoWritten.lastPtsUs / 1000L)
-                if (actualMs > 0L && actualMs < (expectedDurationMs * 0.80).toLong()) {
+                if (!isDurationPlausible(actualMs, expectedDurationMs)) {
                     Log.w(
                         TAG,
-                        "muxSingleFiles truncated duration (${actualMs}ms < expected ${expectedDurationMs}ms)"
+                        "muxSingleFiles duration out of range (${actualMs}ms vs expected ${expectedDurationMs}ms)"
                     )
                     return false
                 }
@@ -325,6 +325,16 @@ object TsMuxer {
                 TAG,
                 "muxSegmentLists completed ($videoSamples video samples, actual=${actualMs}ms, expected=${expectedDurationMs}ms)"
             )
+            if (expectedDurationMs != null &&
+                expectedDurationMs > 10_000L &&
+                !isDurationPlausible(actualMs, expectedDurationMs)
+            ) {
+                Log.w(
+                    TAG,
+                    "muxSegmentLists duration out of range (${actualMs}ms vs expected ${expectedDurationMs}ms)"
+                )
+                return false
+            }
             success = videoSamples > 0 && out.length() > 0L
             return success
         } catch (e: Exception) {
@@ -468,12 +478,14 @@ object TsMuxer {
                 }
             }
 
-            // Detect backward OR large forward PTS jumps / segment discontinuities
+            val jumpThresholdUs = max(MIN_PTS_JUMP_THRESHOLD_US, frameStepUs * 8)
+            // Detect timestamp resets and segment discontinuities relative to
+            // the cadence of this track rather than allowing drift to accumulate.
             if (lastRawPts != null && rawPts >= 0) {
-                val backwardJump = rawPts + BACKWARD_JUMP_THRESHOLD_US < lastRawPts ||
-                    (lastPtsUs >= 0 && rawPts + offsetUs + BACKWARD_JUMP_THRESHOLD_US < lastPtsUs)
+                val backwardJump = rawPts + jumpThresholdUs < lastRawPts ||
+                    (lastPtsUs >= 0 && rawPts + offsetUs + jumpThresholdUs < lastPtsUs)
                 val forwardJump = lastPtsUs >= 0 &&
-                    (rawPts + offsetUs - lastPtsUs > FORWARD_JUMP_THRESHOLD_US)
+                    (rawPts + offsetUs - lastPtsUs > jumpThresholdUs)
                 if (backwardJump || forwardJump) {
                     val expectedNext = max(0L, lastPtsUs) + frameStepUs
                     offsetUs = expectedNext - rawPts
@@ -485,7 +497,7 @@ object TsMuxer {
 
             var pts = if (rawPts >= 0) rawPts + offsetUs else max(0L, lastPtsUs + frameStepUs)
             if (pts < 0L) pts = 0L
-            if (pts <= lastPtsUs) pts = lastPtsUs + 1L
+            if (pts <= lastPtsUs) pts = lastPtsUs + frameStepUs
 
             if (maxAllowedPtsUs != null && pts > maxAllowedPtsUs) {
                 break
@@ -512,5 +524,12 @@ object TsMuxer {
             lastRawPtsUs = lastRawPts,
             frameStepUs = frameStepUs
         )
+    }
+
+    private fun isDurationPlausible(actualMs: Long, expectedMs: Long): Boolean {
+        if (actualMs <= 0L) return true
+        val lowerBound = (expectedMs * (1.0 - DURATION_TOLERANCE)).toLong()
+        val upperBound = (expectedMs * (1.0 + DURATION_TOLERANCE)).toLong()
+        return actualMs in lowerBound..upperBound
     }
 }

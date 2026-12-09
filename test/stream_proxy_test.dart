@@ -16,14 +16,22 @@ const _master = '#EXTM3U\n'
     '#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360,AUDIO="aud"\n'
     '360p.m3u8\n';
 
+const _masterWithTargetTie = '#EXTM3U\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=2560x1440\n'
+    '1440p.m3u8\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720\n'
+    '720p.m3u8\n';
+
 void main() {
   setUp(() => StreamProxyService.instance.setQualityTarget(VideoQuality.auto));
   tearDown(() => StreamProxyService.instance.setAudioTarget(null));
 
-  test('StreamProxy resolves proxy URL and reconstructs segment URLs correctly', () async {
+  test('StreamProxy resolves proxy URL and reconstructs segment URLs correctly',
+      () async {
     final proxy = StreamProxyService.instance;
     const testUrl = 'https://birchandbloom.space/stream.m3u8';
-    final proxyUrl = await proxy.start(testUrl, {'Referer': 'https://vidsrc.sh/'});
+    final proxyUrl =
+        await proxy.start(testUrl, {'Referer': 'https://vidsrc.sh/'});
     expect(proxyUrl, contains('http://127.0.0.1:'));
     expect(proxyUrl, endsWith('.m3u8'));
     await proxy.stop();
@@ -59,7 +67,8 @@ void main() {
   test('StreamProxy pins the selected audio rendition', () async {
     final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     upstream.listen((req) async {
-      req.response.headers.contentType = ContentType.parse('application/vnd.apple.mpegurl');
+      req.response.headers.contentType =
+          ContentType.parse('application/vnd.apple.mpegurl');
       req.response.write(_master);
       await req.response.close();
     });
@@ -91,7 +100,8 @@ void main() {
   test('StreamProxy pins audio and quality together', () async {
     final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     upstream.listen((req) async {
-      req.response.headers.contentType = ContentType.parse('application/vnd.apple.mpegurl');
+      req.response.headers.contentType =
+          ContentType.parse('application/vnd.apple.mpegurl');
       req.response.write(_master);
       await req.response.close();
     });
@@ -109,6 +119,32 @@ void main() {
       expect(body, isNot(contains('NAME="Spanish"')));
       expect(body, contains('RESOLUTION=1280x720'));
       expect(body, isNot(contains('RESOLUTION=640x360')));
+    } finally {
+      proxy.setQualityTarget(VideoQuality.auto);
+      await proxy.stop();
+      await upstream.close(force: true);
+    }
+  });
+
+  test('fixed quality never selects a rendition above its target', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    upstream.listen((req) async {
+      req.response.headers.contentType =
+          ContentType.parse('application/vnd.apple.mpegurl');
+      req.response.write(_masterWithTargetTie);
+      await req.response.close();
+    });
+
+    final proxy = StreamProxyService.instance;
+    try {
+      proxy.setQualityTarget(VideoQuality.fullHd1080);
+      final proxyUrl = await proxy.start(
+        'http://127.0.0.1:${upstream.port}/master.m3u8',
+        const {},
+      );
+      final body = await http.read(Uri.parse(proxyUrl));
+      expect(body, contains('RESOLUTION=1280x720'));
+      expect(body, isNot(contains('RESOLUTION=2560x1440')));
     } finally {
       proxy.setQualityTarget(VideoQuality.auto);
       await proxy.stop();
@@ -164,11 +200,42 @@ void main() {
     }
   });
 
-  test('StreamProxy decodes obfuscated .txt manifests and normalizes segment types',
+  test(
+      'StreamProxy decodes obfuscated .txt manifests and normalizes segment types',
       () async {
     const rawSeed = [
-      86, 82, 132, 178, 234, 93, 156, 216, 222, 68, 110, 37, 115, 52, 99, 18,
-      159, 22, 49, 115, 77, 91, 187, 73, 74, 71, 15, 77, 48, 204, 58, 69,
+      86,
+      82,
+      132,
+      178,
+      234,
+      93,
+      156,
+      216,
+      222,
+      68,
+      110,
+      37,
+      115,
+      52,
+      99,
+      18,
+      159,
+      22,
+      49,
+      115,
+      77,
+      91,
+      187,
+      73,
+      74,
+      71,
+      15,
+      77,
+      48,
+      204,
+      58,
+      69,
     ];
     final key = List<int>.generate(
         rawSeed.length, (t) => (rawSeed[t] ^ (t * 37 + 11)) & 0xFF);
@@ -206,13 +273,13 @@ void main() {
       expect(manifest, startsWith('#EXTM3U'));
       expect(manifest, contains('http://127.0.0.1:'));
 
-      final segOk = await http.get(
-          Uri.parse('http://127.0.0.1:${Uri.parse(proxyUrl).port}/http/127.0.0.1:${upstream.port}/seg_jpeg'));
+      final segOk = await http.get(Uri.parse(
+          'http://127.0.0.1:${Uri.parse(proxyUrl).port}/http/127.0.0.1:${upstream.port}/seg_jpeg'));
       expect(segOk.statusCode, HttpStatus.ok);
       expect(segOk.headers['content-type'], 'video/mp4');
 
-      final segHtml = await http.get(
-          Uri.parse('http://127.0.0.1:${Uri.parse(proxyUrl).port}/http/127.0.0.1:${upstream.port}/seg_html_err'));
+      final segHtml = await http.get(Uri.parse(
+          'http://127.0.0.1:${Uri.parse(proxyUrl).port}/http/127.0.0.1:${upstream.port}/seg_html_err'));
       expect(segHtml.statusCode, HttpStatus.badGateway);
     } finally {
       await proxy.stop();
@@ -250,7 +317,8 @@ void main() {
     }
   });
 
-  test('StreamProxy startLocalMedia serves offline HLS (.ts PNG strip) and MP4 byte ranges',
+  test(
+      'StreamProxy startLocalMedia serves offline HLS (.ts PNG strip) and MP4 byte ranges',
       () async {
     final tmpDir = Directory.systemTemp.createTempSync('proxy_local_test_');
     final proxy = StreamProxyService.instance;
@@ -299,5 +367,33 @@ void main() {
       if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
     }
   });
-}
 
+  test('local HLS proxy preserves encrypted TS segment bytes', () async {
+    final tmpDir = Directory.systemTemp.createTempSync('proxy_encrypted_hls_');
+    final proxy = StreamProxyService.instance;
+    try {
+      final encryptedBytes = List<int>.filled(400, 0x33)
+        ..[10] = 0x47
+        ..[198] = 0x47;
+      final playlist = File('${tmpDir.path}/index.m3u8');
+      await playlist.writeAsString(
+        '#EXTM3U\n'
+        '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n'
+        '#EXTINF:4.0,\n'
+        'encrypted.ts\n'
+        '#EXT-X-ENDLIST\n',
+      );
+      await File('${tmpDir.path}/encrypted.ts').writeAsBytes(encryptedBytes);
+
+      final url = await proxy.startLocalMedia(playlist.path);
+      final segmentUrl = url.replaceFirst('stream.m3u8', 'encrypted.ts');
+      final response = await http.get(Uri.parse(segmentUrl));
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(response.bodyBytes, encryptedBytes);
+    } finally {
+      await proxy.stop();
+      if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+    }
+  });
+}

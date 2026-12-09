@@ -1988,13 +1988,16 @@ class DownloadEngine {
         break;
     }
 
-    _HlsVariant best = variants.first;
-    int minDiff = 999999;
-    for (final v in variants) {
-      final diff = (heightOf(v) - targetHeight).abs();
-      if (diff < minDiff) {
-        minDiff = diff;
-        best = v;
+    final underTarget =
+        variants.where((variant) => heightOf(variant) <= targetHeight).toList();
+    final candidates = underTarget.isNotEmpty ? underTarget : variants;
+    var best = candidates.first;
+    for (final variant in candidates.skip(1)) {
+      final height = heightOf(variant);
+      final bestHeight = heightOf(best);
+      if (height > bestHeight ||
+          (height == bestHeight && variant.bandwidth > best.bandwidth)) {
+        best = variant;
       }
     }
 

@@ -251,6 +251,8 @@ void main() {
         },
       ],
       fetchMovieHistoryOverride: (_) async => const [],
+      fetchWatchedMoviesOverride: (_) async => const [],
+      fetchWatchedShowsOverride: (_) async => const [],
       fetchShowProgressOverride: (_, showId) async {
         expect(showId, 705);
         return {
@@ -294,11 +296,76 @@ void main() {
       'fake-token',
       fetchPlaybackOverride: (_) async => throw StateError('network failure'),
       fetchShowHistoryOverride: (_) async => const [],
+      fetchMovieHistoryOverride: (_) async => const [],
+      fetchWatchedMoviesOverride: (_) async => const [],
+      fetchWatchedShowsOverride: (_) async => const [],
     );
 
     expect(synced, isFalse);
     expect(library.continueWatching, hasLength(1));
     expect(library.continueWatching.single.title, _movie.title);
     expect(library.continueWatching.single.watchProgress, closeTo(0.42, 0.001));
+  });
+
+  test('sync imports all watched TV episodes and movies from Trakt', () async {
+    SharedPreferences.setMockInitialValues({});
+    final library = LibraryService();
+    await library.initialize();
+    const show = {
+      'title': 'Breaking Bad',
+      'year': 2008,
+      'ids': {'trakt': 1, 'tmdb': 1396, 'imdb': 'tt0903747'},
+    };
+
+    final synced = await library.syncFromTrakt(
+      'fake-token',
+      fetchPlaybackOverride: (_) async => const [],
+      fetchShowHistoryOverride: (_) async => [
+        {
+          'show': show,
+          'episode': {'season': 1, 'number': 1, 'title': 'Pilot'},
+        },
+        {
+          'show': show,
+          'episode': {'season': 1, 'number': 2, 'title': 'Cat in the Bag'},
+        },
+      ],
+      fetchMovieHistoryOverride: (_) async => const [],
+      fetchWatchedMoviesOverride: (_) async => [
+        {
+          'movie': {
+            'title': 'Fight Club',
+            'ids': {'trakt': 2, 'tmdb': 550, 'imdb': 'tt0137523'},
+          },
+        },
+      ],
+      fetchWatchedShowsOverride: (_) async => [
+        {
+          'show': show,
+          'seasons': [
+            {
+              'number': 1,
+              'episodes': [
+                {'number': 1, 'plays': 1},
+                {'number': 2, 'plays': 1},
+                {'number': 3, 'plays': 0},
+              ],
+            },
+          ],
+        },
+      ],
+      fetchShowProgressOverride: (_, __) async => null,
+      fetchTmdbDetailsOverride: (_, {required bool isTv}) async => null,
+    );
+
+    expect(synced, isTrue);
+    expect(library.isWatched(_movie), isTrue);
+    expect(library.isWatched(_episode(1, 1), season: 1, episode: 1), isTrue);
+    expect(library.isWatched(_episode(1, 2), season: 1, episode: 2), isTrue);
+    expect(library.isWatched(_episode(1, 3), season: 1, episode: 3), isFalse);
+    expect(
+      library.history.whereType<TVShow>().where((e) => e.id == '1396'),
+      hasLength(2),
+    );
   });
 }

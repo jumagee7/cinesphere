@@ -189,22 +189,44 @@ class TraktService {
 
   static Future<List<dynamic>> getWatchHistory(String token,
       {int limit = 20}) async {
-    final res = await http.get(
+    return _getList(
       Uri.parse('$_baseUrl/users/me/history/movies?limit=$limit&extended=full'),
-      headers: _authHeaders(token),
+      token,
     );
-    if (res.statusCode == 200) return jsonDecode(res.body);
-    return [];
   }
 
   static Future<List<dynamic>> getWatchHistoryShows(String token,
       {int limit = 20}) async {
-    final res = await http.get(
+    return _getList(
       Uri.parse('$_baseUrl/users/me/history/shows?limit=$limit&extended=full'),
-      headers: _authHeaders(token),
+      token,
     );
-    if (res.statusCode == 200) return jsonDecode(res.body);
-    return [];
+  }
+
+  static Future<List<dynamic>> getWatchedMovies(String token) {
+    return _getList(
+      Uri.parse('$_baseUrl/sync/watched/movies?extended=full'),
+      token,
+    );
+  }
+
+  static Future<List<dynamic>> getWatchedShows(String token) {
+    return _getList(
+      Uri.parse('$_baseUrl/sync/watched/shows?extended=full'),
+      token,
+    );
+  }
+
+  static Future<List<dynamic>> _getList(Uri uri, String token) async {
+    final res = await http.get(uri, headers: _authHeaders(token));
+    if (res.statusCode != 200) {
+      throw StateError('Trakt request failed with HTTP ${res.statusCode}.');
+    }
+    final decoded = jsonDecode(res.body);
+    if (decoded is! List) {
+      throw const FormatException('Trakt response was not a list.');
+    }
+    return decoded;
   }
 
   // ─── Watchlist ────────────────────────────────────────────────────────────

@@ -27,6 +27,33 @@ class DeviceDownloadsService {
     return PlatformMediaChannel.scanDownloadsVideos();
   }
 
+  static String? contentUriForPath(
+    String? path,
+    Iterable<DeviceVideoFile> files,
+  ) {
+    if (path == null || path.isEmpty || path.startsWith('content://')) {
+      return null;
+    }
+
+    final normalized = path
+        .replaceAll('\\', '/')
+        .replaceFirst(RegExp(r'^file:/+'), '/')
+        .toLowerCase();
+    if (RegExp(r'/android/(?:data|media|obb)/').hasMatch(normalized)) {
+      return null;
+    }
+
+    for (final file in files) {
+      final relativePath = file.relativePath
+          .replaceAll('\\', '/')
+          .replaceAll(RegExp(r'^/+'), '')
+          .toLowerCase();
+      final suffix = '$relativePath${file.displayName.toLowerCase()}';
+      if (normalized.endsWith('/$suffix')) return file.uri;
+    }
+    return null;
+  }
+
   static DownloadItem toDownloadItem(DeviceVideoFile file) {
     final baseName = file.displayName.replaceFirst(RegExp(r'\.[^.]+$'), '');
     final pathParts = file.relativePath

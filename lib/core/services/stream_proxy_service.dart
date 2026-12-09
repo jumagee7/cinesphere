@@ -42,6 +42,7 @@ class StreamProxyService {
   int _relayedBytes = 0;
   File? _localEntryFile;
   Directory? _localRootDir;
+  Set<String> _localEncryptedTsPaths = const {};
 
   bool get isRunning => _server != null;
   bool get isLocalMode => _localEntryFile != null;
@@ -87,6 +88,7 @@ class StreamProxyService {
     _activeSessionId = sessionId;
     _localEntryFile = null;
     _localRootDir = null;
+    _localEncryptedTsPaths = const {};
     _targetUrl = url;
     _headers = Map.unmodifiable(headers);
     _initialManifest = initialManifest;
@@ -117,13 +119,17 @@ class StreamProxyService {
         : localPath;
     final file = File(resolvedPath);
     if (!file.existsSync()) {
-      throw FileSystemException('Offline media file does not exist', resolvedPath);
+      throw FileSystemException(
+          'Offline media file does not exist', resolvedPath);
     }
 
     await stop();
     _activeSessionId = sessionId;
     _localEntryFile = file;
     _localRootDir = file.parent;
+    _localEncryptedTsPaths = file.path.toLowerCase().endsWith('.m3u8')
+        ? await _encryptedLocalTsPaths(file.parent)
+        : const {};
     _targetUrl = null;
     _headers = const {};
     _initialManifest = null;
@@ -132,7 +138,8 @@ class StreamProxyService {
 
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _port = _server!.port;
-    _log('Local media proxy started on port $_port (session=$sessionId) → $resolvedPath');
+    _log(
+        'Local media proxy started on port $_port (session=$sessionId) → $resolvedPath');
     _serve(_server!);
 
     final lower = resolvedPath.toLowerCase();
@@ -160,6 +167,7 @@ class StreamProxyService {
     _activeSessionId = null;
     _localEntryFile = null;
     _localRootDir = null;
+    _localEncryptedTsPaths = const {};
     _initialManifest = null;
     _obfHosts = const [];
     try {
@@ -328,7 +336,8 @@ class StreamProxyService {
         headChunk = iter.current;
         if (StreamManifestUtils.bytesLookLikeHtml(headChunk)) {
           await iter.cancel();
-          _log('Blocked disguised HTML page returned as media segment → $upstreamUrl',
+          _log(
+              'Blocked disguised HTML page returned as media segment → $upstreamUrl',
               level: LogLevel.error);
           req.response.statusCode = HttpStatus.badGateway;
           await req.response.close();
@@ -393,7 +402,8 @@ class StreamProxyService {
         final candidate = File(
           '$rootAbs${Platform.pathSeparator}$relPath',
         );
-        final candNorm = Uri.file(candidate.absolute.path).normalizePath().toFilePath();
+        final candNorm =
+            Uri.file(candidate.absolute.path).normalizePath().toFilePath();
         final rootNorm = Uri.directory(rootAbs).normalizePath().toFilePath();
         if (candNorm.startsWith(rootNorm)) {
           targetFile = File(candNorm);
@@ -413,7 +423,8 @@ class StreamProxyService {
 
     final lower = targetFile.path.toLowerCase();
     if (lower.endsWith('.m3u8')) {
-      final raw = utf8.decode(await targetFile.readAsBytes(), allowMalformed: true);
+      final raw =
+          utf8.decode(await targetFile.readAsBytes(), allowMalformed: true);
       final rewritten = _rewriteLocalM3u8(raw, root);
       req.response
         ..statusCode = HttpStatus.ok
@@ -428,7 +439,10 @@ class StreamProxyService {
 
     if (lower.endsWith('.ts')) {
       final rawBytes = Uint8List.fromList(await targetFile.readAsBytes());
-      final cleanBytes = DownloadEngine.stripLeadingNonTsSync(rawBytes);
+      final cleanBytes = _localEncryptedTsPaths
+              .contains(targetFile.absolute.path.toLowerCase())
+          ? rawBytes
+          : DownloadEngine.stripLeadingNonTsSync(rawBytes);
       await _serveBytesWithRange(req, cleanBytes, 'video/mp2t');
       return;
     }
@@ -436,12 +450,36 @@ class StreamProxyService {
     await _serveFileWithRange(req, targetFile, _localMimeType(lower));
   }
 
+  Future<Set<String>> _encryptedLocalTsPaths(Directory root) async {
+    final paths = <String>{};
+    await for (final entity in root.list()) {
+      if (entity is! File || !entity.path.toLowerCase().endsWith('.m3u8')) {
+        continue;
+      }
+
+      var isEncrypted = false;
+      final playlist = await entity.readAsLines();
+      for (final rawLine in playlist) {
+        final line = rawLine.trim();
+        if (line.startsWith('#EXT-X-KEY:')) {
+          isEncrypted = line.contains('METHOD=AES-128');
+        } else if (isEncrypted &&
+            line.isNotEmpty &&
+            !line.startsWith('#') &&
+            line.toLowerCase().endsWith('.ts')) {
+          final segment = File('${root.path}${Platform.pathSeparator}$line');
+          paths.add(segment.absolute.path.toLowerCase());
+        }
+      }
+    }
+    return paths;
+  }
+
   String _rewriteLocalM3u8(String m3u8, Directory rootDir) {
     final pinned = _applyAudioTarget(m3u8);
     final manifest = pinned ?? m3u8;
-    final rootPrefix = Uri.directory(rootDir.absolute.path)
-        .normalizePath()
-        .toFilePath();
+    final rootPrefix =
+        Uri.directory(rootDir.absolute.path).normalizePath().toFilePath();
 
     String mapUri(String rawUri) {
       var u = rawUri.trim();
@@ -907,8 +945,13 @@ class StreamProxyService {
       if (line.isEmpty) continue;
       if (line.startsWith('#EXT-X-STREAM-INF:')) {
         int height = 0;
+        int bandwidth = 0;
         final resMatch = RegExp(r'RESOLUTION=\d+x(\d+)').firstMatch(line);
         if (resMatch != null) height = int.tryParse(resMatch.group(1)!) ?? 0;
+        final bandwidthMatch = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
+        if (bandwidthMatch != null) {
+          bandwidth = int.tryParse(bandwidthMatch.group(1)!) ?? 0;
+        }
 
         String? streamUrl;
         for (int j = i + 1; j < lines.length; j++) {
@@ -924,6 +967,7 @@ class StreamProxyService {
             tag: _rewriteTagUris(line, base),
             url: _proxyUrl(streamUrl, base),
             height: height,
+            bandwidth: bandwidth,
           ));
         }
       } else if (line.startsWith('#EXT-X-MEDIA:')) {
@@ -976,11 +1020,21 @@ class StreamProxyService {
           break;
       }
 
-      variants.sort((a, b) {
-        final diffA = (a.height - targetHeight).abs();
-        final diffB = (b.height - targetHeight).abs();
-        return diffA.compareTo(diffB);
+      int heightOf(_VariantEntry variant) =>
+          variant.height > 0 ? variant.height : 720;
+      final underTarget = variants
+          .where((variant) => heightOf(variant) <= targetHeight)
+          .toList();
+      final candidates =
+          (underTarget.isNotEmpty ? underTarget : variants).toList();
+      candidates.sort((a, b) {
+        final byHeight = heightOf(b).compareTo(heightOf(a));
+        if (byHeight != 0) return byHeight;
+        return b.bandwidth.compareTo(a.bandwidth);
       });
+      variants
+        ..clear()
+        ..addAll(candidates);
     }
 
     final sb = StringBuffer();
@@ -1022,9 +1076,8 @@ class StreamProxyService {
 
     // Encode scheme + host[:port] into the path so the proxy reconstructs it cleanly.
     final scheme = resolved.scheme; // http or https
-    final hostPort = resolved.hasPort
-        ? '${resolved.host}:${resolved.port}'
-        : resolved.host;
+    final hostPort =
+        resolved.hasPort ? '${resolved.host}:${resolved.port}' : resolved.host;
     final encodedPath = '/$scheme/$hostPort${resolved.path}';
     final query = resolved.query.isNotEmpty ? '?${resolved.query}' : '';
     return 'http://127.0.0.1:$_port$encodedPath$query';
@@ -1038,10 +1091,12 @@ class _VariantEntry {
   final String tag;
   final String url;
   final int height;
+  final int bandwidth;
 
   const _VariantEntry({
     required this.tag,
     required this.url,
     required this.height,
+    required this.bandwidth,
   });
 }
