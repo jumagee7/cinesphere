@@ -1441,9 +1441,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       final lowerLocal = localCandidate.toLowerCase();
       final isLocalHls = lowerLocal.endsWith('.m3u8');
-      final isLocalMp4 = lowerLocal.endsWith('.mp4');
       final useLocalProxy = isLocalHls ||
-          isLocalMp4 ||
           (_forceLocalProxyFallback && !lowerLocal.startsWith('content://'));
 
       if (useLocalProxy) {

@@ -192,7 +192,7 @@ void main() {
     });
   });
 
-  testWidgets('downloaded MP4 uses the local range proxy without an HLS hint',
+  testWidgets('downloaded MP4 uses native file playback without an HLS hint',
       (tester) async {
     await asIOS(() async {
       late Directory directory;
@@ -210,8 +210,8 @@ void main() {
       await settle(tester);
 
       final dataSource = platform.createdOptions.single.dataSource;
-      expect(dataSource.sourceType, DataSourceType.network);
-      expect(Uri.parse(dataSource.uri!).path, endsWith('/stream.mp4'));
+      expect(dataSource.sourceType, DataSourceType.file);
+      expect(Uri.parse(dataSource.uri!).toFilePath(), mediaPath);
       expect(dataSource.formatHint, isNull);
 
       await tester.pumpWidget(const SizedBox());
