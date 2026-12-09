@@ -128,10 +128,19 @@ void main() {
       expect(tv.posterWidth, 178);
       expect(tv.landscapeWidth, 272);
       expect(tv.rowGap, 16);
-      expect(tv.posterColumns, 3);
+      expect(tv.posterColumns, 4);
       expect(tv.tileColumns, 4);
       expect(tv.genreColumns, 3);
       expect(tv.scrollCacheExtent, 900);
+    });
+
+    test('a 43-inch TV canvas fits two Explore poster rows', () {
+      final tv = measure(const Size(1097, 617), couch: true);
+      final tileWidth = (tv.width - 32 - 3 * 12) / tv.posterColumns;
+      final tileHeight = tileWidth / tv.posterAspectRatio;
+
+      expect(tv.posterColumns, 4);
+      expect(210 + (tileHeight * 2) + 12, closeTo(tv.height, 0.1));
     });
 
     test('a pinned mobile layout keeps phone art on a wide canvas', () {

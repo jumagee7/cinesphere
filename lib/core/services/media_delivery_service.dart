@@ -32,6 +32,7 @@ class PlayableSource {
   final bool isOffline;
   final Map<String, String>? headers;
   final String? cdn;
+  final bool isCameraCopy;
   final List<SubtitleTrack> subtitles;
   final List<AudioTrackOption> audioTracks;
   final String? masterPlaylist;
@@ -45,6 +46,7 @@ class PlayableSource {
     this.isOffline = false,
     this.headers,
     this.cdn,
+    this.isCameraCopy = false,
     this.subtitles = const [],
     this.audioTracks = const [],
     this.masterPlaylist,
@@ -371,6 +373,7 @@ class MediaDeliveryService extends ChangeNotifier {
         quality: quality,
         headers: licensed.headers,
         cdn: cdnHost,
+        isCameraCopy: licensed.isCameraCopy,
         subtitles: licensed.subtitles,
         audioTracks: licensed.audioTracks,
         masterPlaylist: licensed.masterPlaylist,

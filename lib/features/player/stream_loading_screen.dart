@@ -78,14 +78,17 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
 
     try {
       final delivery = context.read<MediaDeliveryService>();
+      final resolutionTimer = Stopwatch()..start();
       final source = await delivery.resolveStream(
         widget.movie,
         season: widget.season,
         episode: widget.episode,
       );
+      resolutionTimer.stop();
 
       ticker.cancel();
-      _log('✅ Stream resolved: url=${source.url} assetPath=${source.assetPath} '
+      _log('✅ Stream resolved in ${resolutionTimer.elapsedMilliseconds}ms: '
+          'url=${source.url} assetPath=${source.assetPath} '
           'isOffline=${source.isOffline} cdn=${source.cdn}');
 
       if (!mounted) return;
@@ -95,7 +98,9 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
       final settings = context.read<SettingsService>();
 
       // ── External player handoff ──────────────────────────────────────────
-      if (settings.useExternalPlayer && source.url != null && source.url!.isNotEmpty) {
+      if (settings.useExternalPlayer &&
+          source.url != null &&
+          source.url!.isNotEmpty) {
         _log('📤 Handing off to external player: ${source.url}');
         final hdrs = source.headers;
         final launched = await VideoService.openInExternalPlayer(
@@ -110,7 +115,8 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
             SnackBar(
               content: Row(
                 children: [
-                  const Icon(Icons.open_in_new_rounded, color: Colors.white, size: 18),
+                  const Icon(Icons.open_in_new_rounded,
+                      color: Colors.white, size: 18),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -140,6 +146,19 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                        if (source.isCameraCopy)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 2),
+                            child: Text(
+                              'Provider labels this as a camera recording; quality may be poor.',
+                              style: TextStyle(
+                                color: Colors.orangeAccent,
+                                fontSize: 11,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -148,11 +167,13 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
               duration: const Duration(seconds: 4),
               behavior: SnackBarBehavior.floating,
               backgroundColor: AppColors.surfaceContainerHigh,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
             ),
           );
         } else {
-          _log('⚠️ External player launch failed — falling back to CinePlayer.');
+          _log(
+              '⚠️ External player launch failed — falling back to CinePlayer.');
           _pushVideoPlayerScreen(settings, source);
         }
         return;
@@ -164,12 +185,14 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
       if (!mounted) return;
       if (_autoRetryCount < _maxAutoRetries) {
         _autoRetryCount++;
-        _log('⚠️ Stream resolution failed ($e) — auto-retrying ($_autoRetryCount/$_maxAutoRetries)…',
+        _log(
+            '⚠️ Stream resolution failed ($e) — auto-retrying ($_autoRetryCount/$_maxAutoRetries)…',
             level: LogLevel.warning);
         setState(() {
           _statusText = 'Reconnecting to stream…';
         });
-        await Future<void>.delayed(Duration(milliseconds: 600 * _autoRetryCount));
+        await Future<void>.delayed(
+            Duration(milliseconds: 600 * _autoRetryCount));
         if (mounted) {
           _resolve();
           return;
@@ -200,6 +223,7 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
           assetPath: source.assetPath,
           headers: source.headers,
           cdn: source.cdn,
+          isCameraCopy: source.isCameraCopy,
           season: widget.season,
           episode: widget.episode,
           subtitles: source.subtitles,

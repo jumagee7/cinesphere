@@ -8,6 +8,35 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+String _redactDiagnosticText(String value) {
+  final withoutUrls = value.replaceAll(
+    RegExp(r'https?://\S+', caseSensitive: false),
+    '[URL redacted]',
+  );
+  return withoutUrls
+      .replaceAll(
+        RegExp(
+          r'\b(?:cookies?\s+captured[^:]*|cookie|set-cookie|authorization)\s*:\s*[^\r\n]*',
+          caseSensitive: false,
+        ),
+        '[sensitive header redacted]',
+      )
+      .replaceAllMapped(
+        RegExp(
+          r'\b(?:access[_-]?token|refresh[_-]?token|token|signature|sig|x-amz-[\w-]+)\s*[:=]\s*[^\s,;&]+',
+          caseSensitive: false,
+        ),
+        (match) => '${match.group(0)!.split(RegExp(r'[:=]')).first}=[REDACTED]',
+      )
+      .replaceAll(
+        RegExp(
+          r'\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}\b',
+          caseSensitive: false,
+        ),
+        '[token redacted]',
+      );
+}
+
 enum LogLevel {
   debug,
   info,
@@ -50,10 +79,12 @@ class LogEntry {
   factory LogEntry.fromJson(Map<String, dynamic> json) => LogEntry(
         timestamp: DateTime.fromMillisecondsSinceEpoch(json['t'] as int? ?? 0),
         tag: json['tag'] as String? ?? 'General',
-        message: json['m'] as String? ?? '',
+        message: _redactDiagnosticText(json['m'] as String? ?? ''),
         level: LogLevel.values[
             (json['l'] as int? ?? 1).clamp(0, LogLevel.values.length - 1)],
-        details: json['d'] as String?,
+        details: json['d'] is String
+            ? _redactDiagnosticText(json['d'] as String)
+            : null,
       );
 }
 
@@ -78,8 +109,7 @@ class DiagnosticService extends ChangeNotifier {
 
   List<LogEntry> get logs => List.unmodifiable(_logs);
 
-  int get errorCount =>
-      _logs.where((l) => l.level == LogLevel.error).length;
+  int get errorCount => _logs.where((l) => l.level == LogLevel.error).length;
 
   int get warningCount =>
       _logs.where((l) => l.level == LogLevel.warning).length;
@@ -119,12 +149,14 @@ class DiagnosticService extends ChangeNotifier {
     LogLevel level = LogLevel.info,
     String? details,
   }) {
+    final safeMessage = _redactDiagnosticText(message);
+    final safeDetails = details == null ? null : _redactDiagnosticText(details);
     final entry = LogEntry(
       timestamp: DateTime.now(),
       tag: tag,
-      message: message,
+      message: safeMessage,
       level: level,
-      details: details,
+      details: safeDetails,
     );
 
     _logs.add(entry);
@@ -133,10 +165,10 @@ class DiagnosticService extends ChangeNotifier {
     }
 
     // Echo to dev.log & debugPrint for console if attached
-    dev.log(message, name: tag);
-    debugPrint('[$tag] $message');
-    if (details != null && details.isNotEmpty) {
-      debugPrint('[$tag][Details] $details');
+    dev.log(safeMessage, name: tag);
+    debugPrint('[$tag] $safeMessage');
+    if (safeDetails != null && safeDetails.isNotEmpty) {
+      debugPrint('[$tag][Details] $safeDetails');
     }
 
     notifyListeners();
@@ -180,7 +212,8 @@ class DiagnosticService extends ChangeNotifier {
 
   void _schedulePersist() {
     _saveDebounceTimer?.cancel();
-    _saveDebounceTimer = Timer(const Duration(milliseconds: 1500), _saveToPrefs);
+    _saveDebounceTimer =
+        Timer(const Duration(milliseconds: 1500), _saveToPrefs);
   }
 
   Future<void> _saveToPrefs() async {
@@ -209,7 +242,8 @@ class DiagnosticService extends ChangeNotifier {
     buf.writeln('CINESPHERE DIAGNOSTIC REPORT');
     buf.writeln('Time: ${DateTime.now().toIso8601String()}');
     buf.writeln('Platform: ${_platformSummary()}');
-    buf.writeln('Total Logs: ${_logs.length} (Errors: $errorCount, Warnings: $warningCount)');
+    buf.writeln(
+        'Total Logs: ${_logs.length} (Errors: $errorCount, Warnings: $warningCount)');
     buf.writeln('═══════════════════════════════════════════════════════\n');
 
     for (final e in _logs) {

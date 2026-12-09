@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../models/movie.dart';
 import 'bingeapi_resolver_service.dart';
 import 'diagnostic_service.dart';
@@ -74,51 +78,74 @@ class StreamingService {
       _cache.remove(cacheKey);
     }
 
-    // Keep BingeAPI as the primary resolver. VixSrc remains a direct fallback
-    // when BingeAPI has no stream for this title.
-    try {
-      final bingeStream = await BingeApiResolverService.resolve(
-        tmdbId: tmdbId,
-        isTV: movie.isTV,
-        season: season ?? 1,
-        episode: episode ?? 1,
-        expectedTitle: movie.title,
-        expectedImdbId: movie.imdbId,
-        excludeUrls: excludeUrls,
-        startProviderIndex: startProviderIndex,
-        forDownload: forDownload,
-        quality: quality,
-      );
-      if (bingeStream != null &&
-          bingeStream.url.isNotEmpty &&
-          !excludeUrls.contains(bingeStream.url)) {
-        _dlog('⚡ Stream resolved via BingeAPI: ${bingeStream.url}',
-            level: LogLevel.success);
-        return _remember(useCache, cacheKey, bingeStream);
+    Future<ResolvedStream?> resolveBingeApi() async {
+      final timer = Stopwatch()..start();
+      try {
+        return await BingeApiResolverService.resolve(
+          tmdbId: tmdbId,
+          isTV: movie.isTV,
+          season: season ?? 1,
+          episode: episode ?? 1,
+          expectedTitle: movie.title,
+          expectedImdbId: movie.imdbId,
+          excludeUrls: excludeUrls,
+          startProviderIndex: startProviderIndex,
+          forDownload: forDownload,
+          quality: quality,
+        );
+      } catch (error) {
+        _dlog('BingeAPI resolver failed: $error', level: LogLevel.warning);
+        return null;
+      } finally {
+        timer.stop();
+        _dlog('BingeAPI resolver completed in ${timer.elapsedMilliseconds}ms');
       }
-    } catch (error) {
-      _dlog('BingeAPI resolver failed, trying VixSrc: $error',
-          level: LogLevel.warning);
     }
 
-    try {
-      final directStream = await VixsrcResolverService.resolve(
-        tmdbId: tmdbId,
-        isTV: movie.isTV,
-        season: season ?? 1,
-        episode: episode ?? 1,
-      );
-      if (directStream != null &&
-          directStream.url.isNotEmpty &&
-          !excludeUrls.contains(directStream.url)) {
+    Future<ResolvedStream?> resolveVixSrc() async {
+      final timer = Stopwatch()..start();
+      try {
+        return await VixsrcResolverService.resolve(
+          tmdbId: tmdbId,
+          isTV: movie.isTV,
+          season: season ?? 1,
+          episode: episode ?? 1,
+        );
+      } catch (error) {
+        _dlog('VixSrc direct resolver failed: $error', level: LogLevel.warning);
+        return null;
+      } finally {
+        timer.stop();
         _dlog(
-            '⚡ Stream resolved via VixSrc direct resolver: ${directStream.url}',
-            level: LogLevel.success);
+            'VixSrc direct resolver completed in ${timer.elapsedMilliseconds}ms');
+      }
+    }
+
+    if (shouldRaceDirectResolvers(
+      quickPlay: _settings.quickPlay,
+      parallelSourceCount: _settings.parallelSourceCount,
+      forDownload: forDownload,
+    )) {
+      final directStream = await firstUsableDirectResolver(
+        [resolveBingeApi, resolveVixSrc],
+        excludeUrls: excludeUrls,
+      );
+      if (directStream != null && _isUsableStream(directStream, excludeUrls)) {
+        _dlog('Stream resolved by fastest direct resolver');
         return _remember(useCache, cacheKey, directStream);
       }
-    } catch (error) {
-      _dlog('VixSrc direct resolver failed, trying WebView fallback: $error',
-          level: LogLevel.warning);
+    } else {
+      final bingeStream = await resolveBingeApi();
+      if (bingeStream != null && _isUsableStream(bingeStream, excludeUrls)) {
+        _dlog('Stream resolved via BingeAPI');
+        return _remember(useCache, cacheKey, bingeStream);
+      }
+
+      final directStream = await resolveVixSrc();
+      if (directStream != null && _isUsableStream(directStream, excludeUrls)) {
+        _dlog('Stream resolved via VixSrc direct resolver');
+        return _remember(useCache, cacheKey, directStream);
+      }
     }
 
     // Resolve the IMDb id only for the WebView fallback — direct resolvers key
@@ -176,6 +203,58 @@ class StreamingService {
     }
 
     return null;
+  }
+
+  static bool _isUsableStream(
+    ResolvedStream? stream,
+    List<String> excludeUrls,
+  ) =>
+      stream != null &&
+      stream.url.isNotEmpty &&
+      !excludeUrls.contains(stream.url);
+
+  @visibleForTesting
+  static bool shouldRaceDirectResolvers({
+    required bool quickPlay,
+    required int parallelSourceCount,
+    required bool forDownload,
+  }) =>
+      quickPlay && parallelSourceCount > 1 && !forDownload;
+
+  @visibleForTesting
+  static Future<ResolvedStream?> firstUsableDirectResolver(
+    List<Future<ResolvedStream?> Function()> resolvers, {
+    List<String> excludeUrls = const [],
+  }) {
+    if (resolvers.isEmpty) return Future.value(null);
+
+    final completer = Completer<ResolvedStream?>();
+    var pending = resolvers.length;
+
+    void markUnavailable() {
+      pending--;
+      if (pending == 0 && !completer.isCompleted) {
+        completer.complete(null);
+      }
+    }
+
+    for (final resolver in resolvers) {
+      Future<ResolvedStream?>.sync(resolver).then(
+        (stream) {
+          if (_isUsableStream(stream, excludeUrls)) {
+            if (!completer.isCompleted) completer.complete(stream);
+          } else {
+            markUnavailable();
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          _dlog('A direct stream resolver failed: $error',
+              level: LogLevel.warning);
+          markUnavailable();
+        },
+      );
+    }
+    return completer.future;
   }
 
   static void _dlog(String msg, {LogLevel level = LogLevel.info}) {

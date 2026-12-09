@@ -23,6 +23,11 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   final Map<int, StreamController<VideoEvent>> _events = {};
   final List<VideoCreationOptions> createdOptions = [];
   int _nextId = 1;
+  Duration reportedPosition = Duration.zero;
+  int failNextCreateCount = 0;
+  bool videoTrackSupportAvailable = false;
+  List<VideoTrack> videoTracks = const [];
+  final List<VideoTrack?> selectedVideoTracks = [];
 
   /// Delay before the fake reports a ready stream, so the loading state can be
   /// observed on the first frames.
@@ -37,6 +42,10 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
     createdOptions.add(options);
+    if (failNextCreateCount > 0) {
+      failNextCreateCount--;
+      throw PlatformException(code: 'test-create-failure');
+    }
     final id = _nextId++;
     final events = StreamController<VideoEvent>();
     _events[id] = events;
@@ -77,7 +86,18 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   Future<void> setPlaybackSpeed(int playerId, double speed) async {}
 
   @override
-  Future<Duration> getPosition(int playerId) async => Duration.zero;
+  Future<Duration> getPosition(int playerId) async => reportedPosition;
+
+  @override
+  Future<List<VideoTrack>> getVideoTracks(int playerId) async => videoTracks;
+
+  @override
+  Future<void> selectVideoTrack(int playerId, VideoTrack? track) async {
+    selectedVideoTracks.add(track);
+  }
+
+  @override
+  bool isVideoTrackSupportAvailable() => videoTrackSupportAvailable;
 
   @override
   Future<void> setMixWithOthers(bool mixWithOthers) async {}
@@ -111,8 +131,13 @@ const _episode = TVShow(
   episodeTitle: 'The One With the Blackout',
 );
 
-Widget _playerApp(Movie movie, {String? videoUrl}) {
+Widget _playerApp(
+  Movie movie, {
+  String? videoUrl,
+  VideoQuality? quality,
+}) {
   final settings = SettingsService();
+  if (quality != null) settings.setStreamQuality(quality);
   final delivery = MediaDeliveryService(settings);
   return MultiProvider(
     providers: [
@@ -174,6 +199,15 @@ void main() {
     }
   }
 
+  Future<void> asAndroid(Future<void> Function() body) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await body();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }
+
   testWidgets('initial load spins over the artwork instead of a grey wash',
       (tester) async {
     await asIOS(() async {
@@ -213,6 +247,115 @@ void main() {
       expect(dataSource.sourceType, DataSourceType.file);
       expect(Uri.parse(dataSource.uri!).toFilePath(), mediaPath);
       expect(dataSource.formatHint, isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
+  testWidgets(
+      'progressive MP4 uses direct native playback with request headers',
+      (tester) async {
+    await asIOS(() async {
+      const sourceUrl = 'https://media.example/video.mp4';
+      await tester.pumpWidget(_playerApp(_episode, videoUrl: sourceUrl));
+      await settle(tester);
+
+      final dataSource = platform.createdOptions.single.dataSource;
+      expect(dataSource.sourceType, DataSourceType.network);
+      expect(dataSource.uri, sourceUrl);
+      expect(dataSource.httpHeaders['Referer'], 'https://media.example/');
+      expect(platform.createdOptions, hasLength(1));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
+  testWidgets('progressive MP4 retries through proxy after direct init fails',
+      (tester) async {
+    await asIOS(() async {
+      platform.failNextCreateCount = 1;
+      await tester.pumpWidget(
+        _playerApp(_episode, videoUrl: 'https://media.example/video.mp4'),
+      );
+      await settle(tester);
+
+      expect(platform.createdOptions, hasLength(2));
+      expect(
+        platform.createdOptions.first.dataSource.uri,
+        'https://media.example/video.mp4',
+      );
+      expect(
+        platform.createdOptions.last.dataSource.uri,
+        startsWith('http://127.0.0.1:'),
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
+  testWidgets('HLS resolution changes select native track without reloading',
+      (tester) async {
+    await asAndroid(() async {
+      platform.videoTrackSupportAvailable = true;
+      platform.videoTracks = const [
+        VideoTrack(
+          id: '0_0',
+          isSelected: false,
+          width: 854,
+          height: 480,
+          bitrate: 500000,
+        ),
+        VideoTrack(
+          id: '0_1',
+          isSelected: true,
+          width: 1280,
+          height: 720,
+          bitrate: 1500000,
+        ),
+        VideoTrack(
+          id: '0_2',
+          isSelected: false,
+          width: 1920,
+          height: 1080,
+          bitrate: 3000000,
+        ),
+      ];
+      await tester.pumpWidget(
+        _playerApp(
+          _episode,
+          videoUrl: 'https://media.example/master.m3u8',
+          quality: VideoQuality.hd720,
+        ),
+      );
+      await settle(tester);
+      expect(platform.selectedVideoTracks.last?.id, '0_1');
+      expect(platform.createdOptions, hasLength(1));
+
+      await tester.tap(find.text('720p'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final fullHdOption = find.text('1080p Full HD');
+      await tester.tap(fullHdOption);
+      await settle(tester);
+
+      expect(platform.selectedVideoTracks.last?.id, '0_2');
+      expect(platform.createdOptions, hasLength(1));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
+  testWidgets('volume slider is not present in the player controls',
+      (tester) async {
+    await asIOS(() async {
+      await tester.pumpWidget(_playerApp(_episode));
+      await settle(tester);
+
+      expect(find.byType(Slider), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 2));
@@ -293,6 +436,23 @@ void main() {
           ));
       await tester.pump();
       expect(find.byType(CineSpinner), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
+  testWidgets('playback ticks update the isolated progress display',
+      (tester) async {
+    await asIOS(() async {
+      await tester.pumpWidget(_playerApp(_episode));
+      await settle(tester);
+
+      platform.reportedPosition = const Duration(seconds: 45);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+
+      expect(find.text('00:45 / 42:00'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 2));

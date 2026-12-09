@@ -146,4 +146,28 @@ void main() {
       'unknown server',
     ]);
   });
+
+  test('camera-copy detection uses explicit release metadata, not resolution',
+      () {
+    expect(
+      StreamSourceClassifier.isCameraCopy([
+        {'release_name': 'Some.Movie.CAMRip.1080p'},
+      ]),
+      isTrue,
+    );
+    expect(
+      StreamSourceClassifier.isCameraCopy([
+        {'source_type': 'HDTS'},
+      ]),
+      isTrue,
+    );
+    expect(
+      StreamSourceClassifier.isCameraCopy([
+        {'quality': '1080p', 'label': 'Yildun'},
+        {'title': 'Camera Obscura'},
+        {'release': 'Campaign'},
+      ]),
+      isFalse,
+    );
+  });
 }

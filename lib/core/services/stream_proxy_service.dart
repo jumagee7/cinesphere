@@ -11,6 +11,24 @@ import 'download_engine.dart';
 import 'settings_service.dart';
 import 'stream_resolver_service.dart';
 
+class ProxyRequestStats {
+  final int totalRequests;
+  final int successfulRequests;
+  final int failedRequests;
+  final int slowRequests;
+  final int totalDurationMs;
+  final int maxDurationMs;
+
+  const ProxyRequestStats({
+    required this.totalRequests,
+    required this.successfulRequests,
+    required this.failedRequests,
+    required this.slowRequests,
+    required this.totalDurationMs,
+    required this.maxDurationMs,
+  });
+}
+
 /// A local HTTP reverse-proxy that injects the required HTTP headers
 /// (Referer, Origin, Cookie, User-Agent) on every request on behalf of
 /// the native video player.
@@ -33,6 +51,7 @@ class StreamProxyService {
   String? _targetUrl;
   Map<String, String> _headers = {};
   int _port = 0;
+  int _startRequestId = 0;
   final http.Client _client = http.Client();
   VideoQuality _qualityTarget = VideoQuality.auto;
   String? _audioTargetLanguage;
@@ -40,12 +59,40 @@ class StreamProxyService {
   List<String> _obfHosts = const [];
   String? _activeSessionId;
   int _relayedBytes = 0;
+  int _requestCount = 0;
+  int _successfulRequestCount = 0;
+  int _failedRequestCount = 0;
+  int _slowRequestCount = 0;
+  int _totalRequestDurationMs = 0;
+  int _maxRequestDurationMs = 0;
+  bool _hasLoggedRequestSummary = false;
+  Duration _slowRequestThreshold = const Duration(seconds: 2);
   File? _localEntryFile;
   Directory? _localRootDir;
   Set<String> _localEncryptedTsPaths = const {};
 
   bool get isRunning => _server != null;
   bool get isLocalMode => _localEntryFile != null;
+  Duration get slowRequestThreshold => _slowRequestThreshold;
+  ProxyRequestStats get requestStats => ProxyRequestStats(
+        totalRequests: _requestCount,
+        successfulRequests: _successfulRequestCount,
+        failedRequests: _failedRequestCount,
+        slowRequests: _slowRequestCount,
+        totalDurationMs: _totalRequestDurationMs,
+        maxDurationMs: _maxRequestDurationMs,
+      );
+
+  void configureSlowRequestThreshold(Duration threshold) {
+    if (threshold.isNegative) {
+      throw ArgumentError.value(
+        threshold,
+        'threshold',
+        'Must not be negative.',
+      );
+    }
+    _slowRequestThreshold = threshold;
+  }
 
   // ─── Public API ─────────────────────────────────────────────────────────────
 
@@ -84,7 +131,9 @@ class StreamProxyService {
     String? initialManifest,
     List<String> obfHosts = const [],
   }) async {
+    final startupTimer = Stopwatch()..start();
     await stop();
+    final requestId = ++_startRequestId;
     _activeSessionId = sessionId;
     _localEntryFile = null;
     _localRootDir = null;
@@ -94,11 +143,21 @@ class StreamProxyService {
     _initialManifest = initialManifest;
     _obfHosts = List.unmodifiable(obfHosts);
     _relayedBytes = 0;
+    _resetRequestStats();
 
-    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _port = _server!.port;
-    _log('Proxy started on port $_port (session=$sessionId) → $url');
-    _serve(_server!);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    if (requestId != _startRequestId) {
+      await server.close(force: true);
+      throw StateError('Stream proxy start was superseded.');
+    }
+    _server = server;
+    _port = server.port;
+    startupTimer.stop();
+    _log(
+      'Proxy started on port $_port in ${startupTimer.elapsedMilliseconds}ms '
+      '(session=$sessionId)',
+    );
+    _serve(server);
 
     // ExoPlayer needs the .m3u8 extension to pick the HLS extractor.
     final lower = url.toLowerCase();
@@ -124,23 +183,32 @@ class StreamProxyService {
     }
 
     await stop();
+    final requestId = ++_startRequestId;
     _activeSessionId = sessionId;
     _localEntryFile = file;
     _localRootDir = file.parent;
     _localEncryptedTsPaths = file.path.toLowerCase().endsWith('.m3u8')
         ? await _encryptedLocalTsPaths(file.parent)
         : const {};
+    if (requestId != _startRequestId) {
+      throw StateError('Local media proxy start was superseded.');
+    }
     _targetUrl = null;
     _headers = const {};
     _initialManifest = null;
     _obfHosts = const [];
     _relayedBytes = 0;
+    _resetRequestStats();
 
-    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _port = _server!.port;
-    _log(
-        'Local media proxy started on port $_port (session=$sessionId) → $resolvedPath');
-    _serve(_server!);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    if (requestId != _startRequestId) {
+      await server.close(force: true);
+      throw StateError('Local media proxy start was superseded.');
+    }
+    _server = server;
+    _port = server.port;
+    _log('Local media proxy started on port $_port (session=$sessionId)');
+    _serve(server);
 
     final lower = resolvedPath.toLowerCase();
     final name = file.uri.pathSegments.isNotEmpty
@@ -162,6 +230,8 @@ class StreamProxyService {
           'Proxy stop ignored for superseded session $sessionId (active: $_activeSessionId)');
       return;
     }
+    _startRequestId++;
+    _logRequestSummary();
     final s = _server;
     _server = null;
     _activeSessionId = null;
@@ -183,7 +253,7 @@ class StreamProxyService {
       try {
         await _handle(req);
       } catch (e) {
-        _log('Handler error: $e', level: LogLevel.error);
+        _log('Proxy handler failed (${e.runtimeType})', level: LogLevel.error);
         try {
           req.response.statusCode = HttpStatus.internalServerError;
           await req.response.close();
@@ -216,168 +286,242 @@ class StreamProxyService {
     }
 
     final fetchUrl = _resolveUrl(req.uri, targetUrl);
-    _log('→ $fetchUrl');
-
-    // Serve the pre-fetched master playlist for the entry request so the
-    // player starts without waiting on another upstream round trip.
-    final cached = _initialManifest;
-    if (cached != null &&
-        StreamManifestUtils.isValidHlsManifest(cached) &&
-        _isEntryPath(req.uri.path) &&
-        !req.uri.path.endsWith('.mp4')) {
-      req.response
-        ..statusCode = HttpStatus.ok
-        ..headers.set('access-control-allow-origin', '*')
-        ..headers.set('content-type', 'application/vnd.apple.mpegurl');
-      req.response.write(_rewriteM3u8(cached, fetchUrl));
-      await req.response.close();
-      return;
-    }
-
-    final isObfManifest =
-        BingeApiResolverService.isObfuscatedManifestUrl(fetchUrl, _obfHosts);
-    final upstreamUrl = isObfManifest
-        ? BingeApiResolverService.rewriteObfuscatedManifestUrl(fetchUrl)
-        : fetchUrl;
-
-    // Build the upstream request (preserving Range for MP4 seeks).
-    final upstreamReq = http.Request('GET', Uri.parse(upstreamUrl))
-      ..headers.addAll(_headers)
-      ..followRedirects = true
-      ..maxRedirects = 5;
-
-    final rangeHeader = req.headers.value('range');
-    if (rangeHeader != null && !isObfManifest) {
-      upstreamReq.headers['Range'] = rangeHeader;
-    }
-
-    final streamed =
-        await _client.send(upstreamReq).timeout(const Duration(seconds: 30));
-
-    final contentType = streamed.headers['content-type'] ?? '';
-    final fetchUriPath =
-        (Uri.tryParse(fetchUrl)?.path ?? fetchUrl).toLowerCase();
-    final fetchUrlLower = fetchUrl.toLowerCase();
-    final pathLower = req.uri.path.toLowerCase();
-    final isKey =
-        fetchUriPath.endsWith('.key') || fetchUrlLower.contains('enc.key');
-    final isSub =
-        fetchUriPath.endsWith('.vtt') || fetchUriPath.endsWith('.srt');
-    final isKnownMediaExt = fetchUriPath.endsWith('.ts') ||
-        fetchUriPath.endsWith('.m4s') ||
-        fetchUriPath.endsWith('.mp4') ||
-        fetchUriPath.endsWith('.m4v') ||
-        fetchUriPath.endsWith('.m4a') ||
-        fetchUriPath.endsWith('.aac') ||
-        fetchUriPath.endsWith('.mp3') ||
-        fetchUriPath.endsWith('.html');
-    final isM3u8 = !isKey &&
-        !isSub &&
-        !isKnownMediaExt &&
-        (isObfManifest ||
-            fetchUriPath.endsWith('.m3u8') ||
-            pathLower.endsWith('.m3u8') ||
-            fetchUrlLower.contains('.m3u8') ||
-            contentType.toLowerCase().contains('mpegurl') ||
-            fetchUrlLower.contains('/playlist') ||
-            fetchUrl.endsWith('/stream.m3u8'));
-
-    if (isM3u8) {
-      final rawBytes = await _collectBytes(streamed.stream);
-      final body = isObfManifest
-          ? BingeApiResolverService.decodeObfuscatedManifestBytes(rawBytes)
-          : utf8.decode(rawBytes, allowMalformed: true);
-
-      if (streamed.statusCode < 200 ||
-          streamed.statusCode >= 300 ||
-          !StreamManifestUtils.isValidHlsManifest(body)) {
-        _log(
-          'Upstream manifest rejected (HTTP ${streamed.statusCode}, '
-          'html=${StreamManifestUtils.looksLikeHtml(body)}) → $upstreamUrl',
-          level: LogLevel.error,
-        );
-        req.response.statusCode = streamed.statusCode >= 400
-            ? streamed.statusCode
-            : HttpStatus.badGateway;
+    final stopwatch = Stopwatch()..start();
+    final requestKind = _requestKind(fetchUrl);
+    var requestFailed = false;
+    try {
+      // Serve the pre-fetched master playlist for the entry request so the
+      // player starts without waiting on another upstream round trip.
+      final cached = _initialManifest;
+      if (cached != null &&
+          StreamManifestUtils.isValidHlsManifest(cached) &&
+          _isEntryPath(req.uri.path) &&
+          !req.uri.path.endsWith('.mp4')) {
+        req.response
+          ..statusCode = HttpStatus.ok
+          ..headers.set('access-control-allow-origin', '*')
+          ..headers.set('content-type', 'application/vnd.apple.mpegurl');
+        req.response.write(_rewriteM3u8(cached, fetchUrl));
         await req.response.close();
         return;
       }
 
-      req.response
-        ..statusCode = HttpStatus.ok
-        ..headers.set('access-control-allow-origin', '*')
-        ..headers.set('content-type', 'application/vnd.apple.mpegurl');
-      req.response.write(_rewriteM3u8(body, fetchUrl));
-      await req.response.close();
-      return;
-    }
+      final isObfManifest =
+          BingeApiResolverService.isObfuscatedManifestUrl(fetchUrl, _obfHosts);
+      final upstreamUrl = isObfManifest
+          ? BingeApiResolverService.rewriteObfuscatedManifestUrl(fetchUrl)
+          : fetchUrl;
 
-    if (streamed.statusCode >= 400) {
-      _log('Upstream media error HTTP ${streamed.statusCode} → $upstreamUrl',
-          level: LogLevel.warning);
-      req.response.statusCode = streamed.statusCode;
-      await req.response.close();
-      return;
-    }
+      // Build the upstream request (preserving Range for MP4 seeks).
+      final upstreamReq = http.Request('GET', Uri.parse(upstreamUrl))
+        ..headers.addAll(_headers)
+        ..followRedirects = true
+        ..maxRedirects = 5;
 
-    final lowerType = contentType.toLowerCase();
-    final suspiciousType = lowerType.isEmpty ||
-        lowerType.contains('text/html') ||
-        lowerType.contains('text/plain') ||
-        lowerType.contains('image/') ||
-        lowerType.contains('javascript') ||
-        lowerType.contains('json');
+      final rangeHeader = req.headers.value('range');
+      if (rangeHeader != null && !isObfManifest) {
+        upstreamReq.headers['Range'] = rangeHeader;
+      }
 
-    List<int>? headChunk;
-    Stream<List<int>> relayStream = streamed.stream;
-    if (suspiciousType && !isKey && !isSub) {
-      final iter = StreamIterator(streamed.stream);
-      if (await iter.moveNext()) {
-        headChunk = iter.current;
-        if (StreamManifestUtils.bytesLookLikeHtml(headChunk)) {
-          await iter.cancel();
+      final streamed =
+          await _client.send(upstreamReq).timeout(const Duration(seconds: 30));
+
+      final contentType = streamed.headers['content-type'] ?? '';
+      final fetchUriPath =
+          (Uri.tryParse(fetchUrl)?.path ?? fetchUrl).toLowerCase();
+      final fetchUrlLower = fetchUrl.toLowerCase();
+      final pathLower = req.uri.path.toLowerCase();
+      final isKey =
+          fetchUriPath.endsWith('.key') || fetchUrlLower.contains('enc.key');
+      final isSub =
+          fetchUriPath.endsWith('.vtt') || fetchUriPath.endsWith('.srt');
+      final isKnownMediaExt = fetchUriPath.endsWith('.ts') ||
+          fetchUriPath.endsWith('.m4s') ||
+          fetchUriPath.endsWith('.mp4') ||
+          fetchUriPath.endsWith('.m4v') ||
+          fetchUriPath.endsWith('.m4a') ||
+          fetchUriPath.endsWith('.aac') ||
+          fetchUriPath.endsWith('.mp3') ||
+          fetchUriPath.endsWith('.html');
+      final isM3u8 = !isKey &&
+          !isSub &&
+          !isKnownMediaExt &&
+          (isObfManifest ||
+              fetchUriPath.endsWith('.m3u8') ||
+              pathLower.endsWith('.m3u8') ||
+              fetchUrlLower.contains('.m3u8') ||
+              contentType.toLowerCase().contains('mpegurl') ||
+              fetchUrlLower.contains('/playlist') ||
+              fetchUrl.endsWith('/stream.m3u8'));
+
+      if (isM3u8) {
+        final rawBytes = await _collectBytes(streamed.stream);
+        final body = isObfManifest
+            ? BingeApiResolverService.decodeObfuscatedManifestBytes(rawBytes)
+            : utf8.decode(rawBytes, allowMalformed: true);
+
+        if (streamed.statusCode < 200 ||
+            streamed.statusCode >= 300 ||
+            !StreamManifestUtils.isValidHlsManifest(body)) {
           _log(
-              'Blocked disguised HTML page returned as media segment → $upstreamUrl',
-              level: LogLevel.error);
-          req.response.statusCode = HttpStatus.badGateway;
+            'Upstream manifest rejected (HTTP ${streamed.statusCode}, '
+            'html=${StreamManifestUtils.looksLikeHtml(body)})',
+            level: LogLevel.error,
+          );
+          req.response.statusCode = streamed.statusCode >= 400
+              ? streamed.statusCode
+              : HttpStatus.badGateway;
           await req.response.close();
           return;
         }
-        relayStream = _prependChunk(headChunk, iter);
-      } else {
-        await iter.cancel();
+
+        req.response
+          ..statusCode = HttpStatus.ok
+          ..headers.set('access-control-allow-origin', '*')
+          ..headers.set('content-type', 'application/vnd.apple.mpegurl');
+        req.response.write(_rewriteM3u8(body, fetchUrl));
+        await req.response.close();
+        return;
       }
+
+      if (streamed.statusCode >= 400) {
+        _log('Upstream $requestKind error HTTP ${streamed.statusCode}',
+            level: LogLevel.warning);
+        req.response.statusCode = streamed.statusCode;
+        await req.response.close();
+        return;
+      }
+
+      final lowerType = contentType.toLowerCase();
+      final suspiciousType = lowerType.isEmpty ||
+          lowerType.contains('text/html') ||
+          lowerType.contains('text/plain') ||
+          lowerType.contains('image/') ||
+          lowerType.contains('javascript') ||
+          lowerType.contains('json');
+
+      List<int>? headChunk;
+      Stream<List<int>> relayStream = streamed.stream;
+      if (suspiciousType && !isKey && !isSub) {
+        final iter = StreamIterator(streamed.stream);
+        if (await iter.moveNext()) {
+          headChunk = iter.current;
+          if (StreamManifestUtils.bytesLookLikeHtml(headChunk)) {
+            await iter.cancel();
+            _log('Blocked disguised HTML page returned as $requestKind',
+                level: LogLevel.error);
+            req.response.statusCode = HttpStatus.badGateway;
+            await req.response.close();
+            return;
+          }
+          relayStream = _prependChunk(headChunk, iter);
+        } else {
+          await iter.cancel();
+        }
+      }
+
+      req.response.statusCode = streamed.statusCode;
+      req.response.headers
+        ..set('access-control-allow-origin', '*')
+        ..set('accept-ranges', 'bytes');
+
+      final effectiveContentType = _normalizeSegmentContentType(
+        fetchUrl,
+        contentType,
+        headBytes: headChunk,
+      );
+      req.response.headers.set('content-type', effectiveContentType);
+
+      final cl = streamed.headers['content-length'];
+      if (cl != null) {
+        req.response.headers.set('content-length', cl);
+      }
+
+      if (streamed.statusCode == HttpStatus.partialContent) {
+        final cr = streamed.headers['content-range'];
+        if (cr != null) req.response.headers.set('content-range', cr);
+      }
+
+      // Stream bytes directly — avoids buffering large segments in memory.
+      await req.response.addStream(relayStream.map((chunk) {
+        _relayedBytes += chunk.length;
+        return chunk;
+      }));
+
+      await req.response.close();
+    } catch (_) {
+      requestFailed = true;
+      rethrow;
+    } finally {
+      stopwatch.stop();
+      _recordRequest(
+        requestKind: requestKind,
+        durationMs: stopwatch.elapsedMilliseconds,
+        statusCode: req.response.statusCode,
+        failed: requestFailed,
+      );
     }
+  }
 
-    req.response.statusCode = streamed.statusCode;
-    req.response.headers
-      ..set('access-control-allow-origin', '*')
-      ..set('accept-ranges', 'bytes');
+  void _resetRequestStats() {
+    _requestCount = 0;
+    _successfulRequestCount = 0;
+    _failedRequestCount = 0;
+    _slowRequestCount = 0;
+    _totalRequestDurationMs = 0;
+    _maxRequestDurationMs = 0;
+    _hasLoggedRequestSummary = false;
+  }
 
-    final effectiveContentType = _normalizeSegmentContentType(
-      fetchUrl,
-      contentType,
-      headBytes: headChunk,
+  String _requestKind(String url) {
+    final path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
+    if (path.endsWith('.key') || path.contains('enc.key')) return 'key';
+    if (path.endsWith('.vtt') || path.endsWith('.srt')) return 'subtitle';
+    if (path.endsWith('.m3u8') ||
+        path.endsWith('.txt') ||
+        path.contains('/playlist') ||
+        BingeApiResolverService.isObfuscatedManifestUrl(url, _obfHosts)) {
+      return 'manifest';
+    }
+    return 'media';
+  }
+
+  void _recordRequest({
+    required String requestKind,
+    required int durationMs,
+    required int statusCode,
+    required bool failed,
+  }) {
+    _requestCount++;
+    _totalRequestDurationMs += durationMs;
+    if (durationMs > _maxRequestDurationMs) {
+      _maxRequestDurationMs = durationMs;
+    }
+    if (failed || statusCode < 200 || statusCode >= 400) {
+      _failedRequestCount++;
+    } else {
+      _successfulRequestCount++;
+    }
+    if (durationMs > _slowRequestThreshold.inMilliseconds) {
+      _slowRequestCount++;
+      _log(
+        'Slow $requestKind request: ${durationMs}ms '
+        '(HTTP $statusCode, session=$_activeSessionId)',
+        level: LogLevel.warning,
+      );
+    }
+  }
+
+  void _logRequestSummary() {
+    if (_requestCount == 0 || _hasLoggedRequestSummary) return;
+    _hasLoggedRequestSummary = true;
+    final averageMs = _totalRequestDurationMs ~/ _requestCount;
+    _log(
+      'Proxy request summary (session=$_activeSessionId): '
+      '$_requestCount total, $_successfulRequestCount successful, '
+      '$_failedRequestCount failed, $_slowRequestCount slow, '
+      'avg=${averageMs}ms max=${_maxRequestDurationMs}ms',
     );
-    req.response.headers.set('content-type', effectiveContentType);
-
-    final cl = streamed.headers['content-length'];
-    if (cl != null) {
-      req.response.headers.set('content-length', cl);
-    }
-
-    if (streamed.statusCode == HttpStatus.partialContent) {
-      final cr = streamed.headers['content-range'];
-      if (cr != null) req.response.headers.set('content-range', cr);
-    }
-
-    // Stream bytes directly — avoids buffering large segments in memory.
-    await req.response.addStream(relayStream.map((chunk) {
-      _relayedBytes += chunk.length;
-      return chunk;
-    }));
-
-    await req.response.close();
   }
 
   Future<void> _handleLocalRequest(HttpRequest req) async {

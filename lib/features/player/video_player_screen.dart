@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show FontFeature, ImageFilter;
+import 'dart:ui' show FontFeature, FrameTiming, ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -38,6 +38,12 @@ import '../../core/utils/file_player_helper_native.dart'
 import '../../core/utils/web_fullscreen_stub.dart'
     if (dart.library.js_interop) '../../core/utils/web_fullscreen_web.dart'
     as web_fullscreen;
+
+typedef _PlaybackProgress = ({
+  Duration position,
+  Duration duration,
+  Duration buffered,
+});
 
 /// Theming / behaviour knobs for [VideoPlayerScreen]. Everything has a
 /// sensible default, so callers can pass a partially-configured instance.
@@ -122,6 +128,7 @@ class VideoPlayerScreen extends StatefulWidget {
   final CinePlayerTheme theme;
   final Map<String, String>? headers;
   final String? cdn;
+  final bool isCameraCopy;
   final int? season;
   final int? episode;
   final List<SubtitleTrack> subtitles;
@@ -149,6 +156,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.theme = CinePlayerTheme.defaults,
     this.headers,
     this.cdn,
+    this.isCameraCopy = false,
     this.season,
     this.episode,
     this.subtitles = const [],
@@ -170,6 +178,7 @@ class VideoPlayerScreen extends StatefulWidget {
     CinePlayerTheme theme = CinePlayerTheme.defaults,
     Map<String, String>? headers,
     String? cdn,
+    bool isCameraCopy = false,
     int? season,
     int? episode,
     List<AudioTrackOption> audioTracks = const [],
@@ -199,6 +208,7 @@ class VideoPlayerScreen extends StatefulWidget {
       theme: theme,
       headers: headers,
       cdn: cdn,
+      isCameraCopy: isCameraCopy,
       season: season,
       episode: episode,
       audioTracks: audioTracks,
@@ -216,6 +226,14 @@ class VideoPlayerScreen extends StatefulWidget {
 class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     with WidgetsBindingObserver {
   VideoPlayerController? _controller;
+  final ValueNotifier<_PlaybackProgress> _playbackProgressNotifier =
+      ValueNotifier((
+    position: Duration.zero,
+    duration: Duration.zero,
+    buffered: Duration.zero,
+  ));
+  final ValueNotifier<bool> _playingNotifier = ValueNotifier(false);
+  final ValueNotifier<bool> _bufferingNotifier = ValueNotifier(false);
   String? _error;
 
   MediaDeliveryService? _delivery;
@@ -287,6 +305,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _rotationLocked = false;
   bool _subtitlesOn = false;
   String _currentSubtitleText = '';
+  final ValueNotifier<String> _displaySubtitleNotifier = ValueNotifier('');
   sub_pkg.SubtitleController? _subtitleController;
   SubtitleTrack? _selectedSubtitleTrack;
   int _subtitleLoadSeq = 0;
@@ -311,10 +330,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   // ── Skip Intro / Auto-next state ────────────────────────────────────────
   static const int _kNextEpisodeCountdownSeconds = 8;
   bool _showSkipIntro = false;
+  final ValueNotifier<bool> _skipIntroVisibilityNotifier = ValueNotifier(false);
   bool _skipIntroDismissed = false;
   bool _autoIntroSkipped = false;
   bool _showNextEpisode = false;
   int _nextEpisodeCountdown = _kNextEpisodeCountdownSeconds;
+  final ValueNotifier<bool> _nextEpisodeVisibilityNotifier =
+      ValueNotifier(false);
+  final ValueNotifier<int> _nextEpisodeCountdownNotifier =
+      ValueNotifier(_kNextEpisodeCountdownSeconds);
   Timer? _nextEpisodeTimer;
   bool _preloadedNextEpisode = false;
   PlayableSource? _preloadedNextSource;
@@ -330,6 +354,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   String? _activeAsset;
   Map<String, String>? _activeHeaders;
   String? _activeCdn;
+  bool _activeIsCameraCopy = false;
   List<SubtitleTrack> _activeSubtitles = const [];
   List<String> _activeObfHosts = const [];
   int? _seasonOverride;
@@ -388,6 +413,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   DateTime _lastQualitySwitch = DateTime.fromMillisecondsSinceEpoch(0);
   int _slowSamples = 0;
   int _fastSamples = 0;
+  bool _qualityReloadScheduled = false;
+  bool _controllerReplacementInProgress = false;
+  int _controllerReplacementCount = 0;
+  bool _nativeVideoTrackSelectionUnavailable = false;
+  int _controllerInitRequestId = 0;
+  bool _currentControllerUsesProxy = false;
+  bool _forceNetworkProxyFallback = false;
+  DateTime? _controllerInitStartedAt;
+  DateTime? _controllerInitializedAt;
+  bool _firstPlaybackProgressLogged = false;
+  int _uiFrameCount = 0;
+  int _slowUiFrameCount = 0;
+  int _maxUiBuildFrameMs = 0;
+  int _maxUiRasterFrameMs = 0;
+  DateTime _lastUiFrameSummaryAt = DateTime.now();
 
   // ── Audio track selection ────────────────────────────────────────────────
   List<AudioTrackOption> _audioTracks = const [];
@@ -403,6 +443,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   DateTime _lastStallProgressAt = DateTime.now();
   int _stallNudges = 0;
   DateTime _lastStallReload = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime? _bufferingDiagnosticStartedAt;
 
   /// Master playlist handed over by the resolver, consumed by the first proxy
   /// start only — reloads fetch fresh so a rotated playlist is picked up.
@@ -425,6 +466,28 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         (url.startsWith('http://') || url.startsWith('https://'));
   }
 
+  bool get _supportsQualitySelection {
+    final url = _activeUrl?.toLowerCase();
+    return _isNetworkPlayback &&
+        url != null &&
+        (!url.contains('.mp4') ||
+            url.contains('.m3u8') ||
+            url.contains('/hls') ||
+            url.contains('/playlist') ||
+            widget.masterPlaylist != null ||
+            _pendingManifest != null);
+  }
+
+  bool get _usesNativeVideoTrackSelection =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS) &&
+      _supportsQualitySelection &&
+      !_nativeVideoTrackSelectionUnavailable;
+
+  VideoQuality get _proxyQualityTarget =>
+      _usesNativeVideoTrackSelection ? VideoQuality.auto : _servedQuality;
+
   /// True when current playback is served from local offline storage or downloaded media.
   bool get _isCurrentSourceOffline =>
       _isPlayingOfflineSource ||
@@ -437,11 +500,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _quality == VideoQuality.auto &&
       !_tvLayout &&
       !_isCurrentSourceOffline &&
-      _isNetworkPlayback &&
-      _activeUrl != null &&
-      (!_activeUrl!.toLowerCase().contains('.mp4') ||
-          _pendingManifest != null ||
-          widget.masterPlaylist != null);
+      _supportsQualitySelection;
 
   static int _rungOf(VideoQuality q) {
     switch (q) {
@@ -480,9 +539,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
-  /// Switches the variant the proxy serves, then reloads playback at the
-  /// current position so the change takes effect without losing the place.
+  /// Selects the requested HLS quality in place when native track selection
+  /// is available; other platforms update the proxy and reload at the position.
   void _setServedQuality(VideoQuality next, {String? note}) {
+    if (!_supportsQualitySelection) return;
     if (_tvLayout && _quality == VideoQuality.auto) {
       if (next == VideoQuality.auto ||
           _rungOf(next) > _rungOf(VideoQuality.hd720)) {
@@ -494,7 +554,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _rungOf(next) == _rungOf(_servedQuality);
     if (next == _servedQuality || sameFixed) return;
     setState(() => _servedQuality = next);
-    StreamProxyService.instance.setQualityTarget(next);
+    StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
     _slowSamples = 0;
     _fastSamples = 0;
     _lastQualitySwitch = DateTime.now();
@@ -503,13 +563,107 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       'VideoPlayer',
       'Quality switched to ${next.name}${note != null ? ' ($note)' : ''}',
     );
+    if (_usesNativeVideoTrackSelection) {
+      final controller = _controller;
+      if (controller != null && controller.value.isInitialized) {
+        unawaited(_selectNativeVideoQuality(controller, next));
+      }
+      if (note != null) {
+        _showQualityNote('$note — ${_qualityShortName(next)}');
+      }
+      return;
+    }
+
     // Deferred: this can be reached from the controller's own listener.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _reloadAtCurrentPosition();
-    });
+    if (!_qualityReloadScheduled && !_controllerReplacementInProgress) {
+      _qualityReloadScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _qualityReloadScheduled = false;
+        if (mounted) {
+          unawaited(
+            _reloadAtCurrentPosition(reason: 'quality switch to ${next.name}'),
+          );
+        }
+      });
+    }
     if (note != null) {
       _showQualityNote('$note — ${_qualityShortName(next)}');
     }
+  }
+
+  Future<void> _selectNativeVideoQuality(
+    VideoPlayerController controller,
+    VideoQuality quality,
+  ) async {
+    try {
+      if (!controller.isVideoTrackSupportAvailable()) {
+        throw UnsupportedError('Native video track selection is unavailable.');
+      }
+      final tracks = await controller.getVideoTracks();
+      if (!mounted || controller != _controller) return;
+      if (tracks.isEmpty) {
+        throw StateError('The stream did not expose selectable video tracks.');
+      }
+
+      if (quality == VideoQuality.auto) {
+        await controller.selectVideoTrack(null);
+        DiagnosticService.instance.info(
+          'VideoPlayer',
+          'Native adaptive video track selection enabled '
+              '(session=$_sessionId)',
+        );
+        return;
+      }
+
+      final targetHeight = switch (quality) {
+        VideoQuality.sd480 => 480,
+        VideoQuality.hd720 => 720,
+        VideoQuality.fullHd1080 => 1080,
+        VideoQuality.uhd4k || VideoQuality.highest => 2160,
+        VideoQuality.auto => 0,
+      };
+      final candidates = tracks
+          .map((track) => (track: track, height: _videoTrackHeight(track)))
+          .where((entry) => entry.height != null)
+          .toList()
+        ..sort((a, b) => a.height!.compareTo(b.height!));
+      if (candidates.isEmpty) {
+        throw StateError('The stream did not report video track resolutions.');
+      }
+      final atOrBelow = candidates.where((entry) {
+        return entry.height! <= targetHeight;
+      });
+      final selected = atOrBelow.isEmpty ? candidates.first : atOrBelow.last;
+      await controller.selectVideoTrack(selected.track);
+      DiagnosticService.instance.info(
+        'VideoPlayer',
+        'Native video track selected: ${selected.height}p '
+            '(requested=${quality.name}, session=$_sessionId)',
+      );
+    } catch (error) {
+      if (!mounted || controller != _controller) return;
+      _nativeVideoTrackSelectionUnavailable = true;
+      StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+      DiagnosticService.instance.warning(
+        'VideoPlayer',
+        'Native video track selection failed; falling back to proxy quality '
+            'switching: $error',
+      );
+      unawaited(
+        _reloadAtCurrentPosition(
+          reason: 'native video track selection fallback',
+        ),
+      );
+    }
+  }
+
+  int? _videoTrackHeight(VideoTrack track) {
+    final height = track.height;
+    if (height != null && height > 0) return height;
+    final label = track.label;
+    if (label == null) return null;
+    final match = RegExp(r'(\d{3,4})p', caseSensitive: false).firstMatch(label);
+    return match == null ? null : int.tryParse(match.group(1)!);
   }
 
   void _showQualityNote(String text) {
@@ -527,39 +681,115 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  void _reloadAtCurrentPosition() {
+  void _showCameraCopyWarning() {
+    if (!mounted || !_activeIsCameraCopy) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text(
+          'Provider labels this as a camera recording; picture or audio may be poor.',
+        ),
+        duration: const Duration(seconds: 7),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: AppColors.surfaceContainerHigh,
+        action: SnackBarAction(
+          label: 'Switch source',
+          onPressed: _switchStream,
+        ),
+      ),
+    );
+  }
+
+  void _recordControllerReplacement(String reason, Duration position) {
+    _controllerReplacementCount++;
+    DiagnosticService.instance.info(
+      'VideoPlayer',
+      'Replacing controller #$_controllerReplacementCount '
+          '(reason=$reason, session=$_sessionId, '
+          'position=${position.inSeconds}s, requested=${_quality.name}, '
+          'served=${_servedQuality.name})',
+    );
+  }
+
+  Future<void> _reloadAtCurrentPosition({required String reason}) async {
     final c = _controller;
-    if (!_isNetworkPlayback) return;
+    if (!_isNetworkPlayback || _controllerReplacementInProgress) return;
     // Not ready yet: the proxy already has the new target, and the manifest
     // fetch during startup will honor it — no need to force a restart.
     if (c == null || !c.value.isInitialized) return;
     final currentPos = c.value.position;
     final wasPlaying = _wantsPlayback;
+    _controllerReplacementInProgress = true;
+    _controllerInitRequestId++;
+    final replacementRequestId = _controllerInitRequestId;
+    _recordControllerReplacement(reason, currentPos);
     _pendingSeekPosition = currentPos;
+    _bufferingDiagnosticStartedAt = null;
     c.removeListener(_onTick);
-    c.pause();
-    c.dispose();
     _controller = null;
+    try {
+      await c.pause();
+    } catch (error) {
+      DiagnosticService.instance.warning(
+        'VideoPlayer',
+        'Could not pause controller before replacement: $error',
+      );
+    }
+    try {
+      await c.dispose();
+    } catch (error) {
+      DiagnosticService.instance.warning(
+        'VideoPlayer',
+        'Could not dispose controller before replacement: $error',
+      );
+    }
+    if (!mounted || replacementRequestId != _controllerInitRequestId) return;
+    _resetPlaybackNotifiers();
     _lastStallPosition = currentPos;
     _lastStallProgressAt = DateTime.now();
     _initController();
-    _restoreAfterReload(currentPos, wasPlaying);
+    unawaited(
+      _restoreAfterReload(
+        currentPos,
+        wasPlaying,
+        _controllerInitRequestId,
+      ),
+    );
   }
 
   /// Reapplies position/play state once the replacement controller for a
   /// quality switch has finished initializing (avoids a fixed-delay race).
-  Future<void> _restoreAfterReload(Duration position, bool wasPlaying) async {
+  Future<void> _restoreAfterReload(
+    Duration position,
+    bool wasPlaying,
+    int requestId,
+  ) async {
     final deadline = DateTime.now().add(const Duration(seconds: 8));
-    while (mounted && DateTime.now().isBefore(deadline)) {
+    while (mounted &&
+        requestId == _controllerInitRequestId &&
+        DateTime.now().isBefore(deadline)) {
       final c = _controller;
       if (c != null && c.value.isInitialized) {
         try {
           await c.seekTo(position);
           if (wasPlaying) await c.play();
-        } catch (_) {}
+        } catch (error) {
+          DiagnosticService.instance.warning(
+            'VideoPlayer',
+            'Could not restore playback after controller replacement: $error',
+          );
+        }
         return;
       }
       await Future.delayed(const Duration(milliseconds: 150));
+    }
+    if (mounted && requestId == _controllerInitRequestId) {
+      DiagnosticService.instance.warning(
+        'VideoPlayer',
+        'Controller replacement did not initialize before restore timeout '
+            '(session=$_sessionId)',
+      );
     }
   }
 
@@ -586,6 +816,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // segment boundaries — do not tear down and recreate the controller.
     if (_quality == VideoQuality.auto &&
         _isNetworkPlayback &&
+        _supportsQualitySelection &&
         !_usesNativeAutoAbr &&
         linkQuality != VideoQuality.sd480) {
       _setServedQuality(linkQuality);
@@ -594,7 +825,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _startQualitySampling() {
     _qualitySampleTimer?.cancel();
-    if (!_isNetworkPlayback) return;
+    if (!_supportsQualitySelection) return;
     StreamProxyService.instance.takeRelayedBytes();
     _lastQualitySampleAt = null;
     _qualitySampleTimer =
@@ -606,6 +837,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// by rebuffering stalls (see [_trackPlaybackHealth]) so a link that jitters
   /// around the bitrate still settles on a playable variant.
   Future<void> _sampleThroughput() async {
+    if (!_supportsQualitySelection) return;
     final relayed = StreamProxyService.instance.takeRelayedBytes();
     final now = DateTime.now();
     final since = _lastQualitySampleAt;
@@ -615,7 +847,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted) return;
     if (_usesNativeAutoAbr) return;
     final c = _controller;
-    if (c == null || !c.value.isInitialized || !c.value.isPlaying) return;
+    if (c == null ||
+        !c.value.isInitialized ||
+        !c.value.isPlaying ||
+        _controllerReplacementInProgress ||
+        _swappingSource ||
+        _isSwitchingStream) {
+      return;
+    }
     if (_isScrubbing || now.isBefore(_qualityGraceUntil) || elapsedSec < 1) {
       return;
     }
@@ -653,11 +892,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final now = DateTime.now();
     // isPlaying is false while buffering (playWhenReady && state==READY), so
     // the user's intent — not value.isPlaying — decides whether a stall counts.
-    if (!_isNetworkPlayback ||
+    if (!_supportsQualitySelection ||
         _usesNativeAutoAbr ||
         !_wantsPlayback ||
         !value.isBuffering ||
         _isScrubbing ||
+        _controllerReplacementInProgress ||
+        _swappingSource ||
+        _isSwitchingStream ||
         now.isBefore(_qualityGraceUntil)) {
       _bufferingSince = null;
       return;
@@ -693,6 +935,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   void _checkForStall() {
     if (!mounted) return;
     if (_usesNativeAutoAbr) return;
+    if (_controllerReplacementInProgress ||
+        _swappingSource ||
+        _isSwitchingStream) {
+      return;
+    }
     final c = _controller;
     if (c == null || !c.value.isInitialized) {
       _lastStallProgressAt = DateTime.now();
@@ -737,7 +984,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       'VideoPlayer',
       'Playback stuck ${stalledFor.inSeconds}s — reloading stream at current position',
     );
-    _reloadAtCurrentPosition();
+    unawaited(_reloadAtCurrentPosition(reason: 'stall watchdog recovery'));
   }
 
   /// One-shot kick after startup: if the stream initialized but never started
@@ -1007,7 +1254,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       'Audio track switched to ${track.label.isEmpty ? key : track.label} ($key)',
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _reloadAtCurrentPosition();
+      if (mounted) {
+        unawaited(
+            _reloadAtCurrentPosition(reason: 'audio track switch to $key'));
+      }
     });
   }
 
@@ -1279,6 +1529,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   void initState() {
     super.initState();
     _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
+    WidgetsBinding.instance.addTimingsCallback(_onFrameTimings);
     final settingsService = context.read<SettingsService>();
     _settingsService = settingsService;
     try {
@@ -1303,6 +1554,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _activeAsset = widget.assetPath;
     _activeHeaders = widget.headers;
     _activeCdn = widget.cdn;
+    _activeIsCameraCopy = widget.isCameraCopy;
     _activeSubtitles = widget.subtitles;
     _activeObfHosts = widget.obfHosts;
     _pendingManifest = widget.masterPlaylist;
@@ -1328,7 +1580,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } else {
       _servedQuality = _preferredQuality;
     }
-    StreamProxyService.instance.setQualityTarget(_servedQuality);
+    StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
     _audioTracks = widget.audioTracks;
     _audioLanguage = _initialAudioLanguage(settingsService.audioLanguage);
     StreamProxyService.instance.setAudioTarget(_proxyAudioLanguage);
@@ -1377,6 +1629,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      _showCameraCopyWarning();
       // Log watch history on device for real movie/show objects
       final target = _progressTarget ?? widget.movie;
       if (target.id.isNotEmpty && target.id != '__standalone__') {
@@ -1415,6 +1668,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _initController() {
+    final requestId = ++_controllerInitRequestId;
+    _currentControllerUsesProxy = false;
     setState(() => _error = null);
 
     final String? networkUrl = _activeUrl;
@@ -1459,7 +1714,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         StreamProxyService.instance
             .startLocalMedia(localCandidate, sessionId: _sessionId)
             .then((proxyUrl) {
-          if (!mounted) return;
+          if (!mounted || requestId != _controllerInitRequestId) return;
           DiagnosticService.instance.info(
             'VideoPlayer',
             'Playing local offline media via loopback proxy: $localCandidate → $proxyUrl',
@@ -1469,8 +1724,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             formatHint: isLocalHls ? VideoFormat.hls : null,
           );
           _controller = proxyController;
+          _currentControllerUsesProxy = true;
           _attachController(proxyController, null);
         }).catchError((Object e) {
+          if (!mounted || requestId != _controllerInitRequestId) return;
           DiagnosticService.instance.error(
             'VideoPlayer',
             'Local proxy failed for offline file ($localCandidate): $e',
@@ -1513,10 +1770,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           widget.masterPlaylist != null ||
           _pendingManifest != null;
       final headers = _buildHeadersForUrl(networkUrl, _activeHeaders);
-
+      final hasExplicitHeaders = _activeHeaders?.isNotEmpty ?? false;
+      final requiresProxy = isHls ||
+          hasExplicitHeaders ||
+          _activeObfHosts.isNotEmpty ||
+          _pendingManifest != null ||
+          widget.masterPlaylist != null ||
+          _forceNetworkProxyFallback;
       DiagnosticService.instance.info(
         'VideoPlayer',
-        'Stream headers applied: Referer=${headers['Referer']} Origin=${headers['Origin']}',
+        'Stream delivery selected: mode=${requiresProxy ? "proxy" : "direct"}, '
+            'type=${isHls ? "hls" : "progressive"}, '
+            'customHeaders=$hasExplicitHeaders, obfuscatedHosts=${_activeObfHosts.length}, '
+            'cachedManifest=${_pendingManifest != null || widget.masterPlaylist != null}, '
+            'session=$_sessionId',
       );
 
       // ── Local proxy ──────────────────────────────────────────────────────
@@ -1524,7 +1791,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // the required headers (Referer, Origin, Cookie, User-Agent) on EVERY
       // request — including HLS segment and key-file fetches, not just the
       // manifest. If proxy fails, falls back to direct playback.
-      if (headers.isNotEmpty) {
+      if (requiresProxy) {
         final cachedManifest = _pendingManifest ?? widget.masterPlaylist;
         StreamProxyService.instance
             .start(
@@ -1535,7 +1802,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           obfHosts: _activeObfHosts,
         )
             .then((proxyUrl) {
-          if (!mounted) return;
+          if (!mounted || requestId != _controllerInitRequestId) return;
           DiagnosticService.instance.info(
             'VideoPlayer',
             'Proxy started → $proxyUrl',
@@ -1546,8 +1813,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             formatHint: isHls ? VideoFormat.hls : null,
           );
           _controller = proxyController;
+          _currentControllerUsesProxy = true;
           _attachController(proxyController, networkUrl);
         }).catchError((Object e) {
+          if (!mounted || requestId != _controllerInitRequestId) return;
           DiagnosticService.instance.warning(
             'VideoPlayer',
             'Proxy start failed ($e) — falling back to direct playback',
@@ -1561,12 +1830,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             httpHeaders: headers,
           );
           _controller = fallback;
+          _currentControllerUsesProxy = false;
           _attachController(fallback, networkUrl);
         });
         return; // async path — _attachController will handle the rest
       }
 
-      // Direct playback with headers (attempt 2+ or when no headers).
+      // Progressive files can use the native player directly; HLS and streams
+      // with provider-specific behavior stay on the proxy.
       final uri =
           Uri.tryParse(networkUrl) ?? Uri.parse(Uri.encodeFull(networkUrl));
       controller = VideoPlayerController.networkUrl(
@@ -1574,6 +1845,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         formatHint: isHls ? VideoFormat.hls : null,
         httpHeaders: headers,
       );
+      _currentControllerUsesProxy = false;
     } else {
       controller = VideoPlayerController.asset(
         _activeAsset ?? VideoService.localDemoAsset,
@@ -1585,6 +1857,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _attachController(VideoPlayerController controller, String? networkUrl) {
+    _controllerInitStartedAt = DateTime.now();
+    _firstPlaybackProgressLogged = false;
     // Don't treat the initial buffer as a stall.
     final grace = DateTime.now().add(const Duration(seconds: 5));
     if (grace.isAfter(_qualityGraceUntil)) _qualityGraceUntil = grace;
@@ -1597,17 +1871,32 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted || _controller != controller) return;
       _initRetryCount = 0;
       _forceLocalProxyFallback = false;
+      _forceNetworkProxyFallback = false;
+      _controllerReplacementInProgress = false;
       _pendingManifest = null;
+      final initStartedAt = _controllerInitStartedAt;
+      _controllerInitStartedAt = null;
+      _controllerInitializedAt = DateTime.now();
       DiagnosticService.instance.success(
         'VideoPlayer',
         'Player initialized successfully. Duration: ${controller.value.duration}, '
             'size=${controller.value.size}, requested=${_quality.name}, '
             'served=${_servedQuality.name}, tv=$_tvLayout',
       );
+      if (initStartedAt != null) {
+        DiagnosticService.instance.info(
+          'VideoPlayer',
+          'Controller initialized in '
+              '${DateTime.now().difference(initStartedAt).inMilliseconds}ms '
+              '(session=$_sessionId)',
+        );
+      }
       controller.setLooping(_theme.loop);
       _applyControllerVolume(controller);
       controller.setPlaybackSpeed(_speed);
       controller.addListener(_onTick);
+      _publishControllerState(controller);
+      setState(() {});
 
       // Resume from requested position (e.g. source/resolution switch) or saved
       // position if available (from Trakt or local watch history).
@@ -1666,8 +1955,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
       _scheduleHide();
       _startScrobbling();
+      if (_usesNativeVideoTrackSelection &&
+          _servedQuality != VideoQuality.auto) {
+        unawaited(_selectNativeVideoQuality(controller, _servedQuality));
+      }
     }).catchError((Object err) {
       if (!mounted || _controller != controller) return;
+      _controllerInitStartedAt = null;
       DiagnosticService.instance.error(
         'VideoPlayer',
         'VideoPlayer initialization error (attempt ${_initRetryCount + 1}, '
@@ -1677,6 +1971,31 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       );
       debugPrint('VideoPlayer error: $err');
 
+      if (networkUrl != null &&
+          (networkUrl.startsWith('http://') ||
+              networkUrl.startsWith('https://')) &&
+          !_currentControllerUsesProxy &&
+          !_forceNetworkProxyFallback) {
+        _forceNetworkProxyFallback = true;
+        _controllerReplacementInProgress = true;
+        _recordControllerReplacement(
+          'direct playback failed; retry via proxy',
+          _pendingSeekPosition ?? Duration.zero,
+        );
+        DiagnosticService.instance.warning(
+          'VideoPlayer',
+          'Direct playback failed; retrying through the stream proxy',
+        );
+        Future.delayed(const Duration(milliseconds: 250), () {
+          if (mounted && _controller == controller) {
+            _controller?.dispose();
+            _controller = null;
+            _initController();
+          }
+        });
+        return;
+      }
+
       // Retry automatically up to 2 times with a 1.2s delay before giving up.
       if (networkUrl != null &&
           !networkUrl.startsWith('http://') &&
@@ -1684,12 +2003,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           !networkUrl.startsWith('content://') &&
           !_forceLocalProxyFallback) {
         _forceLocalProxyFallback = true;
+        _controllerReplacementInProgress = true;
+        _recordControllerReplacement(
+          'local-file proxy fallback',
+          _pendingSeekPosition ?? Duration.zero,
+        );
         DiagnosticService.instance.warning(
           'VideoPlayer',
           'Direct file playback failed — retrying via local loopback proxy…',
         );
         Future.delayed(const Duration(milliseconds: 250), () {
-          if (mounted) {
+          if (mounted && _controller == controller) {
             _controller?.dispose();
             _controller = null;
             _initController();
@@ -1703,6 +2027,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           (networkUrl.startsWith('http://') ||
               networkUrl.startsWith('https://'))) {
         _initRetryCount++;
+        _controllerReplacementInProgress = true;
+        _recordControllerReplacement(
+          'initialization retry $_initRetryCount',
+          _pendingSeekPosition ?? Duration.zero,
+        );
         // A TV box fails a too-heavy variant the same way twice: its decoder
         // gives up in prepare(). Drop a rung per retry so the next attempt
         // asks the proxy for something the SoC can actually decode.
@@ -1713,7 +2042,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ? VideoQuality.hd720
               : _qualityAtRung(_rungOf(_servedQuality) - 1);
           _servedQuality = next;
-          StreamProxyService.instance.setQualityTarget(next);
+          StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
           DiagnosticService.instance.warning(
             'VideoPlayer',
             'TV retry at a lower quality: ${_qualityShortName(next)}',
@@ -1724,7 +2053,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           'Source error — retrying in 1.2s (attempt $_initRetryCount/2)…',
         );
         Future.delayed(const Duration(milliseconds: 1200), () {
-          if (mounted) {
+          if (mounted && _controller == controller) {
             _controller?.dispose();
             _controller = null;
             StreamProxyService.instance.stop();
@@ -1735,6 +2064,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
 
       // Readable for a 10-foot screen; the raw exception is in the logs.
+      _controllerReplacementInProgress = false;
       _showPlaybackError(
           'This stream could not start on this device. Retry, or pick another source.');
     });
@@ -1748,9 +2078,102 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
   }
 
+  void _publishControllerState(VideoPlayerController controller) {
+    final value = controller.value;
+    if (value.position > Duration.zero &&
+        value.isPlaying &&
+        !_firstPlaybackProgressLogged) {
+      _firstPlaybackProgressLogged = true;
+      final initializedAt = _controllerInitializedAt;
+      DiagnosticService.instance.info(
+        'VideoPlayer',
+        'First playback position update at '
+            '${initializedAt == null ? 0 : DateTime.now().difference(initializedAt).inMilliseconds}ms '
+            'after controller initialization (session=$_sessionId)',
+      );
+    }
+
+    if (value.isBuffering && _bufferingDiagnosticStartedAt == null) {
+      _bufferingDiagnosticStartedAt = DateTime.now();
+      DiagnosticService.instance.info(
+        'VideoPlayer',
+        'Buffering started (session=$_sessionId, '
+            'position=${value.position.inSeconds}s)',
+      );
+    } else if (!value.isBuffering && _bufferingDiagnosticStartedAt != null) {
+      final bufferingDuration =
+          DateTime.now().difference(_bufferingDiagnosticStartedAt!);
+      _bufferingDiagnosticStartedAt = null;
+      DiagnosticService.instance.info(
+        'VideoPlayer',
+        'Buffering ended after ${bufferingDuration.inMilliseconds}ms '
+            '(session=$_sessionId, position=${value.position.inSeconds}s)',
+      );
+    }
+    final progress = (
+      position: value.position,
+      duration: value.duration,
+      buffered:
+          value.buffered.isEmpty ? Duration.zero : value.buffered.last.end,
+    );
+    if (_playbackProgressNotifier.value != progress) {
+      _playbackProgressNotifier.value = progress;
+    }
+    if (_playingNotifier.value != value.isPlaying) {
+      _playingNotifier.value = value.isPlaying;
+    }
+    if (_bufferingNotifier.value != value.isBuffering) {
+      _bufferingNotifier.value = value.isBuffering;
+    }
+
+    final subtitleText = !_subtitlesOn
+        ? ''
+        : (_currentSubtitleText.isNotEmpty
+            ? _currentSubtitleText
+            : value.caption.text);
+    if (_displaySubtitleNotifier.value != subtitleText) {
+      _displaySubtitleNotifier.value = subtitleText;
+    }
+  }
+
+  void _setCurrentSubtitleText(String text) {
+    _currentSubtitleText = text;
+    final nativeCaption = _controller?.value.caption.text ?? '';
+    final displayedText =
+        !_subtitlesOn ? '' : (text.isNotEmpty ? text : nativeCaption);
+    if (_displaySubtitleNotifier.value != displayedText) {
+      _displaySubtitleNotifier.value = displayedText;
+    }
+  }
+
+  void _setSkipIntroVisible(bool visible) {
+    _showSkipIntro = visible;
+    if (_skipIntroVisibilityNotifier.value != visible) {
+      _skipIntroVisibilityNotifier.value = visible;
+    }
+  }
+
+  void _setNextEpisodeVisible(bool visible) {
+    _showNextEpisode = visible;
+    if (_nextEpisodeVisibilityNotifier.value != visible) {
+      _nextEpisodeVisibilityNotifier.value = visible;
+    }
+  }
+
+  void _resetPlaybackNotifiers() {
+    _playbackProgressNotifier.value = (
+      position: Duration.zero,
+      duration: Duration.zero,
+      buffered: Duration.zero,
+    );
+    _playingNotifier.value = false;
+    _bufferingNotifier.value = false;
+    _currentSubtitleText = '';
+    _displaySubtitleNotifier.value = '';
+  }
+
   void _onTick() {
     if (!mounted) return;
-    if (_usesNativeAutoAbr) return;
     final c = _controller;
     if (c != null && c.value.isInitialized) {
       // play() only *requests* playback, so the hide timer armed at init found
@@ -1773,6 +2196,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               'tv=$_tvLayout): $fatal',
         );
         _wantsPlayback = false;
+        _publishControllerState(c);
         _showPlaybackError(
             'This stream could not be decoded on this device. Retry, or go back and pick another source.');
         return;
@@ -1800,9 +2224,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
         final showButton =
             inIntroWindow && !_skipIntroDismissed && !_autoIntroSkipped;
-        if (showButton != _showSkipIntro) _showSkipIntro = showButton;
+        if (showButton != _showSkipIntro) _setSkipIntroVisible(showButton);
       } else if (_showSkipIntro) {
-        _showSkipIntro = false;
+        _setSkipIntroVisible(false);
       }
 
       // ── Auto-next episode countdown (ending detection: last 35 s or credits) ───────────
@@ -1829,27 +2253,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           isEnding &&
           !c.value.isBuffering) {
         if (!_showNextEpisode) {
-          _showNextEpisode = true;
+          _setNextEpisodeVisible(true);
           _nextEpisodeCountdown = _kNextEpisodeCountdownSeconds;
+          _nextEpisodeCountdownNotifier.value = _nextEpisodeCountdown;
           _nextEpisodeTimer?.cancel();
           _nextEpisodeTimer = Timer.periodic(const Duration(seconds: 1), (t) {
             if (!mounted) {
               t.cancel();
               return;
             }
-            setState(() {
-              _nextEpisodeCountdown--;
-              if (_nextEpisodeCountdown <= 0) {
-                t.cancel();
-                _showNextEpisode = false;
-                _playNextEpisode();
-              }
-            });
+            _nextEpisodeCountdown--;
+            _nextEpisodeCountdownNotifier.value = _nextEpisodeCountdown;
+            if (_nextEpisodeCountdown <= 0) {
+              t.cancel();
+              _setNextEpisodeVisible(false);
+              _playNextEpisode();
+            }
           });
         }
       } else if (_showNextEpisode && (!isEnding || !c.value.isPlaying)) {
         _nextEpisodeTimer?.cancel();
-        _showNextEpisode = false;
+        _setNextEpisodeVisible(false);
       }
 
       // ── Subtitle Synchronization ─────────────────────────────────────────
@@ -1862,14 +2286,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               .replaceAll('&nbsp;', ' ')
               .trim();
           if (text != _currentSubtitleText) {
-            _currentSubtitleText = text;
+            _setCurrentSubtitleText(text);
           }
         } catch (_) {}
       } else if (!_subtitlesOn && _currentSubtitleText.isNotEmpty) {
-        _currentSubtitleText = '';
+        _setCurrentSubtitleText('');
       }
+      _publishControllerState(c);
     }
-    setState(() {});
   }
 
   Future<void> _prepareNextEpisode() async {
@@ -2247,12 +2671,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     HapticFeedback.selectionClick();
     if (_wantsPlayback) {
       _wantsPlayback = false;
+      _playingNotifier.value = false;
       c.pause();
       _persistProgress(c, forceTrakt: true);
       _hideTimer?.cancel();
       setState(() => _controlsVisible = true);
     } else {
       _wantsPlayback = true;
+      _playingNotifier.value = true;
       c.play();
       _showControls();
     }
@@ -2280,10 +2706,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   void _skipIntro() {
     HapticFeedback.selectionClick();
     _controller?.seekTo(const Duration(seconds: 90));
-    setState(() {
-      _showSkipIntro = false;
-      _skipIntroDismissed = true;
-    });
+    _setSkipIntroVisible(false);
+    _skipIntroDismissed = true;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -2573,7 +2997,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           setState(() {
             _subtitleController = ctrl;
             _selectedSubtitleTrack = track;
-            _currentSubtitleText = '';
+            _setCurrentSubtitleText('');
           });
           _subtitleSheetVersion.value++;
           DiagnosticService.instance.success(
@@ -2769,6 +3193,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     HapticFeedback.selectionClick();
     final next = !_subtitlesOn;
     setState(() => _subtitlesOn = next);
+    _setCurrentSubtitleText(_currentSubtitleText);
     if (next && _subtitleController == null) {
       final prefLang = context.read<SettingsService>().subtitleLanguage;
       final best = SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
@@ -3156,7 +3581,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 selectedQuality == VideoQuality.highest)
             ? VideoQuality.sd480
             : selectedQuality;
-        StreamProxyService.instance.setQualityTarget(_servedQuality);
+        StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
 
         await _swapToSource(
           onlineSource,
@@ -3209,7 +3634,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _slowSamples = 0;
       _fastSamples = 0;
       final target = selectedQuality == VideoQuality.auto
-          ? VideoQuality.auto
+          ? (_tvLayout ? VideoQuality.hd720 : VideoQuality.auto)
           : _preferredQuality;
       final sameFixed = target != VideoQuality.auto &&
           _servedQuality != VideoQuality.auto &&
@@ -3217,7 +3642,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (target != _servedQuality && !sameFixed) {
         _setServedQuality(target);
       } else {
-        StreamProxyService.instance.setQualityTarget(_servedQuality);
+        StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+        if (selectedQuality == VideoQuality.auto &&
+            _usesNativeVideoTrackSelection) {
+          final controller = _controller;
+          if (controller != null && controller.value.isInitialized) {
+            unawaited(
+              _selectNativeVideoQuality(controller, VideoQuality.auto),
+            );
+          }
+        }
       }
 
       if (mounted) {
@@ -3574,6 +4008,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted) return;
     final previousEpisode = _episodeNumber;
     final old = _controller;
+    final oldPosition = old?.value.position ?? Duration.zero;
+    _controllerReplacementInProgress = true;
+    _controllerInitRequestId++;
+    _forceNetworkProxyFallback = false;
+    _recordControllerReplacement(
+      'source switch to S$season E$episode',
+      oldPosition,
+    );
+    _bufferingDiagnosticStartedAt = null;
     _persistProgress(old, forceTrakt: true);
     _controller = null;
     old?.removeListener(_onTick);
@@ -3587,9 +4030,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _episodeOverride = episode;
     if (episode != previousEpisode) _episodeTitleOverride = null;
     _activeUrl = source.url;
+    _nativeVideoTrackSelectionUnavailable = false;
     _activeAsset = source.assetPath;
     _activeHeaders = source.headers;
     _activeCdn = source.cdn;
+    _activeIsCameraCopy = source.isCameraCopy;
     _activeSubtitles = source.subtitles;
     _activeObfHosts = source.obfHosts;
     _pendingManifest = source.masterPlaylist;
@@ -3615,7 +4060,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } else {
       _servedQuality = _preferredQuality;
     }
-    StreamProxyService.instance.setQualityTarget(_servedQuality);
+    StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
     if (resetStreamHistory) {
       _triedStreamUrls.clear();
       _currentProviderIndex = 0;
@@ -3623,10 +4068,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _currentProviderIndex = providerIndex;
     }
 
-    _showSkipIntro = false;
+    _setSkipIntroVisible(false);
     _skipIntroDismissed = false;
     _autoIntroSkipped = false;
-    _showNextEpisode = false;
+    _setNextEpisodeVisible(false);
+    _nextEpisodeCountdown = _kNextEpisodeCountdownSeconds;
+    _nextEpisodeCountdownNotifier.value = _nextEpisodeCountdown;
     _nextEpisodeTimer?.cancel();
     _preloadedNextEpisode = false;
     _preloadedNextSource = null;
@@ -3639,7 +4086,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _bufferingSince = null;
     _initRetryCount = 0;
     _error = null;
-    _currentSubtitleText = '';
+    _resetPlaybackNotifiers();
     _selectedSubtitleTrack = null;
     _subtitleController = null;
     _subtitleLoadSeq++;
@@ -3653,6 +4100,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _initController();
     _startQualitySampling();
     _showControls();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _showCameraCopyWarning();
+    });
   }
 
   int? get _seasonNumber =>
@@ -3818,8 +4268,44 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _showControls();
   }
 
+  void _onFrameTimings(List<FrameTiming> timings) {
+    if (!mounted) return;
+    for (final timing in timings) {
+      _uiFrameCount++;
+      final buildMs = timing.buildDuration.inMilliseconds;
+      final rasterMs = timing.rasterDuration.inMilliseconds;
+      if (buildMs >= 32 || rasterMs >= 32) {
+        _slowUiFrameCount++;
+        if (buildMs > _maxUiBuildFrameMs) _maxUiBuildFrameMs = buildMs;
+        if (rasterMs > _maxUiRasterFrameMs) _maxUiRasterFrameMs = rasterMs;
+      }
+    }
+
+    final now = DateTime.now();
+    if (now.difference(_lastUiFrameSummaryAt) >= const Duration(seconds: 30)) {
+      _logUiFrameSummary();
+      _lastUiFrameSummaryAt = now;
+    }
+  }
+
+  void _logUiFrameSummary() {
+    if (_uiFrameCount == 0) return;
+    DiagnosticService.instance.info(
+      'VideoPlayer',
+      'UI frame summary (session=$_sessionId): frames=$_uiFrameCount, '
+          'slowFrames=$_slowUiFrameCount (>=32ms), '
+          'maxBuild=${_maxUiBuildFrameMs}ms, maxRaster=${_maxUiRasterFrameMs}ms',
+    );
+    _uiFrameCount = 0;
+    _slowUiFrameCount = 0;
+    _maxUiBuildFrameMs = 0;
+    _maxUiRasterFrameMs = 0;
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeTimingsCallback(_onFrameTimings);
+    _logUiFrameSummary();
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       WidgetsBinding.instance.removeObserver(this);
       PlatformMediaChannel.stopListening();
@@ -3839,6 +4325,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _subtitleSheetVersion.dispose();
     _brightnessNotifier.dispose();
     _gestureHudNotifier.dispose();
+    _playbackProgressNotifier.dispose();
+    _playingNotifier.dispose();
+    _bufferingNotifier.dispose();
+    _displaySubtitleNotifier.dispose();
+    _skipIntroVisibilityNotifier.dispose();
+    _nextEpisodeVisibilityNotifier.dispose();
+    _nextEpisodeCountdownNotifier.dispose();
     try {
       ScreenBrightness.instance.resetApplicationScreenBrightness();
     } catch (_) {}
@@ -3964,26 +4457,24 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       ),
                     ),
                   if (_error == null) _buildGestureHud(),
-                  if (_error == null && _isBuffering)
-                    _buildBufferingIndicator(),
+                  if (_error == null)
+                    ValueListenableBuilder<bool>(
+                      valueListenable: _bufferingNotifier,
+                      builder: (_, isBuffering, __) {
+                        if (_isSwitchingStream ||
+                            _swappingSource ||
+                            !isBuffering) {
+                          return const SizedBox.shrink();
+                        }
+                        return _buildBufferingIndicator();
+                      },
+                    ),
                   if (_error == null && !_inPip) _buildControlsOverlay(),
                 ],
               ),
             );
           }),
         ));
-  }
-
-  /// True while the decoder is starved: the last frame stays on screen and a
-  /// spinner sits over it, instead of blanking the surface.
-  bool get _isBuffering {
-    final c = _controller;
-    return _error == null &&
-        !_isSwitchingStream &&
-        !_swappingSource &&
-        c != null &&
-        c.value.isInitialized &&
-        c.value.isBuffering;
   }
 
   Widget _buildBufferingIndicator() {
@@ -4439,106 +4930,123 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
             ),
           ],
-          if (_subtitlesOn &&
-              ((_controller?.value.caption.text.isNotEmpty ?? false) ||
-                  _currentSubtitleText.isNotEmpty))
-            AnimatedPositioned(
-              duration: dur,
-              curve: curve,
-              left: 24,
-              right: 24,
-              bottom: visible ? 96 : 32,
-              child: IgnorePointer(
-                child: Center(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.75),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      _currentSubtitleText.isNotEmpty
-                          ? _currentSubtitleText
-                          : (_controller?.value.caption.text ?? ''),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: _subtitleFontSize,
-                        fontWeight: FontWeight.w600,
-                        height: 1.3,
-                        shadows: const [
-                          Shadow(
-                              color: Colors.black,
-                              blurRadius: 4,
-                              offset: Offset(1, 1)),
-                        ],
+          if (_subtitlesOn)
+            ValueListenableBuilder<String>(
+              valueListenable: _displaySubtitleNotifier,
+              builder: (_, text, __) {
+                if (text.isEmpty) return const SizedBox.shrink();
+                return AnimatedPositioned(
+                  duration: dur,
+                  curve: curve,
+                  left: 24,
+                  right: 24,
+                  bottom: visible ? 96 : 32,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.75),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          text,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: _subtitleFontSize,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                            shadows: const [
+                              Shadow(
+                                color: Colors.black,
+                                blurRadius: 4,
+                                offset: Offset(1, 1),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
 
           // ── Skip Intro button ─────────────────────────────────────────────
-          if (_showSkipIntro)
-            Positioned(
-              bottom: visible ? 120 : 32,
-              right: 24,
-              child: AnimatedOpacity(
-                opacity: _showSkipIntro ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 250),
-                child: ExcludeFocusTraversal(
-                  excluding: !visible,
-                  child: TvButton(
-                    semanticLabel: 'Skip Intro',
-                    borderRadius: 999,
-                    onSelect: _skipIntro,
-                    child: OutlinedButton.icon(
-                      onPressed: _skipIntro,
-                      icon: const Icon(Icons.fast_forward_rounded, size: 16),
-                      label: const Text('Skip Intro'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        backgroundColor: Colors.black.withValues(alpha: 0.6),
-                        side: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.6)),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 10),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(999)),
-                        textStyle: const TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 13),
+          ValueListenableBuilder<bool>(
+            valueListenable: _skipIntroVisibilityNotifier,
+            builder: (_, showSkipIntro, __) {
+              if (!showSkipIntro) return const SizedBox.shrink();
+              return Positioned(
+                bottom: visible ? 120 : 32,
+                right: 24,
+                child: AnimatedOpacity(
+                  opacity: 1.0,
+                  duration: const Duration(milliseconds: 250),
+                  child: ExcludeFocusTraversal(
+                    excluding: !visible,
+                    child: TvButton(
+                      semanticLabel: 'Skip Intro',
+                      borderRadius: 999,
+                      onSelect: _skipIntro,
+                      child: OutlinedButton.icon(
+                        onPressed: _skipIntro,
+                        icon: const Icon(Icons.fast_forward_rounded, size: 16),
+                        label: const Text('Skip Intro'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          backgroundColor: Colors.black.withValues(alpha: 0.6),
+                          side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.6)),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 10),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(999)),
+                          textStyle: const TextStyle(
+                              fontWeight: FontWeight.w600, fontSize: 13),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ),
+              );
+            },
+          ),
 
           // ── Auto-next Episode overlay ──────────────────────────────────────
-          if (_showNextEpisode)
-            Positioned(
-              bottom: visible ? 112 : 24,
-              right: 20,
-              child: NextEpisodeHud(
-                season: _seasonNumber ?? 1,
-                episode: (_episodeNumber ?? 1) + 1,
-                episodeTitle: _seasonEpisodeTitles[(_episodeNumber ?? 1) + 1],
-                countdownSeconds: _nextEpisodeCountdown,
-                maxCountdownSeconds: _kNextEpisodeCountdownSeconds,
-                accentColor: _theme.accent,
-                onDismiss: () {
-                  _nextEpisodeTimer?.cancel();
-                  setState(() => _showNextEpisode = false);
-                },
-                onPlayNow: () {
-                  _nextEpisodeTimer?.cancel();
-                  setState(() => _showNextEpisode = false);
-                  _playNextEpisode();
-                },
-              ),
-            ),
+          ValueListenableBuilder<bool>(
+            valueListenable: _nextEpisodeVisibilityNotifier,
+            builder: (_, showNextEpisode, __) {
+              if (!showNextEpisode) return const SizedBox.shrink();
+              return Positioned(
+                bottom: visible ? 112 : 24,
+                right: 20,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _nextEpisodeCountdownNotifier,
+                  builder: (_, countdownSeconds, __) => NextEpisodeHud(
+                    season: _seasonNumber ?? 1,
+                    episode: (_episodeNumber ?? 1) + 1,
+                    episodeTitle:
+                        _seasonEpisodeTitles[(_episodeNumber ?? 1) + 1],
+                    countdownSeconds: countdownSeconds,
+                    maxCountdownSeconds: _kNextEpisodeCountdownSeconds,
+                    accentColor: _theme.accent,
+                    onDismiss: () {
+                      _nextEpisodeTimer?.cancel();
+                      _setNextEpisodeVisible(false);
+                    },
+                    onPlayNow: () {
+                      _nextEpisodeTimer?.cancel();
+                      _setNextEpisodeVisible(false);
+                      _playNextEpisode();
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
           if (_isSwitchingStream)
             Container(
               color: Colors.black.withValues(alpha: 0.55),
@@ -4628,6 +5136,42 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         ),
                       ),
                     ),
+                    if (_activeIsCameraCopy) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(
+                            color: Colors.orangeAccent.withValues(alpha: 0.6),
+                            width: 0.8,
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.videocam_off_rounded,
+                              size: 11,
+                              color: Colors.orangeAccent,
+                            ),
+                            SizedBox(width: 4),
+                            Text(
+                              'CAM COPY',
+                              style: TextStyle(
+                                color: Colors.orangeAccent,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (_resolvedCdn != null) ...[
                       const SizedBox(width: 8),
                       Container(
@@ -4701,7 +5245,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Widget _buildCenterControls() {
-    final playing = _controller?.value.isPlaying ?? false;
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -4714,30 +5257,33 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             onTap: () => _skip(-_theme.skipStep),
           ),
         const SizedBox(width: 28),
-        TvFocusable(
-          focusNode: _playFocusNode,
-          onSelect: _togglePlay,
-          semanticLabel: playing ? 'Pause' : 'Play',
-          scale: 1.08,
-          borderRadius: 36,
-          child: GestureDetector(
-            onTap: _togglePlay,
-            child: Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.45),
-                shape: BoxShape.circle,
-              ),
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                transitionBuilder: (child, anim) =>
-                    ScaleTransition(scale: anim, child: child),
-                child: Icon(
-                  playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  key: ValueKey(playing),
-                  color: Colors.white,
-                  size: 42,
+        ValueListenableBuilder<bool>(
+          valueListenable: _playingNotifier,
+          builder: (_, playing, __) => TvFocusable(
+            focusNode: _playFocusNode,
+            onSelect: _togglePlay,
+            semanticLabel: playing ? 'Pause' : 'Play',
+            scale: 1.08,
+            borderRadius: 36,
+            child: GestureDetector(
+              onTap: _togglePlay,
+              child: Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  shape: BoxShape.circle,
+                ),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  transitionBuilder: (child, anim) =>
+                      ScaleTransition(scale: anim, child: child),
+                  child: Icon(
+                    playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    key: ValueKey(playing),
+                    color: Colors.white,
+                    size: 42,
+                  ),
                 ),
               ),
             ),
@@ -4757,35 +5303,37 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Widget _buildBottomBar() {
-    final v = _controller!.value;
-    final position = _isScrubbing
-        ? Duration(seconds: _dragPositionSeconds.round())
-        : v.position;
-    final duration = v.duration;
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _SeekBar(
-            position: position,
-            duration: duration,
-            buffered: v.buffered.isEmpty ? Duration.zero : v.buffered.last.end,
-            theme: _theme,
-            onScrubStart: () {
-              _isScrubbing = true;
-              _dragPositionSeconds = position.inSeconds.toDouble();
-              _hideTimer?.cancel();
+          ValueListenableBuilder<_PlaybackProgress>(
+            valueListenable: _playbackProgressNotifier,
+            builder: (_, progress, __) {
+              final position = _isScrubbing
+                  ? Duration(seconds: _dragPositionSeconds.round())
+                  : progress.position;
+              return _SeekBar(
+                position: position,
+                duration: progress.duration,
+                buffered: progress.buffered,
+                theme: _theme,
+                onScrubStart: () {
+                  _isScrubbing = true;
+                  _dragPositionSeconds = position.inSeconds.toDouble();
+                  _hideTimer?.cancel();
+                },
+                onScrubUpdate: (seconds) {
+                  setState(() => _dragPositionSeconds = seconds);
+                },
+                onScrubEnd: (seconds) {
+                  _isScrubbing = false;
+                  _seekTo(Duration(seconds: seconds.round()));
+                },
+                onTogglePlay: _togglePlay,
+              );
             },
-            onScrubUpdate: (seconds) {
-              setState(() => _dragPositionSeconds = seconds);
-            },
-            onScrubEnd: (seconds) {
-              _isScrubbing = false;
-              _seekTo(Duration(seconds: seconds.round()));
-            },
-            onTogglePlay: _togglePlay,
           ),
           const SizedBox(height: 6),
           LayoutBuilder(builder: (context, constraints) {
@@ -4794,11 +5342,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             final tiny = w < 340;
 
             final time = Flexible(
-              child: Text(
-                '${_fmt(position)} / ${_fmt(duration)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _timeStyle,
+              child: ValueListenableBuilder<_PlaybackProgress>(
+                valueListenable: _playbackProgressNotifier,
+                builder: (_, progress, __) {
+                  final position = _isScrubbing
+                      ? Duration(seconds: _dragPositionSeconds.round())
+                      : progress.position;
+                  return Text(
+                    '${_fmt(position)} / ${_fmt(progress.duration)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _timeStyle,
+                  );
+                },
               ),
             );
 
@@ -4874,28 +5430,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   semanticLabel: _muted || _volume == 0 ? 'Unmute' : 'Mute',
                   onTap: _toggleMute,
                 ),
-                if (!compact && w >= 560) ...[
-                  const SizedBox(width: 4),
-                  SizedBox(
-                    width: 90,
-                    child: SliderTheme(
-                      data: SliderThemeData(
-                        trackHeight: 3,
-                        activeTrackColor: _theme.accent,
-                        inactiveTrackColor:
-                            Colors.white.withValues(alpha: 0.25),
-                        thumbColor: _theme.accent,
-                        overlayColor: _theme.accent.withValues(alpha: 0.2),
-                        thumbShape:
-                            const RoundSliderThumbShape(enabledThumbRadius: 6),
-                      ),
-                      child: Slider(
-                        value: _muted ? 0 : _volume,
-                        onChanged: _setVolume,
-                      ),
-                    ),
-                  ),
-                ],
               ],
               if (!tiny) ...[
                 const SizedBox(width: 8),
@@ -4998,6 +5532,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _retryPlayback() {
     _initRetryCount = 0;
+    final old = _controller;
+    final oldPosition = old != null && old.value.isInitialized
+        ? old.value.position
+        : Duration.zero;
+    _controllerReplacementInProgress = true;
+    _controllerInitRequestId++;
+    _recordControllerReplacement('user retry', oldPosition);
+    _bufferingDiagnosticStartedAt = null;
     _controller?.removeListener(_onTick);
     _controller?.dispose();
     _controller = null;

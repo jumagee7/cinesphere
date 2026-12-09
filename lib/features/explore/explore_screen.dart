@@ -477,6 +477,7 @@ class _ExploreScreenState extends State<ExploreScreen>
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<MovieProvider>();
+    final metrics = ScreenMetrics.of(context);
     final movies = _filteredMovies;
     final showGenreGrid = _query.isEmpty && _activeCategory == 'All';
     final isLoadingGenre = provider.isLoadingGenre && movies.isEmpty;
@@ -503,7 +504,7 @@ class _ExploreScreenState extends State<ExploreScreen>
             pinned: true,
             delegate: StickyFilterHeaderDelegate(child: _buildCategories()),
           ),
-          if (showGenreGrid) ..._genreGridSlivers(),
+          if (showGenreGrid && !metrics.couch) ..._genreGridSlivers(),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
@@ -588,13 +589,14 @@ class _ExploreScreenState extends State<ExploreScreen>
                   childCount: movies.length,
                 ),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: ScreenMetrics.of(context).posterColumns,
-                  childAspectRatio: 0.65,
+                  crossAxisCount: metrics.posterColumns,
+                  childAspectRatio: metrics.posterAspectRatio,
                   crossAxisSpacing: 12,
                   mainAxisSpacing: 12,
                 ),
               ),
             ),
+          if (showGenreGrid && metrics.couch) ..._genreGridSlivers(),
           if (isLoadingMore)
             const SliverToBoxAdapter(
               child: Padding(

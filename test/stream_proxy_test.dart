@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cinesphere/core/services/diagnostic_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:cinesphere/core/services/settings_service.dart';
@@ -23,8 +24,18 @@ const _masterWithTargetTie = '#EXTM3U\n'
     '720p.m3u8\n';
 
 void main() {
-  setUp(() => StreamProxyService.instance.setQualityTarget(VideoQuality.auto));
-  tearDown(() => StreamProxyService.instance.setAudioTarget(null));
+  setUp(() {
+    StreamProxyService.instance.setQualityTarget(VideoQuality.auto);
+    StreamProxyService.instance.configureSlowRequestThreshold(
+      const Duration(seconds: 2),
+    );
+  });
+  tearDown(() {
+    StreamProxyService.instance.setAudioTarget(null);
+    StreamProxyService.instance.configureSlowRequestThreshold(
+      const Duration(seconds: 2),
+    );
+  });
 
   test('StreamProxy resolves proxy URL and reconstructs segment URLs correctly',
       () async {
@@ -171,6 +182,71 @@ void main() {
       final media = await http.read(Uri.parse(proxyUrl));
       expect(media.length, mediaBytes);
       expect(proxy.takeRelayedBytes(), greaterThanOrEqualTo(mediaBytes));
+    } finally {
+      await proxy.stop();
+      await upstream.close(force: true);
+    }
+  });
+
+  test('aggregates successful proxy requests without logging signed URLs',
+      () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    upstream.listen((req) async {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      req.response.add(List<int>.filled(128, 7));
+      await req.response.close();
+    });
+
+    final proxy = StreamProxyService.instance;
+    final diagnostics = DiagnosticService.instance;
+    const secret = 'proxy-secret-token';
+    proxy.configureSlowRequestThreshold(Duration.zero);
+    final sourceUrl =
+        'http://127.0.0.1:${upstream.port}/video.mp4?token=$secret';
+    try {
+      final proxyUrl = await proxy.start(sourceUrl, const {});
+      final logsBeforeRequest = diagnostics.logs.length;
+      final body = await http.read(Uri.parse(proxyUrl));
+      expect(body.length, 128);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        diagnostics.logs
+            .skip(logsBeforeRequest)
+            .where((entry) =>
+                entry.tag == 'StreamProxy' &&
+                entry.message.contains('Slow media request'))
+            .length,
+        1,
+      );
+      expect(proxy.requestStats.totalRequests, 1);
+      expect(proxy.requestStats.successfulRequests, 1);
+      expect(proxy.requestStats.failedRequests, 0);
+      expect(proxy.requestStats.slowRequests, 1);
+
+      diagnostics.info('Test', 'Resolved signed source: $sourceUrl');
+      expect(diagnostics.logs.last.message, contains('[URL redacted]'));
+      expect(diagnostics.logs.last.message, isNot(contains(secret)));
+      diagnostics.info('Test', 'Cookie: session=$secret');
+      expect(diagnostics.logs.last.message, isNot(contains(secret)));
+
+      await proxy.stop();
+      expect(
+        diagnostics.logs.any(
+          (entry) =>
+              entry.tag == 'StreamProxy' &&
+              entry.message.contains('Proxy request summary') &&
+              entry.message.contains('1 total, 1 successful'),
+        ),
+        isTrue,
+      );
+      expect(
+        diagnostics.logs.every(
+          (entry) =>
+              !entry.message.contains(secret) &&
+              !(entry.details?.contains(secret) ?? false),
+        ),
+        isTrue,
+      );
     } finally {
       await proxy.stop();
       await upstream.close(force: true);

@@ -63,7 +63,16 @@ class ScreenMetrics {
   double get heroHeight => (height * 0.6).clamp(420.0, 560.0);
 
   /// Search / browse posters, ~150px per tile.
-  int get posterColumns => couch ? 3 : _columns(150, 2, 8);
+  int get posterColumns => couch ? 4 : _columns(150, 2, 8);
+
+  /// TV Explore cards are sized to keep two rows visible below the chrome.
+  double get posterAspectRatio {
+    if (!couch) return 0.65;
+    final tileWidth = (width - 32 - 3 * 12) / 4;
+    // Reserve room for the app bar, category filters, and catalog heading.
+    final tileHeight = ((height - 210 - 12) / 2).clamp(120.0, 450.0);
+    return (tileWidth / tileHeight).clamp(0.65, 1.35).toDouble();
+  }
 
   /// The tighter library grid, ~110px per tile.
   int get tileColumns => couch ? 4 : _columns(110, 3, 7);

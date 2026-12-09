@@ -493,6 +493,7 @@ class BingeApiResolverService {
             url: streamUrl,
             referer: '$_baseUrl/',
             origin: _baseUrl,
+            isCameraCopy: StreamSourceClassifier.isCameraCopy([srv, resolved]),
             subtitles: mergedSubs,
             audioTracks: tracks.audioTracks,
             masterPlaylist: masterBody,

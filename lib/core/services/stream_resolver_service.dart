@@ -38,19 +38,65 @@ class AudioTrackOption {
       this.language.toLowerCase().startsWith(language.toLowerCase());
 }
 
+class StreamSourceClassifier {
+  static const _releaseMetadataKeys = {
+    'filename',
+    'file',
+    'label',
+    'quality',
+    'qualitylabel',
+    'release',
+    'releasegroup',
+    'releasename',
+    'riptype',
+    'source',
+    'sourcename',
+    'sourcetype',
+    'videosource',
+  };
+
+  static final _cameraCopyPattern = RegExp(
+    r'(?:^|[^a-z0-9])(?:hd[\s._-]*cam(?:[\s._-]*rip)?|cam(?:[\s._-]*rip)?|hd[\s._-]*ts|telesync|tele[\s._-]*sync)(?:$|[^a-z0-9])',
+    caseSensitive: false,
+  );
+
+  static bool isCameraCopy(Iterable<Map<String, dynamic>> metadata) {
+    for (final record in metadata) {
+      for (final entry in record.entries) {
+        final key = entry.key.toLowerCase().replaceAll(
+              RegExp(r'[^a-z0-9]'),
+              '',
+            );
+        final value = entry.value;
+        if (_releaseMetadataKeys.contains(key) &&
+            value is String &&
+            _cameraCopyPattern.hasMatch(value)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+}
+
 /// Container for a resolved stream URL and its HTTP headers
 /// (specifically Referer, Origin, and Cookie) required to bypass CDN/Cloudflare hotlink protection.
 class ResolvedStream {
   final String url;
   final String? origin;
   final String? referer;
+  final bool isCameraCopy;
+
   /// Raw cookie string captured from the WebView session (e.g. "name=val; name2=val2").
   /// Passed as the `Cookie` header so ExoPlayer can replay the stream with the same session.
   final String? cookies;
+
   /// Subtitle tracks discovered in the media manifest or API response.
   final List<SubtitleTrack> subtitles;
+
   /// Audio renditions discovered in the HLS master playlist.
   final List<AudioTrackOption> audioTracks;
+
   /// The master playlist body, when it was already fetched during resolution.
   /// The player's local proxy serves it for the first manifest request instead
   /// of paying for another round trip.
@@ -64,6 +110,7 @@ class ResolvedStream {
     required this.url,
     this.origin,
     this.referer,
+    this.isCameraCopy = false,
     this.cookies,
     this.subtitles = const [],
     this.audioTracks = const [],
@@ -80,7 +127,8 @@ class ResolvedStream {
 
     // Known CDN mappings: conversionfocusedstudio.site and nextgencloudfabric
     // require Referer from nextgencloudfabric.com or player.autoembed.co.
-    if (host.contains('conversionfocusedstudio.site') || host.contains('nextgencloudfabric')) {
+    if (host.contains('conversionfocusedstudio.site') ||
+        host.contains('nextgencloudfabric')) {
       ref ??= 'https://nextgencloudfabric.com/';
       orig ??= 'https://nextgencloudfabric.com';
     }
@@ -214,45 +262,159 @@ class StreamResolverService {
     'https://vidsrc.pm/embed/tv/',
   ];
   static const List<String> _embedPagePatterns = [
-    'autoembed.co', 'autoembed.me', 'vidsrc.to', 'vidsrc.sh', 'vidsrc.me', 'vsembed.ru',
-    'vidsrc.net', 'histats.com', 'cloudflareinsights.com', 'disable-devtool',
-    '.js', '.css', '.svg', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2', '.ttf',
+    'autoembed.co',
+    'autoembed.me',
+    'vidsrc.to',
+    'vidsrc.sh',
+    'vidsrc.me',
+    'vsembed.ru',
+    'vidsrc.net',
+    'histats.com',
+    'cloudflareinsights.com',
+    'disable-devtool',
+    '.js',
+    '.css',
+    '.svg',
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.gif',
+    '.ico',
+    '.woff',
+    '.woff2',
+    '.ttf',
   ];
   static const List<String> _blockedDomains = [
-    'doubleclick.net', 'googlesyndication.com', 'googletagmanager.com',
-    'facebook.com', 'amazon-adsystem.com', 'moatads.com', 'adnxs.com',
-    'criteo.com', 'outbrain.com', 'histats.com', 'gtcinfight.cfd', 'disable-devtool',
+    'doubleclick.net',
+    'googlesyndication.com',
+    'googletagmanager.com',
+    'facebook.com',
+    'amazon-adsystem.com',
+    'moatads.com',
+    'adnxs.com',
+    'criteo.com',
+    'outbrain.com',
+    'histats.com',
+    'gtcinfight.cfd',
+    'disable-devtool',
   ];
   static const List<String> _skipDomains = [
-    'youtube.com', 'youtu.be', 'vimeo.com', 'dailymotion.com',
+    'youtube.com',
+    'youtu.be',
+    'vimeo.com',
+    'dailymotion.com',
   ];
   static const List<String> _allowedNavigationHosts = [
-    'autoembed', 'vidsrc', 'vidlink', 'multiembed', '2embed', 'superembed',
-    'playit', 'filemoon', 'moonplayer', 'vidplay', 'vipstream', 'fastcdn',
-    'vidmoly', 'vidhide', 'voe', 'streamwish', 'streamtape', 'rabbitstream',
-    'megacloud', 'dokicloud', 'streamlare', 'mixdrop', 'upstream', 'doodstream',
-    'streamcrypt', 'conversionfocusedstudio', 'nextgencloudfabric', 'birchandbloom',
-    'stellarconductornexus', 'cloudflarestorage',
+    'autoembed',
+    'vidsrc',
+    'vidlink',
+    'multiembed',
+    '2embed',
+    'superembed',
+    'playit',
+    'filemoon',
+    'moonplayer',
+    'vidplay',
+    'vipstream',
+    'fastcdn',
+    'vidmoly',
+    'vidhide',
+    'voe',
+    'streamwish',
+    'streamtape',
+    'rabbitstream',
+    'megacloud',
+    'dokicloud',
+    'streamlare',
+    'mixdrop',
+    'upstream',
+    'doodstream',
+    'streamcrypt',
+    'conversionfocusedstudio',
+    'nextgencloudfabric',
+    'birchandbloom',
+    'stellarconductornexus',
+    'cloudflarestorage',
   ];
   static const List<String> _validCdnKeywords = [
-    'vidsrc', 'autoembed', 'playit', 'filemoon', 'moonplayer',
-    'vidplay', 'vipstream', 'fastcdn', 'vidmoly', 'vidhide',
-    'voe', 'streamwish', 'streamtape', 'rabbitstream', 'megacloud',
-    'dokicloud', 'streamlare', 'mixdrop', 'upstream', 'doodstream',
-    'streamcrypt', 'cloudflarestorage', 'vidlink', 'multiembed',
-    'jwplayer', '2embed', 'superembed', 'embed', 'birchandbloom',
-    'stellarconductornexus', 'nextgencloudfabric', 'conversionfocusedstudio',
-    'shadowlands', 'neonstream', 'streamtape', 'videoview',
+    'vidsrc',
+    'autoembed',
+    'playit',
+    'filemoon',
+    'moonplayer',
+    'vidplay',
+    'vipstream',
+    'fastcdn',
+    'vidmoly',
+    'vidhide',
+    'voe',
+    'streamwish',
+    'streamtape',
+    'rabbitstream',
+    'megacloud',
+    'dokicloud',
+    'streamlare',
+    'mixdrop',
+    'upstream',
+    'doodstream',
+    'streamcrypt',
+    'cloudflarestorage',
+    'vidlink',
+    'multiembed',
+    'jwplayer',
+    '2embed',
+    'superembed',
+    'embed',
+    'birchandbloom',
+    'stellarconductornexus',
+    'nextgencloudfabric',
+    'conversionfocusedstudio',
+    'shadowlands',
+    'neonstream',
+    'streamtape',
+    'videoview',
   ];
   static const List<String> _blacklistedTerms = [
-    'exoclick', 'adsterra', 'popcash', 'propeller', 'juicyads',
-    'trafficjunky', 'ero', 'porn', 'cam', 'adult', 'sex', 'tube',
-    'dating', 'bet', 'casino', 'strip', 'cams', 'livejasmin',
-    'chaturbate', 'bongacams', 'doubleclick', 'googleads', 'adnxs',
-    'moatads', 'criteo', 'outbrain', 'histats', 'tagivi',
-    'createlouisville', 'gussiessmutchy', 'preroll', 'midroll',
-    'vast', 'vpaid', 'banner', 'adserver', 'popunder', 'popup',
-    'adcontent', 'syndication',
+    'exoclick',
+    'adsterra',
+    'popcash',
+    'propeller',
+    'juicyads',
+    'trafficjunky',
+    'ero',
+    'porn',
+    'cam',
+    'adult',
+    'sex',
+    'tube',
+    'dating',
+    'bet',
+    'casino',
+    'strip',
+    'cams',
+    'livejasmin',
+    'chaturbate',
+    'bongacams',
+    'doubleclick',
+    'googleads',
+    'adnxs',
+    'moatads',
+    'criteo',
+    'outbrain',
+    'histats',
+    'tagivi',
+    'createlouisville',
+    'gussiessmutchy',
+    'preroll',
+    'midroll',
+    'vast',
+    'vpaid',
+    'banner',
+    'adserver',
+    'popunder',
+    'popup',
+    'adcontent',
+    'syndication',
   ];
   static const Duration _perProviderTimeout = Duration(seconds: 22);
   static GlobalKey<NavigatorState>? _navigatorKey;
@@ -272,12 +434,17 @@ class StreamResolverService {
     List<String> excludeUrls = const [],
     int startProviderIndex = 0,
   }) async {
-    _log('resolve() tmdbId=$tmdbId imdbId=$imdbId isTV=$isTV S${season}E$episode quickPlay=$quickPlay parallel=$parallelCount startIdx=$startProviderIndex exclude=${excludeUrls.length}', level: LogLevel.info);
+    _log(
+        'resolve() tmdbId=$tmdbId imdbId=$imdbId isTV=$isTV S${season}E$episode quickPlay=$quickPlay parallel=$parallelCount startIdx=$startProviderIndex exclude=${excludeUrls.length}',
+        level: LogLevel.info);
     final rawProviders = isTV ? _tvProviders : _movieProviders;
     final List<String> providers;
     if (startProviderIndex > 0 && rawProviders.isNotEmpty) {
       final shift = startProviderIndex % rawProviders.length;
-      providers = [...rawProviders.sublist(shift), ...rawProviders.sublist(0, shift)];
+      providers = [
+        ...rawProviders.sublist(shift),
+        ...rawProviders.sublist(0, shift)
+      ];
     } else {
       providers = List.of(rawProviders);
     }
@@ -293,26 +460,39 @@ class StreamResolverService {
 
     if (quickPlay && parallelCount > 1) {
       for (int i = 0; i < providers.length; i += parallelCount) {
-        final end = (i + parallelCount < providers.length) ? i + parallelCount : providers.length;
+        final end = (i + parallelCount < providers.length)
+            ? i + parallelCount
+            : providers.length;
         final batch = providers.sublist(i, end);
-        _log('⚡ Quick Play: racing batch ${i ~/ parallelCount + 1} (${batch.length} providers)');
+        _log(
+            '⚡ Quick Play: racing batch ${i ~/ parallelCount + 1} (${batch.length} providers)');
 
         final completer = Completer<ResolvedStream?>();
         int completedCount = 0;
 
         for (final p in batch) {
-          final embedUrl = _buildUrl(base: p, tmdbId: tmdbId, imdbId: imdbId, isTV: isTV, season: season, episode: episode);
-          _runInterceptor(embedUrl).then((res) {
-            if (isCandidateValid(res) && !completer.isCompleted) {
-              _log('⚡ Quick Play winner: ${res!.url}', level: LogLevel.success);
-              completer.complete(res);
-            }
-          }).catchError((_) => null).whenComplete(() {
-            completedCount++;
-            if (completedCount == batch.length && !completer.isCompleted) {
-              completer.complete(null);
-            }
-          });
+          final embedUrl = _buildUrl(
+              base: p,
+              tmdbId: tmdbId,
+              imdbId: imdbId,
+              isTV: isTV,
+              season: season,
+              episode: episode);
+          _runInterceptor(embedUrl)
+              .then((res) {
+                if (isCandidateValid(res) && !completer.isCompleted) {
+                  _log('⚡ Quick Play winner: ${res!.url}',
+                      level: LogLevel.success);
+                  completer.complete(res);
+                }
+              })
+              .catchError((_) => null)
+              .whenComplete(() {
+                completedCount++;
+                if (completedCount == batch.length && !completer.isCompleted) {
+                  completer.complete(null);
+                }
+              });
         }
 
         final best = await completer.future;
@@ -322,16 +502,25 @@ class StreamResolverService {
       }
     } else {
       for (int i = 0; i < providers.length; i++) {
-        final embedUrl = _buildUrl(base: providers[i], tmdbId: tmdbId, imdbId: imdbId, isTV: isTV, season: season, episode: episode);
-        _log('Trying provider ${i+1}/${providers.length}: $embedUrl');
+        final embedUrl = _buildUrl(
+            base: providers[i],
+            tmdbId: tmdbId,
+            imdbId: imdbId,
+            isTV: isTV,
+            season: season,
+            episode: episode);
+        _log('Trying provider ${i + 1}/${providers.length}: $embedUrl');
         final sw = Stopwatch()..start();
         final result = await _runInterceptor(embedUrl);
         sw.stop();
         if (isCandidateValid(result)) {
-          _log('Stream resolved via provider ${i+1} (${sw.elapsedMilliseconds}ms): ${result!.url}', level: LogLevel.success);
+          _log(
+              'Stream resolved via provider ${i + 1} (${sw.elapsedMilliseconds}ms): ${result!.url}',
+              level: LogLevel.success);
           return result;
         }
-        _log('Provider ${i+1} failed after ${sw.elapsedMilliseconds}ms', level: LogLevel.warning);
+        _log('Provider ${i + 1} failed after ${sw.elapsedMilliseconds}ms',
+            level: LogLevel.warning);
       }
     }
 
@@ -364,32 +553,56 @@ class StreamResolverService {
     if (base.contains('?tmdb=')) {
       if (hasImdb) {
         final imdbBase = base.replaceFirst('?tmdb=', '?imdb=');
-        return isTV ? '$imdbBase$imdbId&season=$season&episode=$episode' : '$imdbBase$imdbId';
+        return isTV
+            ? '$imdbBase$imdbId&season=$season&episode=$episode'
+            : '$imdbBase$imdbId';
       }
-      return isTV ? '$base$tmdbId&season=$season&episode=$episode' : '$base$tmdbId';
+      return isTV
+          ? '$base$tmdbId&season=$season&episode=$episode'
+          : '$base$tmdbId';
     }
     final id = (hasImdb && !base.contains('tmdb')) ? imdbId : '$tmdbId';
     return isTV ? '$base$id/$season-$episode' : '$base$id';
   }
 
-
   static Future<ResolvedStream?> _runInterceptor(String embedUrl) async {
     final overlay = _navigatorKey?.currentState?.overlay;
-    if (overlay == null) { _log('navigatorKey overlay is null'); return null; }
+    if (overlay == null) {
+      _log('navigatorKey overlay is null');
+      return null;
+    }
     final sc = StreamController<ResolvedStream?>();
     OverlayEntry? entry;
     Timer? timeoutTimer;
     void finish(ResolvedStream? stream) {
       if (sc.isClosed) return;
-      sc.add(stream); sc.close();
-      SchedulerBinding.instance.addPostFrameCallback((_) { try { entry?.remove(); entry = null; } catch (_) {} });
+      sc.add(stream);
+      sc.close();
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        try {
+          entry?.remove();
+          entry = null;
+        } catch (_) {}
+      });
     }
-    timeoutTimer = Timer(_perProviderTimeout, () { _log('Timeout: $embedUrl'); finish(null); });
-    entry = OverlayEntry(builder: (_) => _HiddenWebViewHost(
-      url: embedUrl,
-      onStreamFound: (stream) { timeoutTimer?.cancel(); finish(stream); },
-      onFatalError: (msg) { timeoutTimer?.cancel(); _log('Fatal: $msg'); finish(null); },
-    ));
+
+    timeoutTimer = Timer(_perProviderTimeout, () {
+      _log('Timeout: $embedUrl');
+      finish(null);
+    });
+    entry = OverlayEntry(
+        builder: (_) => _HiddenWebViewHost(
+              url: embedUrl,
+              onStreamFound: (stream) {
+                timeoutTimer?.cancel();
+                finish(stream);
+              },
+              onFatalError: (msg) {
+                timeoutTimer?.cancel();
+                _log('Fatal: $msg');
+                finish(null);
+              },
+            ));
     overlay.insert(entry!);
     _log('WebView overlay inserted: $embedUrl');
     return sc.stream.first.catchError((_) => null as ResolvedStream?);
@@ -405,9 +618,15 @@ class StreamResolverService {
     }
 
     if (lower.contains('/embed/')) return false;
-    for (final d in _blockedDomains) { if (lower.contains(d)) return false; }
-    for (final d in _skipDomains) { if (lower.contains(d)) return false; }
-    for (final p in _embedPagePatterns) { if (lower.contains(p)) return false; }
+    for (final d in _blockedDomains) {
+      if (lower.contains(d)) return false;
+    }
+    for (final d in _skipDomains) {
+      if (lower.contains(d)) return false;
+    }
+    for (final p in _embedPagePatterns) {
+      if (lower.contains(p)) return false;
+    }
 
     final uri = Uri.tryParse(url);
     if (uri == null) return false;
@@ -452,7 +671,10 @@ class _HiddenWebViewHost extends StatefulWidget {
   final String url;
   final ValueChanged<ResolvedStream> onStreamFound;
   final ValueChanged<String> onFatalError;
-  const _HiddenWebViewHost({required this.url, required this.onStreamFound, required this.onFatalError});
+  const _HiddenWebViewHost(
+      {required this.url,
+      required this.onStreamFound,
+      required this.onFatalError});
   @override
   State<_HiddenWebViewHost> createState() => _HiddenWebViewHostState();
 }
@@ -484,8 +706,10 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
           if (embedUri != null && embedUri.host != uri.host) {
             final embedCookies = await mgr.getCookies(url: WebUri(widget.url));
             if (embedCookies.isNotEmpty) {
-              cookieHeader = embedCookies.map((c) => '${c.name}=${c.value}').join('; ');
-              _log('Embed cookies captured (${embedCookies.length}): $cookieHeader');
+              cookieHeader =
+                  embedCookies.map((c) => '${c.name}=${c.value}').join('; ');
+              _log(
+                  'Embed cookies captured (${embedCookies.length}): $cookieHeader');
             }
           }
         }
@@ -648,13 +872,19 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
   @override
   Widget build(BuildContext context) {
     return Positioned(
-      left: -500, top: -500, width: 400, height: 400,
+      left: -500,
+      top: -500,
+      width: 400,
+      height: 400,
       child: Material(
         type: MaterialType.transparency,
         child: InAppWebView(
           initialUrlRequest: URLRequest(url: WebUri(widget.url)),
           initialUserScripts: UnmodifiableListView([
-            UserScript(source: _bridgeScript, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START, forMainFrameOnly: false),
+            UserScript(
+                source: _bridgeScript,
+                injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+                forMainFrameOnly: false),
           ]),
           initialSettings: InAppWebViewSettings(
             javaScriptEnabled: true,
@@ -667,9 +897,11 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
             supportZoom: false,
             mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
             cacheEnabled: true,
-            useShouldInterceptRequest: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+            useShouldInterceptRequest:
+                !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
             useShouldOverrideUrlLoading: true,
-            userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+            userAgent:
+                'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
           ),
           onCreateWindow: (ctrl, request) async {
             _log('Blocked ad popup window');
@@ -683,15 +915,21 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
               callback: (args) {
                 if (args.isNotEmpty && args[0] != null) {
                   final candidate = args[0].toString();
-                  final origin = args.length > 1 && args[1] != null && args[1].toString().isNotEmpty
+                  final origin = args.length > 1 &&
+                          args[1] != null &&
+                          args[1].toString().isNotEmpty
                       ? args[1].toString()
                       : null;
-                  final referer = args.length > 2 && args[2] != null && args[2].toString().isNotEmpty
+                  final referer = args.length > 2 &&
+                          args[2] != null &&
+                          args[2].toString().isNotEmpty
                       ? args[2].toString()
                       : null;
-                  _log('JS candidate: $candidate (origin: $origin, ref: $referer)');
+                  _log(
+                      'JS candidate: $candidate (origin: $origin, ref: $referer)');
                   if (StreamResolverService.isStream(candidate)) {
-                    _log('JS Bridge confirmed: $candidate', level: LogLevel.success);
+                    _log('JS Bridge confirmed: $candidate',
+                        level: LogLevel.success);
                     unawaited(_found(ResolvedStream(
                       url: candidate,
                       origin: origin,
@@ -729,10 +967,9 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
               }
             }
 
-            final accept = (request.headers?['Accept'] ??
-                    request.headers?['accept'] ??
-                    '')
-                .toLowerCase();
+            final accept =
+                (request.headers?['Accept'] ?? request.headers?['accept'] ?? '')
+                    .toLowerCase();
             final isDocumentAccept = accept.contains('text/html');
             if (!_done &&
                 !(isDocumentAccept &&
@@ -742,7 +979,9 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
               final reqHeaders = request.headers;
               final referer = reqHeaders?['Referer'] ?? reqHeaders?['referer'];
               final origin = reqHeaders?['Origin'] ?? reqHeaders?['origin'];
-              _log('Network stream intercepted: $url (origin=$origin ref=$referer)', level: LogLevel.success);
+              _log(
+                  'Network stream intercepted: $url (origin=$origin ref=$referer)',
+                  level: LogLevel.success);
               await _found(ResolvedStream(
                 url: url,
                 origin: origin,
@@ -750,7 +989,10 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
               ));
               return WebResourceResponse(statusCode: 200, data: null);
             }
-            if (url.contains('.m3u8') || url.contains('.mp4') || url.contains('getSources') || url.contains('api.php')) {
+            if (url.contains('.m3u8') ||
+                url.contains('.mp4') ||
+                url.contains('getSources') ||
+                url.contains('api.php')) {
               _log('Inspected: $url');
             }
             return null;
@@ -762,7 +1004,8 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
             final uri = action.request.url?.uriValue;
             if (uri != null && uri.host.isNotEmpty) {
               final host = uri.host.toLowerCase();
-              final isAllowed = StreamResolverService._allowedNavigationHosts.any((h) => host.contains(h));
+              final isAllowed = StreamResolverService._allowedNavigationHosts
+                  .any((h) => host.contains(h));
               if (!isAllowed) {
                 _log('Blocked external ad redirect: $url');
                 return NavigationActionPolicy.CANCEL;
@@ -787,11 +1030,15 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
             return NavigationActionPolicy.ALLOW;
           },
           onReceivedHttpError: (ctrl, request, response) {
-            _log('HTTP ${response.statusCode} on ${request.url}', level: LogLevel.warning);
+            _log('HTTP ${response.statusCode} on ${request.url}',
+                level: LogLevel.warning);
           },
           onReceivedError: (ctrl, request, error) {
-            _log('Network error: ${error.description} on ${request.url}', level: LogLevel.error);
-            if (request.isForMainFrame == true) { _fatalError('${error.description} (${error.type})'); }
+            _log('Network error: ${error.description} on ${request.url}',
+                level: LogLevel.error);
+            if (request.isForMainFrame == true) {
+              _fatalError('${error.description} (${error.type})');
+            }
           },
           onConsoleMessage: (ctrl, msg) {
             final text = msg.message;
@@ -814,7 +1061,10 @@ class _HiddenWebViewHostState extends State<_HiddenWebViewHost> {
   }
 
   @override
-  void dispose() { _ctrl?.stopLoading(); super.dispose(); }
+  void dispose() {
+    _ctrl?.stopLoading();
+    super.dispose();
+  }
 
   static void _log(String msg, {LogLevel level = LogLevel.info}) =>
       DiagnosticService.instance.log('WebView', msg, level: level);
