@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform, Directory, File, HttpStatus;
+import 'dart:isolate';
 import 'dart:math' show min;
 import 'package:dio/dio.dart' as dio_pkg;
 import 'package:encrypt/encrypt.dart' as encrypt_pkg;
@@ -319,6 +320,7 @@ class DownloadEngine {
     int lastReceived = 0;
     int lastTimestamp = DateTime.now().millisecondsSinceEpoch;
     int speedBytesPerSec = 0;
+    int lastProgressTime = 0;
     int lastNotificationTime = 0;
     int lastNotificationPct = -1;
 
@@ -335,6 +337,12 @@ class DownloadEngine {
           }
 
           final now = DateTime.now().millisecondsSinceEpoch;
+          final isDone = total > 0 && received >= total;
+          // Emit at most every ~400ms so Dio socket chunks do not rebuild the
+          // entire UI widget tree hundreds of times per second.
+          if (!isDone && now - lastProgressTime < 400) return;
+          lastProgressTime = now;
+
           final timeDelta = now - lastTimestamp;
           if (timeDelta >= 400) {
             final bytesDelta = received - lastReceived;
@@ -587,8 +595,8 @@ class DownloadEngine {
 
         final isFinal = completedSegments >= totalSegments;
         // Several workers can land in the same event-loop turn; redrawing the
-        // tile and the notification for each one wastes frames for nothing.
-        if (!force && !isFinal && now - lastEmitTimestamp < 150) return;
+        // tile and the notification for each one wastes frames and causes stutter.
+        if (!force && !isFinal && now - lastEmitTimestamp < 400) return;
         lastEmitTimestamp = now;
 
         final pct = (completedSegments / totalSegments).clamp(0.0, 1.0);
@@ -739,7 +747,7 @@ class DownloadEngine {
 
   /// Segments are independent HTTP objects, so overlapping a handful of
   /// requests turns a latency-bound fetch into a bandwidth-bound one.
-  static const int _segmentConcurrency = 6;
+  static const int _segmentConcurrency = 4;
 
   /// Converts an already-staged HLS folder (`index.m3u8` / `video.m3u8` + `.ts`
   /// segments) into a single `.mp4` file (or SAF URI if using a SAF custom folder).
@@ -759,16 +767,58 @@ class DownloadEngine {
       if (!await playlistFile.exists()) return null;
       final hlsDir = playlistFile.parent.path;
 
-      final videoPlaylist = File('$hlsDir/video.m3u8').existsSync()
+      File videoPlaylist = File('$hlsDir/video.m3u8').existsSync()
           ? File('$hlsDir/video.m3u8')
           : playlistFile;
-      final video = await _parseLocalPlaylistForFold(videoPlaylist);
+      File? audioPlaylist =
+          File('$hlsDir/audio.m3u8').existsSync() ? File('$hlsDir/audio.m3u8') : null;
+
+      // If index.m3u8 is a master playlist referencing other local playlists
+      // (without standard video.m3u8 / audio.m3u8 filenames), resolve them.
+      if (!File('$hlsDir/video.m3u8').existsSync()) {
+        final masterText = await playlistFile.readAsString();
+        if (masterText.contains('#EXT-X-STREAM-INF')) {
+          final lines = masterText
+              .split('\n')
+              .map((l) => l.trim())
+              .where((l) => l.isNotEmpty)
+              .toList();
+          for (var i = 0; i < lines.length; i++) {
+            final l = lines[i];
+            if (l.startsWith('#EXT-X-MEDIA:TYPE=AUDIO') &&
+                audioPlaylist == null) {
+              final uri = RegExp(r'URI="([^"]+)"').firstMatch(l)?.group(1);
+              if (uri != null) {
+                final candidate = File('$hlsDir/$uri');
+                if (candidate.existsSync()) audioPlaylist = candidate;
+              }
+            }
+            if (l.startsWith('#EXT-X-STREAM-INF') && i + 1 < lines.length) {
+              final next = lines[i + 1];
+              if (!next.startsWith('#')) {
+                final candidate = File('$hlsDir/$next');
+                if (candidate.existsSync()) {
+                  videoPlaylist = candidate;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      final video = await _parseLocalPlaylistForFold(
+        videoPlaylist,
+        hlsRootDir: hlsDir,
+      );
       if (video.segments.isEmpty) return null;
 
       _StagedPlaylist? audio;
-      final audioPlaylist = File('$hlsDir/audio.m3u8');
-      if (await audioPlaylist.exists()) {
-        final parsedAudio = await _parseLocalPlaylistForFold(audioPlaylist);
+      if (audioPlaylist != null && await audioPlaylist.exists()) {
+        final parsedAudio = await _parseLocalPlaylistForFold(
+          audioPlaylist,
+          hlsRootDir: hlsDir,
+        );
         if (parsedAudio.segments.isNotEmpty) {
           audio = parsedAudio;
         }
@@ -823,15 +873,62 @@ class DownloadEngine {
         episodeTitle: episodeTitle,
       );
 
-      // Single-stream fMP4 can be assembled directly when unencrypted & no separate audio.
+      final expectedDurationMs =
+          video.totalDurationMs > 0 ? video.totalDurationMs : null;
+      // Always mux into an app-private temp file inside hlsDir first so
+      // Android MediaMuxer never stalls or fails on Scoped Storage / FUSE paths
+      // in /storage/emulated/0/Download.
+      final muxOutPath = '$hlsDir/.vyro_muxed.mp4';
+      decTempPaths.add(muxOutPath);
+
+      Future<void> placeOutputFile(String sourcePath) async {
+        final outFile = File(outPath);
+        await outFile.parent.create(recursive: true);
+        if (await outFile.exists()) {
+          await outFile.delete();
+        }
+        try {
+          await File(sourcePath).rename(outPath);
+        } catch (_) {
+          await File(sourcePath).copy(outPath);
+          await _discardFile(sourcePath);
+        }
+      }
+
+      // Single-stream fMP4: remux through TsMuxer first so the MP4 gets a
+      // standard moov/mvhd duration box (raw fMP4 concat often reports 0:00 or
+      // only the first fragment's duration). Fall back to raw fMP4 only if needed.
       if (video.initName != null && audio == null) {
+        final fmp4Temp = '$hlsDir/.vyro_video.mp4';
         await _concatPlaylistMedia(
-          destPath: outPath,
+          destPath: fmp4Temp,
           hlsDir: hlsDir,
           playlist: video,
           isFmp4: true,
         );
-        if (!await _hasBytes(outPath)) {
+        var ok = await PlatformMediaChannel.muxTsToMp4(
+          videoPath: fmp4Temp,
+          outputPath: muxOutPath,
+          expectedDurationMs: expectedDurationMs,
+        );
+        if (ok && await _hasBytes(muxOutPath)) {
+          await _discardFile(fmp4Temp);
+          await placeOutputFile(muxOutPath);
+        } else {
+          await _discardFile(muxOutPath);
+          await _concatPlaylistMedia(
+            destPath: muxOutPath,
+            hlsDir: hlsDir,
+            playlist: video,
+            isFmp4: true,
+          );
+          await _discardFile(fmp4Temp);
+          ok = await _hasBytes(muxOutPath);
+          if (ok) {
+            await placeOutputFile(muxOutPath);
+          }
+        }
+        if (!ok || !await _hasBytes(outPath)) {
           await _discardFile(outPath);
           _dlog('⚠️ Concatenated fMP4 came out empty; keeping staged playlist');
           return null;
@@ -875,59 +972,57 @@ class DownloadEngine {
         );
       }
 
-      final plainVideoSegs = video.initName == null &&
-              video.segments.every((s) => s.keyLocalName == null)
-          ? [for (final s in video.segments) '$hlsDir/${s.localName}']
-          : null;
-      final plainAudioSegs = audio != null &&
-              audio.initName == null &&
-              audio.segments.every((s) => s.keyLocalName == null)
-          ? [for (final s in audio.segments) '$hlsDir/${s.localName}']
-          : null;
+      List<String>? videoSegPaths;
+      if (video.initName == null) {
+        if (video.segments.every((s) => s.keyLocalName == null)) {
+          videoSegPaths = [for (final s in video.segments) '$hlsDir/${s.localName}'];
+        } else if (video.segments.length > 1) {
+          videoSegPaths = await _materializeDecryptedSegments(
+            hlsDir: hlsDir,
+            playlist: video,
+            prefix: '.dec_v',
+          );
+          decTempPaths.addAll(videoSegPaths);
+        }
+      }
 
-      var muxed = await PlatformMediaChannel.muxTsToMp4(
-        videoPath: videoTemp,
-        audioPath: audioTemp,
-        outputPath: outPath,
-        videoSegments: plainVideoSegs,
-        audioSegments: plainAudioSegs,
-      );
-
-      // If AES-128 concatenated mux failed (e.g. mid-stream discontinuity),
-      // write decrypted per-segment temp files and let TsMuxer remux segment-by-segment.
-      if (!muxed && video.initName == null && plainVideoSegs == null) {
-        final decVideoSegs = await _materializeDecryptedSegments(
-          hlsDir: hlsDir,
-          playlist: video,
-          prefix: '.dec_v',
-        );
-        decTempPaths.addAll(decVideoSegs);
-        List<String>? decAudioSegs;
-        if (audio != null && audio.initName == null && audio.segments.isNotEmpty) {
-          decAudioSegs = await _materializeDecryptedSegments(
+      List<String>? audioSegPaths;
+      if (audio != null && audio.initName == null && audio.segments.isNotEmpty) {
+        if (audio.segments.every((s) => s.keyLocalName == null)) {
+          audioSegPaths = [for (final s in audio.segments) '$hlsDir/${s.localName}'];
+        } else if (audio.segments.length > 1) {
+          audioSegPaths = await _materializeDecryptedSegments(
             hlsDir: hlsDir,
             playlist: audio,
             prefix: '.dec_a',
           );
-          decTempPaths.addAll(decAudioSegs);
+          decTempPaths.addAll(audioSegPaths);
         }
-        muxed = await PlatformMediaChannel.muxTsToMp4(
-          videoPath: videoTemp,
-          audioPath: audioTemp,
-          outputPath: outPath,
-          videoSegments: decVideoSegs,
-          audioSegments: decAudioSegs,
-        );
       }
 
+      final muxed = await PlatformMediaChannel.muxTsToMp4(
+        videoPath: videoTemp,
+        audioPath: audioTemp,
+        outputPath: muxOutPath,
+        videoSegments: videoSegPaths,
+        audioSegments: audioSegPaths,
+        expectedDurationMs: expectedDurationMs,
+      );
+
       for (final temp in [videoTemp, audioTemp, ...decTempPaths]) {
-        if (temp == null) continue;
+        if (temp == null || temp == muxOutPath) continue;
         await _discardFile(temp);
       }
 
-      if (!muxed || !await _hasBytes(outPath)) {
-        await _discardFile(outPath);
+      if (!muxed || !await _hasBytes(muxOutPath)) {
+        await _discardFile(muxOutPath);
         _dlog('⚠️ Remux produced no MP4; keeping staged playlist');
+        return null;
+      }
+
+      await placeOutputFile(muxOutPath);
+      if (!await _hasBytes(outPath)) {
+        await _discardFile(outPath);
         return null;
       }
 
@@ -1051,30 +1146,35 @@ class DownloadEngine {
         await sink.addStream(initFile.openRead());
       }
 
-      for (final job in playlist.segments) {
-        final f = File('$hlsDir/${job.localName}');
-        if (!await f.exists()) {
-          throw Exception('Missing segment ${job.localName}');
-        }
-        if (job.keyLocalName == null) {
-          if (isFmp4) {
-            await sink.addStream(f.openRead());
-          } else {
-            final raw = await f.readAsBytes();
-            sink.add(stripLeadingNonTsSync(raw));
+      for (var i = 0; i < playlist.segments.length; i += 16) {
+        final end = min(i + 16, playlist.segments.length);
+        final batch = <_IsolateSegInput>[];
+        for (var j = i; j < end; j++) {
+          final job = playlist.segments[j];
+          final f = File('$hlsDir/${job.localName}');
+          if (!await f.exists()) {
+            throw Exception('Missing segment ${job.localName}');
           }
-          continue;
+          Uint8List? keyBytes;
+          if (job.keyLocalName != null) {
+            keyBytes = keyCache[job.keyLocalName!] ??=
+                await File('$hlsDir/${job.keyLocalName!}').readAsBytes();
+          }
+          batch.add(_IsolateSegInput(
+            path: f.path,
+            keyBytes: keyBytes,
+            ivBytes: job.keyLocalName != null
+                ? parseHexIv(job.ivHex, job.mediaSequence)
+                : null,
+            isFmp4: isFmp4,
+          ));
         }
-
-        final keyBytes = keyCache[job.keyLocalName!] ??=
-            await File('$hlsDir/${job.keyLocalName!}').readAsBytes();
-        final ivBytes = parseHexIv(job.ivHex, job.mediaSequence);
-        final cipherBytes = await f.readAsBytes();
-        var plain = decryptAes128Segment(cipherBytes, keyBytes, ivBytes);
-        if (!isFmp4) {
-          plain = stripLeadingNonTsSync(plain);
+        final processed = kIsWeb
+            ? _processSegmentBatchSync(batch)
+            : await Isolate.run(() => _processSegmentBatchSync(batch));
+        for (final chunk in processed) {
+          sink.add(chunk);
         }
-        sink.add(plain);
       }
     } finally {
       await sink.flush();
@@ -1089,24 +1189,56 @@ class DownloadEngine {
   }) async {
     final paths = <String>[];
     final keyCache = <String, Uint8List>{};
-    for (var i = 0; i < playlist.segments.length; i++) {
-      final job = playlist.segments[i];
-      final src = File('$hlsDir/${job.localName}');
-      if (!await src.exists()) continue;
-      final raw = await src.readAsBytes();
-      final bytes = job.keyLocalName == null
-          ? stripLeadingNonTsSync(raw)
-          : stripLeadingNonTsSync(decryptAes128Segment(
-              raw,
-              keyCache[job.keyLocalName!] ??=
-                  await File('$hlsDir/${job.keyLocalName!}').readAsBytes(),
-              parseHexIv(job.ivHex, job.mediaSequence),
-            ));
-      final outPath = '$hlsDir/${prefix}_${i.toString().padLeft(4, '0')}.ts';
-      await File(outPath).writeAsBytes(bytes, flush: true);
-      paths.add(outPath);
+    for (var i = 0; i < playlist.segments.length; i += 16) {
+      final end = min(i + 16, playlist.segments.length);
+      final batch = <_IsolateSegInput>[];
+      final indices = <int>[];
+      for (var j = i; j < end; j++) {
+        final job = playlist.segments[j];
+        final src = File('$hlsDir/${job.localName}');
+        if (!await src.exists()) continue;
+        Uint8List? keyBytes;
+        if (job.keyLocalName != null) {
+          keyBytes = keyCache[job.keyLocalName!] ??=
+              await File('$hlsDir/${job.keyLocalName!}').readAsBytes();
+        }
+        batch.add(_IsolateSegInput(
+          path: src.path,
+          keyBytes: keyBytes,
+          ivBytes: job.keyLocalName != null
+              ? parseHexIv(job.ivHex, job.mediaSequence)
+              : null,
+          isFmp4: false,
+        ));
+        indices.add(j);
+      }
+      if (batch.isEmpty) continue;
+      final processed = kIsWeb
+          ? _processSegmentBatchSync(batch)
+          : await Isolate.run(() => _processSegmentBatchSync(batch));
+      for (var k = 0; k < processed.length; k++) {
+        final outPath =
+            '$hlsDir/${prefix}_${indices[k].toString().padLeft(4, '0')}.ts';
+        await File(outPath).writeAsBytes(processed[k], flush: false);
+        paths.add(outPath);
+      }
     }
     return paths;
+  }
+
+  static List<Uint8List> _processSegmentBatchSync(
+      List<_IsolateSegInput> batch) {
+    final out = <Uint8List>[];
+    for (final item in batch) {
+      final raw = File(item.path).readAsBytesSync();
+      if (item.keyBytes == null || item.ivBytes == null) {
+        out.add(item.isFmp4 ? raw : stripLeadingNonTsSync(raw));
+      } else {
+        final plain = decryptAes128Segment(raw, item.keyBytes!, item.ivBytes!);
+        out.add(item.isFmp4 ? plain : stripLeadingNonTsSync(plain));
+      }
+    }
+    return out;
   }
 
   /// AES-128-CBC decryption for HLS media segments (PKCS7, with raw fallback).
@@ -1119,6 +1251,14 @@ class DownloadEngine {
     if (cipherBytes.isEmpty || keyBytes.length != 16 || ivBytes.length != 16) {
       return cipherBytes;
     }
+    // Truncate any stray non-block trailing padding so AES-128-CBC never throws
+    // InvalidArgumentError on segments with malformed tails.
+    final alignedLen = (cipherBytes.length ~/ 16) * 16;
+    if (alignedLen == 0) return cipherBytes;
+    final alignedBytes = alignedLen == cipherBytes.length
+        ? cipherBytes
+        : Uint8List.sublistView(cipherBytes, 0, alignedLen);
+
     final key = encrypt_pkg.Key(keyBytes);
     final iv = encrypt_pkg.IV(ivBytes);
     try {
@@ -1126,21 +1266,20 @@ class DownloadEngine {
         encrypt_pkg.AES(key, mode: encrypt_pkg.AESMode.cbc),
       );
       return Uint8List.fromList(
-        encrypter.decryptBytes(encrypt_pkg.Encrypted(cipherBytes), iv: iv),
+        encrypter.decryptBytes(encrypt_pkg.Encrypted(alignedBytes), iv: iv),
       );
     } catch (_) {
       final encrypter = encrypt_pkg.Encrypter(
         encrypt_pkg.AES(key, mode: encrypt_pkg.AESMode.cbc, padding: null),
       );
       return Uint8List.fromList(
-        encrypter.decryptBytes(encrypt_pkg.Encrypted(cipherBytes), iv: iv),
+        encrypter.decryptBytes(encrypt_pkg.Encrypted(alignedBytes), iv: iv),
       );
     }
   }
 
   /// Strips fake leading PNG/GIF/padding bytes prepended by CDNs before the
   /// first MPEG-TS `0x47` sync byte. Leaves valid MPEG-TS and fMP4 untouched.
-  @visibleForTesting
   static Uint8List stripLeadingNonTsSync(Uint8List bytes) {
     if (bytes.length < 8 || bytes[0] == 0x47) return bytes;
     // Preserve ISO BMFF (fMP4) boxes such as ftyp / styp / moof / sidx
@@ -1148,7 +1287,7 @@ class DownloadEngine {
     if (box == 'ftyp' || box == 'styp' || box == 'moof' || box == 'sidx') {
       return bytes;
     }
-    final limit = min(4096, bytes.length - 1);
+    final limit = min(65536, bytes.length - 1);
     for (var i = 1; i < limit; i++) {
       if (bytes[i] == 0x47 &&
           (i + 188 >= bytes.length || bytes[i + 188] == 0x47)) {
@@ -1188,7 +1327,10 @@ class DownloadEngine {
     return out;
   }
 
-  static Future<_StagedPlaylist> _parseLocalPlaylistForFold(File file) async {
+  static Future<_StagedPlaylist> _parseLocalPlaylistForFold(
+    File file, {
+    String? hlsRootDir,
+  }) async {
     final body = await file.readAsString();
     final lines = body.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
     final segments = <_SegmentJob>[];
@@ -1196,8 +1338,30 @@ class DownloadEngine {
     String? activeKeyName;
     String? activeIvHex;
     String? initName;
+    double? nextSegDurSec;
+    var totalDurSec = 0.0;
+
+    final rootNorm = hlsRootDir?.replaceAll('\\', '/');
+    final parentNorm = file.parent.path.replaceAll('\\', '/');
+    String relPrefix = '';
+    if (rootNorm != null &&
+        parentNorm.length > rootNorm.length &&
+        parentNorm.startsWith(rootNorm)) {
+      relPrefix = parentNorm.substring(rootNorm.length);
+      if (relPrefix.startsWith('/')) relPrefix = relPrefix.substring(1);
+      if (relPrefix.isNotEmpty && !relPrefix.endsWith('/')) relPrefix += '/';
+    }
+
+    String qualifyName(String raw) =>
+        raw.startsWith('/') || raw.contains(':\\') ? raw : '$relPrefix$raw';
 
     for (final line in lines) {
+      if (line.startsWith('#EXTINF:')) {
+        final rawDur =
+            line.substring('#EXTINF:'.length).split(',').first.trim();
+        nextSegDurSec = double.tryParse(rawDur);
+        continue;
+      }
       if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
         seq = int.tryParse(
                 line.substring('#EXT-X-MEDIA-SEQUENCE:'.length).trim()) ??
@@ -1209,23 +1373,30 @@ class DownloadEngine {
           activeKeyName = null;
           activeIvHex = null;
         } else if (line.contains('METHOD=AES-128')) {
-          activeKeyName = RegExp(r'URI="([^"]+)"').firstMatch(line)?.group(1);
+          final rawKey = RegExp(r'URI="([^"]+)"').firstMatch(line)?.group(1);
+          activeKeyName = rawKey != null ? qualifyName(rawKey) : null;
           activeIvHex = RegExp(r'IV=([^,\s]+)').firstMatch(line)?.group(1);
         }
         continue;
       }
       if (line.startsWith('#EXT-X-MAP')) {
-        initName ??= RegExp(r'URI="([^"]+)"').firstMatch(line)?.group(1);
+        final rawInit = RegExp(r'URI="([^"]+)"').firstMatch(line)?.group(1);
+        initName ??= rawInit != null ? qualifyName(rawInit) : null;
         continue;
       }
       if (!line.startsWith('#')) {
+        if (nextSegDurSec != null && nextSegDurSec > 0) {
+          totalDurSec += nextSegDurSec;
+        }
         segments.add(_SegmentJob(
           url: '',
-          localName: line,
+          localName: qualifyName(line),
           keyLocalName: activeKeyName,
           ivHex: activeIvHex,
           mediaSequence: seq + segments.length,
+          durationSec: nextSegDurSec,
         ));
+        nextSegDurSec = null;
       }
     }
 
@@ -1233,6 +1404,7 @@ class DownloadEngine {
       lines: lines,
       segments: segments,
       initName: initName,
+      totalDurationMs: (totalDurSec * 1000).round(),
     );
   }
 
@@ -1544,6 +1716,8 @@ class DownloadEngine {
     int? rangeLength;
     int? rangeOffset;
     var lastRangeEnd = 0;
+    double? nextSegDurSec;
+    var totalDurSec = 0.0;
 
     for (final raw in body.split('\n')) {
       final line = raw.trim();
@@ -1554,6 +1728,9 @@ class DownloadEngine {
         final end = rangeLength != null ? start + rangeLength - 1 : null;
         final localName =
             '${prefix}seg_${segments.length.toString().padLeft(4, '0')}.ts';
+        if (nextSegDurSec != null && nextSegDurSec > 0) {
+          totalDurSec += nextSegDurSec;
+        }
         segments.add(_SegmentJob(
           url: playlistUri.resolve(line).toString(),
           localName: localName,
@@ -1562,11 +1739,21 @@ class DownloadEngine {
           keyLocalName: activeKeyName,
           ivHex: activeIvHex,
           mediaSequence: mediaSequenceBase + segments.length,
+          durationSec: nextSegDurSec,
         ));
         if (end != null) lastRangeEnd = end + 1;
         rangeLength = null;
         rangeOffset = null;
+        nextSegDurSec = null;
         lines.add(localName);
+        continue;
+      }
+
+      if (line.startsWith('#EXTINF:')) {
+        final rawDur =
+            line.substring('#EXTINF:'.length).split(',').first.trim();
+        nextSegDurSec = double.tryParse(rawDur);
+        lines.add(line);
         continue;
       }
 
@@ -1634,6 +1821,7 @@ class DownloadEngine {
       lines: lines,
       segments: segments,
       initName: initName,
+      totalDurationMs: (totalDurSec * 1000).round(),
     );
   }
 
@@ -1908,6 +2096,7 @@ class _SegmentJob {
   final String? keyLocalName;
   final String? ivHex;
   final int mediaSequence;
+  final double? durationSec;
 
   const _SegmentJob({
     required this.url,
@@ -1917,6 +2106,7 @@ class _SegmentJob {
     this.keyLocalName,
     this.ivHex,
     this.mediaSequence = 0,
+    this.durationSec,
   });
 }
 
@@ -1927,10 +2117,26 @@ class _StagedPlaylist {
   /// Local file name of the `#EXT-X-MAP` init segment, when the playlist uses
   /// fMP4 fragments instead of MPEG-TS.
   final String? initName;
+  final int totalDurationMs;
 
   const _StagedPlaylist({
     required this.lines,
     required this.segments,
     this.initName,
+    this.totalDurationMs = 0,
+  });
+}
+
+class _IsolateSegInput {
+  final String path;
+  final Uint8List? keyBytes;
+  final Uint8List? ivBytes;
+  final bool isFmp4;
+
+  const _IsolateSegInput({
+    required this.path,
+    this.keyBytes,
+    this.ivBytes,
+    required this.isFmp4,
   });
 }

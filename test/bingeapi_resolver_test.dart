@@ -81,4 +81,33 @@ void main() {
       isFalse,
     );
   });
+
+  test('BingeApiResolverService rejects mismatched title or IMDb ID from player config',
+      () {
+    expect(
+      BingeApiResolverService.matchesExpectedMetadata(
+        expectedTitle: 'Breeder',
+        expectedImdbId: 'tt11003228',
+        actualTitle: 'Breeder',
+        actualImdbId: 'tt11003228',
+      ),
+      isTrue,
+    );
+    expect(
+      BingeApiResolverService.matchesExpectedMetadata(
+        expectedTitle: 'Breeder',
+        expectedImdbId: 'tt11003228',
+        actualTitle: 'Spurlos in Marseille',
+        actualImdbId: 'tt10340648',
+      ),
+      isFalse,
+    );
+    expect(
+      BingeApiResolverService.matchesExpectedMetadata(
+        expectedTitle: 'Breeder',
+        actualTitle: 'Some Other Movie',
+      ),
+      isFalse,
+    );
+  });
 }

@@ -235,3 +235,40 @@ class CineSnackBar {
     );
   }
 }
+
+/// Pinned sliver header wrapper that keeps filter chip strips (`All`, `Movies`,
+/// `TV Shows`, genres) sticky beneath the top bar across scrolling pages.
+class StickyFilterHeaderDelegate extends SliverPersistentHeaderDelegate {
+  final Widget child;
+  final double height;
+
+  const StickyFilterHeaderDelegate({
+    required this.child,
+    this.height = 52,
+  });
+
+  @override
+  double get minExtent => height;
+
+  @override
+  double get maxExtent => height;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    return Container(
+      height: height,
+      alignment: Alignment.centerLeft,
+      color: AppColors.background.withValues(alpha: 0.96),
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: child,
+    );
+  }
+
+  @override
+  bool shouldRebuild(StickyFilterHeaderDelegate oldDelegate) =>
+      oldDelegate.height != height || oldDelegate.child != child;
+}

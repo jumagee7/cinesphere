@@ -7,7 +7,6 @@ import '../../core/models/movie.dart';
 import '../../core/services/library_service.dart';
 import '../../core/services/media_delivery_service.dart';
 import '../../core/services/settings_service.dart';
-import '../../core/services/video_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/download_location_sheet.dart';
@@ -579,7 +578,23 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   void _playDownload(DownloadItem item,
       {List<DownloadItem> playlist = const []}) {
     HapticFeedback.lightImpact();
-    final queue = playlist.where((d) => d.isComplete).toList();
+    final delivery = context.read<MediaDeliveryService>();
+    if (!delivery.hasReadableOfflineFile(item)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Downloaded file not found for "${item.title}". Re-download or check your storage folder.',
+            style: const TextStyle(color: Colors.white),
+          ),
+          backgroundColor: AppColors.surfaceContainerHigh,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    final queue = playlist
+        .where((d) => d.isComplete && delivery.hasReadableOfflineFile(d))
+        .toList();
     Navigator.push(context, _playerRoute(item, queue.isEmpty ? [item] : queue));
   }
 
@@ -593,9 +608,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final next =
         index >= 0 && index < queue.length - 1 ? queue[index + 1] : null;
 
-    // LICENSE SEAM: offlineLocalPath returns the real file once downloads write
-    // to disk; until then the bundled demo clip stands in so playback works.
-    final path = delivery.offlineLocalPath(item) ?? VideoService.localDemoAsset;
+    final path = delivery.offlineLocalPath(item)!;
 
     return MaterialPageRoute<void>(
       builder: (routeContext) => VideoPlayerScreen.fromUrl(

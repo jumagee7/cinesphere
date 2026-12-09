@@ -302,6 +302,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   Timer? _scrobbleTimer;
   bool _traktStopSent = false;
+  DateTime? _lastTraktScrobbleAt;
+  double _lastTraktScrobbleProgress = -1;
+  bool _traktExitSyncScheduled = false;
   Timer? _tapDebounceTimer;
   static const int _kDebounceMs = 220;
 
@@ -342,10 +345,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   // ── Gesture Controls (Brightness & Volume) ──────────────────────────────
   double _brightness = 1.0;
-  bool _showGestureHud = false;
+  final ValueNotifier<double> _brightnessNotifier = ValueNotifier<double>(1.0);
+  final ValueNotifier<({bool visible, _GestureKind kind, double value})>
+      _gestureHudNotifier = ValueNotifier(
+    (visible: false, kind: _GestureKind.brightness, value: 1.0),
+  );
   Timer? _gestureHudTimer;
   _GestureKind _activeGestureKind = _GestureKind.brightness;
-  double _gestureValue = 1.0;
+  bool _isDraggingGesture = false;
+  DateTime _ignoreDeviceVolumeUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastDeviceVolumeWriteAt = DateTime.fromMillisecondsSinceEpoch(0);
+  double _lastWrittenDeviceVolume = -1.0;
+  DateTime _lastBrightnessWriteAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool? _lastAppliedControllerMute;
+  double? _lastAppliedControllerVol;
 
   /// Last playback flag seen by [_onTick]; used to arm the chrome auto-hide
   /// once the decoder actually starts (play() is asynchronous).
@@ -416,6 +429,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       !_isNetworkPlayback ||
       (_activeAsset != null && _activeAsset!.isNotEmpty);
 
+  /// True when HLS Auto mode can rely on ExoPlayer's native multi-variant ABR
+  /// without tearing down and recreating [VideoPlayerController] mid-playback.
+  bool get _usesNativeAutoAbr =>
+      _quality == VideoQuality.auto &&
+      !_isCurrentSourceOffline &&
+      _isNetworkPlayback &&
+      _activeUrl != null &&
+      (!_activeUrl!.toLowerCase().contains('.mp4') ||
+          _pendingManifest != null ||
+          widget.masterPlaylist != null);
+
   static int _rungOf(VideoQuality q) {
     switch (q) {
       case VideoQuality.sd480:
@@ -456,7 +480,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// Switches the variant the proxy serves, then reloads playback at the
   /// current position so the change takes effect without losing the place.
   void _setServedQuality(VideoQuality next, {String? note}) {
-    if (_rungOf(next) == _rungOf(_servedQuality)) return;
+    final sameFixed = next != VideoQuality.auto &&
+        _servedQuality != VideoQuality.auto &&
+        _rungOf(next) == _rungOf(_servedQuality);
+    if (next == _servedQuality || sameFixed) return;
     setState(() => _servedQuality = next);
     StreamProxyService.instance.setQualityTarget(next);
     _slowSamples = 0;
@@ -546,8 +573,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _fastSamples = 0;
     // 'none' is usually a momentary drop-out: don't yank quality mid-playback,
     // the stall detector will react if playback actually breaks.
+    // In native Auto HLS ABR mode, ExoPlayer adapts bitrate smoothly at
+    // segment boundaries — do not tear down and recreate the controller.
     if (_quality == VideoQuality.auto &&
         _isNetworkPlayback &&
+        !_usesNativeAutoAbr &&
         linkQuality != VideoQuality.sd480) {
       _setServedQuality(linkQuality);
     }
@@ -574,6 +604,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final elapsedSec =
         since == null ? 3.0 : now.difference(since).inMilliseconds / 1000.0;
     if (!mounted) return;
+    if (_usesNativeAutoAbr) return;
     final c = _controller;
     if (c == null || !c.value.isInitialized || !c.value.isPlaying) return;
     if (_isScrubbing || now.isBefore(_qualityGraceUntil) || elapsedSec < 1) {
@@ -614,6 +645,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // isPlaying is false while buffering (playWhenReady && state==READY), so
     // the user's intent — not value.isPlaying — decides whether a stall counts.
     if (!_isNetworkPlayback ||
+        _usesNativeAutoAbr ||
         !_wantsPlayback ||
         !value.isBuffering ||
         _isScrubbing ||
@@ -651,6 +683,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _checkForStall() {
     if (!mounted) return;
+    if (_usesNativeAutoAbr) return;
     final c = _controller;
     if (c == null || !c.value.isInitialized) {
       _lastStallProgressAt = DateTime.now();
@@ -689,6 +722,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     _stallNudges = 0;
     _lastStallReload = now;
+    // Fetch a fresh manifest on explicit stall recovery in case CDN rotated tokens.
+    _pendingManifest = null;
     DiagnosticService.instance.warning(
       'VideoPlayer',
       'Playback stuck ${stalledFor.inSeconds}s — reloading stream at current position',
@@ -731,20 +766,35 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     setState(() {
       _volume = entry;
       _muted = entry == 0;
-      _gestureValue = entry;
     });
     _applyControllerVolume();
   }
 
   void _onDeviceVolumeChanged(double level) {
     if (!mounted) return;
-    setState(() {
-      _volume = level.clamp(0.0, 1.0);
-      _muted = _volume == 0;
-      if (_showGestureHud && _activeGestureKind == _GestureKind.volume) {
-        _gestureValue = _volume;
-      }
-    });
+    // Ignore hardware volume observer callbacks while swiping (or immediately
+    // after a swipe write) so quantized hardware volume steps don't fight the
+    // finger or make the HUD bounce/stutter.
+    if (_isDraggingGesture ||
+        DateTime.now().isBefore(_ignoreDeviceVolumeUntil)) {
+      return;
+    }
+    final clamped = level.clamp(0.0, 1.0);
+    final hud = _gestureHudNotifier.value;
+    if (hud.visible && hud.kind == _GestureKind.volume) {
+      _gestureHudNotifier.value =
+          (visible: true, kind: _GestureKind.volume, value: clamped);
+    }
+    if ((clamped - _volume).abs() < 0.005 && _muted == (clamped == 0)) return;
+    if (_controlsVisible) {
+      setState(() {
+        _volume = clamped;
+        _muted = clamped == 0;
+      });
+    } else {
+      _volume = clamped;
+      _muted = clamped == 0;
+    }
   }
 
   /// Pushes [_volume]/[_muted] to the stream. In device mode the stream stays
@@ -754,24 +804,41 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final c = target ?? _controller;
     if (c == null) return;
     if (_deviceVolumeMode) {
+      if (target == null && _lastAppliedControllerMute == _muted) return;
+      _lastAppliedControllerMute = _muted;
       c.setVolume(_muted ? 0 : 1.0);
     } else {
-      c.setVolume(_muted ? 0 : _volume);
+      final targetVol = _muted ? 0.0 : _volume;
+      if (target == null &&
+          _lastAppliedControllerVol != null &&
+          (_lastAppliedControllerVol! - targetVol).abs() < 0.005) {
+        return;
+      }
+      _lastAppliedControllerVol = targetVol;
+      c.setVolume(targetVol);
     }
   }
 
-  Future<void> _applyBrightness(double value) async {
+  void _applyBrightness(double value, {bool fromGesture = false}) {
     final clamped = value.clamp(0.05, 1.0);
-    setState(() {
-      _brightness = clamped;
-      _gestureValue = clamped;
-    });
-    try {
-      await ScreenBrightness.instance.setApplicationScreenBrightness(clamped);
-      if (mounted) {
-        context.read<SettingsService>().setPlayerBrightness(clamped);
-      }
-    } catch (_) {}
+    _brightness = clamped;
+    _brightnessNotifier.value = clamped;
+    if (fromGesture) {
+      _gestureHudNotifier.value =
+          (visible: true, kind: _GestureKind.brightness, value: clamped);
+    }
+    final now = DateTime.now();
+    if (!fromGesture ||
+        now.difference(_lastBrightnessWriteAt) >=
+            const Duration(milliseconds: 24)) {
+      _lastBrightnessWriteAt = now;
+      unawaited(ScreenBrightness.instance
+          .setApplicationScreenBrightness(clamped)
+          .catchError((_) {}));
+    }
+    if (!fromGesture) {
+      _settingsService?.setPlayerBrightness(clamped);
+    }
   }
 
   void _onVerticalDragStart(
@@ -780,33 +847,52 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     double screenHeight,
   ) {
     _gestureHudTimer?.cancel();
+    _isDraggingGesture = true;
     final isLeft = details.globalPosition.dx < screenWidth / 2;
-    setState(() {
-      _activeGestureKind =
-          isLeft ? _GestureKind.brightness : _GestureKind.volume;
-      _gestureValue = isLeft ? _brightness : _volume;
-      _showGestureHud = true;
-    });
+    _activeGestureKind = isLeft ? _GestureKind.brightness : _GestureKind.volume;
+    _gestureHudNotifier.value = (
+      visible: true,
+      kind: _activeGestureKind,
+      value: isLeft ? _brightness : _volume,
+    );
   }
 
   void _onVerticalDragUpdate(DragUpdateDetails details, double screenHeight) {
-    final sensitivity = screenHeight * 0.7;
-    final delta = -details.primaryDelta! / sensitivity;
+    final delta = -(details.primaryDelta ?? 0.0) / (screenHeight * 0.7);
+    if (delta == 0.0) return;
 
     if (_activeGestureKind == _GestureKind.brightness) {
-      _applyBrightness(_brightness + delta);
+      _applyBrightness(_brightness + delta, fromGesture: true);
     } else {
-      final newVol = (_volume + delta).clamp(0.0, 1.0);
-      _setVolume(newVol);
-      setState(() => _gestureValue = newVol);
+      _setVolume(_volume + delta, fromGesture: true);
     }
   }
 
   void _onVerticalDragEnd(DragEndDetails details) {
+    _isDraggingGesture = false;
+    if (_activeGestureKind == _GestureKind.volume) {
+      _ignoreDeviceVolumeUntil =
+          DateTime.now().add(const Duration(milliseconds: 350));
+      if (_deviceVolumeMode &&
+          (_volume - _lastWrittenDeviceVolume).abs() > 0.002) {
+        _lastWrittenDeviceVolume = _volume;
+        unawaited(DeviceVolume.write(_volume));
+      }
+      if (mounted && _controlsVisible) {
+        setState(() {});
+      }
+    } else {
+      unawaited(ScreenBrightness.instance
+          .setApplicationScreenBrightness(_brightness)
+          .catchError((_) {}));
+      _settingsService?.setPlayerBrightness(_brightness);
+    }
     _gestureHudTimer?.cancel();
-    _gestureHudTimer = Timer(const Duration(milliseconds: 1200), () {
+    _gestureHudTimer = Timer(const Duration(milliseconds: 1000), () {
       if (mounted) {
-        setState(() => _showGestureHud = false);
+        final cur = _gestureHudNotifier.value;
+        _gestureHudNotifier.value =
+            (visible: false, kind: cur.kind, value: cur.value);
       }
     });
   }
@@ -1093,7 +1179,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _exitPlayer() {
-    _persistProgress(_controller);
+    _persistProgress(_controller, forceTrakt: true, refreshAfterTrakt: true);
     _controlsVisible = false;
     _wantsPlayback = false;
     _controller?.pause();
@@ -1177,12 +1263,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   String _sessionId = '';
   bool _keepScreenAwake = true;
   LibraryService? _libraryService;
+  SettingsService? _settingsService;
+  AuthService? _authService;
 
   @override
   void initState() {
     super.initState();
     _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
     final settingsService = context.read<SettingsService>();
+    _settingsService = settingsService;
+    try {
+      _authService = context.read<AuthService>();
+    } catch (_) {}
     _keepScreenAwake = settingsService.keepScreenAwake;
     try {
       WakelockPlus.enable();
@@ -1220,11 +1312,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (_isCurrentSourceOffline && completedDl != null) {
       _servedQuality = completedDl.quality;
       _quality = completedDl.quality;
+    } else if (_quality == VideoQuality.auto) {
+      // Let ExoPlayer handle smooth native multi-variant HLS ABR from the
+      // master playlist instead of starting locked at 480p and reloading.
+      _servedQuality = VideoQuality.auto;
     } else {
-      // Always start initial online playback at a lower resolution (480p) so the first
-      // segment buffers in <1s for fast startup. The adaptive throughput engine
-      // then steps up to the preferred resolution once playback is rolling.
-      _servedQuality = VideoQuality.sd480;
+      _servedQuality = _preferredQuality;
     }
     StreamProxyService.instance.setQualityTarget(_servedQuality);
     _audioTracks = widget.audioTracks;
@@ -1245,7 +1338,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // so the player always runs at full brightness there.
     final savedBrightness = _tvLayout ? 1.0 : settingsService.playerBrightness;
     _brightness = savedBrightness;
-    _gestureValue = savedBrightness;
+    _brightnessNotifier.value = savedBrightness;
+    _gestureHudNotifier.value = (
+      visible: false,
+      kind: _GestureKind.brightness,
+      value: savedBrightness,
+    );
     try {
       ScreenBrightness.instance.setApplicationScreenBrightness(savedBrightness);
     } catch (_) {}
@@ -1279,6 +1377,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   int _initRetryCount = 0;
+  bool _forceLocalProxyFallback = false;
 
   static Map<String, String> _buildHeadersForUrl(
     String url, [
@@ -1318,23 +1417,80 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
 
     // ── Local offline file playback check ─────────────────────────────────
-    VideoPlayerController? fileController;
-    if (networkUrl != null &&
-        !networkUrl.startsWith('http://') &&
-        !networkUrl.startsWith('https://')) {
-      fileController = file_player.createLocalFilePlayerController(networkUrl);
-    }
-    if (fileController == null && assetPath != null) {
-      fileController = file_player.createLocalFilePlayerController(assetPath);
-    }
+    final String? localCandidate = (networkUrl != null &&
+            !networkUrl.startsWith('http://') &&
+            !networkUrl.startsWith('https://'))
+        ? networkUrl
+        : (assetPath != null &&
+                assetPath.isNotEmpty &&
+                !assetPath.startsWith('assets/')
+            ? assetPath
+            : null);
 
-    if (fileController != null) {
-      DiagnosticService.instance.info(
-        'VideoPlayer',
-        'Playing local offline media: ${networkUrl ?? assetPath}',
+    if (localCandidate != null) {
+      if (!file_player.isLocalMediaReadable(localCandidate)) {
+        DiagnosticService.instance.error(
+          'VideoPlayer',
+          'Offline media file missing or unreadable: $localCandidate',
+        );
+        _showPlaybackError(
+          'Downloaded video could not be found on storage. It may have been moved or deleted.',
+        );
+        return;
+      }
+
+      final lowerLocal = localCandidate.toLowerCase();
+      final isLocalHls = lowerLocal.endsWith('.m3u8');
+      final isLocalMp4 = lowerLocal.endsWith('.mp4');
+      final useLocalProxy = isLocalHls ||
+          isLocalMp4 ||
+          (_forceLocalProxyFallback && !lowerLocal.startsWith('content://'));
+
+      if (useLocalProxy) {
+        StreamProxyService.instance
+            .startLocalMedia(localCandidate, sessionId: _sessionId)
+            .then((proxyUrl) {
+          if (!mounted) return;
+          DiagnosticService.instance.info(
+            'VideoPlayer',
+            'Playing local offline media via loopback proxy: $localCandidate → $proxyUrl',
+          );
+          final proxyController = VideoPlayerController.networkUrl(
+            Uri.parse(proxyUrl),
+            formatHint: isLocalHls ? VideoFormat.hls : null,
+          );
+          _controller = proxyController;
+          _attachController(proxyController, null);
+        }).catchError((Object e) {
+          DiagnosticService.instance.error(
+            'VideoPlayer',
+            'Local proxy failed for offline file ($localCandidate): $e',
+            e,
+          );
+          if (mounted) {
+            _showPlaybackError(
+              'This downloaded video could not be opened. Try converting or re-downloading it.',
+            );
+          }
+        });
+        return;
+      }
+
+      final fileController =
+          file_player.createLocalFilePlayerController(localCandidate);
+      if (fileController != null) {
+        DiagnosticService.instance.info(
+          'VideoPlayer',
+          'Playing local offline media: $localCandidate',
+        );
+        _controller = fileController;
+        _attachController(fileController, localCandidate);
+        return;
+      }
+
+      _showPlaybackError(
+        'Downloaded video file could not be opened on this device.',
       );
-      _controller = fileController;
-      _attachController(fileController, null);
       return;
     }
 
@@ -1360,8 +1516,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // request — including HLS segment and key-file fetches, not just the
       // manifest. If proxy fails, falls back to direct playback.
       if (headers.isNotEmpty) {
-        final cachedManifest = _pendingManifest;
-        _pendingManifest = null;
+        final cachedManifest = _pendingManifest ?? widget.masterPlaylist;
         StreamProxyService.instance
             .start(
           networkUrl,
@@ -1432,6 +1587,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // attaching listeners to this stale one would fight it for the surface.
       if (!mounted || _controller != controller) return;
       _initRetryCount = 0;
+      _forceLocalProxyFallback = false;
+      _pendingManifest = null;
       DiagnosticService.instance.success(
         'VideoPlayer',
         'Player initialized successfully. Duration: ${controller.value.duration}',
@@ -1508,13 +1665,40 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       debugPrint('VideoPlayer error: $err');
 
       // Retry automatically up to 2 times with a 1.2s delay before giving up.
-      if (_initRetryCount < 2 && networkUrl != null) {
+      if (networkUrl != null &&
+          !networkUrl.startsWith('http://') &&
+          !networkUrl.startsWith('https://') &&
+          !networkUrl.startsWith('content://') &&
+          !_forceLocalProxyFallback) {
+        _forceLocalProxyFallback = true;
+        DiagnosticService.instance.warning(
+          'VideoPlayer',
+          'Direct file playback failed — retrying via local loopback proxy…',
+        );
+        Future.delayed(const Duration(milliseconds: 250), () {
+          if (mounted) {
+            _controller?.dispose();
+            _controller = null;
+            _initController();
+          }
+        });
+        return;
+      }
+
+      if (_initRetryCount < 2 &&
+          networkUrl != null &&
+          (networkUrl.startsWith('http://') ||
+              networkUrl.startsWith('https://'))) {
         _initRetryCount++;
         // A TV box fails a too-heavy variant the same way twice: its decoder
         // gives up in prepare(). Drop a rung per retry so the next attempt
         // asks the proxy for something the SoC can actually decode.
-        if (_tvLayout && _rungOf(_servedQuality) > 0) {
-          final next = _qualityAtRung(_rungOf(_servedQuality) - 1);
+        if (_tvLayout &&
+            (_servedQuality == VideoQuality.auto ||
+                _rungOf(_servedQuality) > 0)) {
+          final next = _servedQuality == VideoQuality.auto
+              ? VideoQuality.hd720
+              : _qualityAtRung(_rungOf(_servedQuality) - 1);
           _servedQuality = next;
           StreamProxyService.instance.setQualityTarget(next);
           DiagnosticService.instance.warning(
@@ -1553,6 +1737,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _onTick() {
     if (!mounted) return;
+    if (_usesNativeAutoAbr) return;
     final c = _controller;
     if (c != null && c.value.isInitialized) {
       // play() only *requests* playback, so the hide timer armed at init found
@@ -1786,7 +1971,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  void _persistProgress(VideoPlayerController? c) {
+  void _persistProgress(
+    VideoPlayerController? c, {
+    bool forceTrakt = false,
+    bool refreshAfterTrakt = false,
+  }) {
     try {
       if (c == null || !c.value.isInitialized) return;
       final dur = c.value.duration.inMilliseconds;
@@ -1817,6 +2006,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           progress >= LibraryService.watchedThreshold ? 1.0 : progress,
         );
       }
+      if (forceTrakt) {
+        unawaited(_sendTraktProgress(
+          target,
+          progress,
+          force: true,
+          refreshOnComplete: refreshAfterTrakt,
+        ));
+      }
     } catch (_) {
       // Progress persistence must never prevent a source swap or teardown.
     }
@@ -1824,7 +2021,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   Future<void> _scrobble(double progress) async {
     if (!mounted) return;
-    final settings = context.read<SettingsService>();
     final targetMovie = _progressTarget;
     if (targetMovie != null) {
       final lib = _libraryService ?? context.read<LibraryService>();
@@ -1848,36 +2044,73 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           progress >= LibraryService.watchedThreshold ? 1.0 : progress,
         );
       }
+      await _sendTraktProgress(targetMovie, progress);
     }
-    if (!settings.scrobbleAutomatically) return;
-    final auth = context.read<AuthService>();
-    if (!auth.isLoggedIn || auth.accessToken == null) return;
+  }
+
+  Future<void> _sendTraktProgress(
+    Movie targetMovie,
+    double progress, {
+    bool force = false,
+    bool refreshOnComplete = false,
+  }) async {
+    final settings =
+        _settingsService ?? (mounted ? context.read<SettingsService>() : null);
+    final auth = _authService ?? (mounted ? context.read<AuthService>() : null);
+    if (settings == null ||
+        !settings.scrobbleAutomatically ||
+        auth == null ||
+        !auth.isLoggedIn ||
+        auth.accessToken == null) {
+      return;
+    }
+    final token = auth.accessToken!;
+    final isWatchedProgress = progress >= LibraryService.watchedThreshold;
+    final now = DateTime.now();
+    if (!force &&
+        !isWatchedProgress &&
+        _lastTraktScrobbleAt != null &&
+        now.difference(_lastTraktScrobbleAt!) < const Duration(seconds: 4) &&
+        (progress - _lastTraktScrobbleProgress).abs() < 0.005) {
+      return;
+    }
+
     final season = targetMovie is TVShow ? targetMovie.season : null;
     final episode = targetMovie is TVShow ? targetMovie.episode : null;
     try {
-      if (progress >= 0.95) {
-        // One stop per title: the 30s tick keeps firing past the 95% mark,
-        // and Trakt would record a new play for every call.
-        if (_traktStopSent) return;
-        _traktStopSent = true;
-        await TraktService.scrobbleStop(
-          auth.accessToken!,
-          title: widget.movie.title,
-          imdbId: widget.movie.imdbId,
-          tmdbId: widget.movie.tmdbId,
-          season: season,
-          episode: episode,
-        );
+      if (isWatchedProgress) {
+        if (!_traktStopSent) {
+          _traktStopSent = true;
+          _lastTraktScrobbleAt = now;
+          _lastTraktScrobbleProgress = progress;
+          await TraktService.scrobbleStop(
+            token,
+            title: widget.movie.title,
+            imdbId: widget.movie.imdbId,
+            tmdbId: widget.movie.tmdbId,
+            season: season,
+            episode: episode,
+            progress: (progress * 100).clamp(80.0, 100.0),
+          );
+        }
       } else {
+        _lastTraktScrobbleAt = now;
+        _lastTraktScrobbleProgress = progress;
         await TraktService.pausePlayback(
-          auth.accessToken!,
+          token,
           title: widget.movie.title,
           imdbId: widget.movie.imdbId,
           tmdbId: widget.movie.tmdbId,
           season: season,
           episode: episode,
-          progress: progress * 100,
+          progress: (progress * 100).clamp(0.0, 99.9),
         );
+      }
+      if (refreshOnComplete &&
+          !_traktExitSyncScheduled &&
+          settings.syncWatchHistory) {
+        _traktExitSyncScheduled = true;
+        await _libraryService?.syncFromTrakt(token, history: true);
       }
     } catch (_) {
       // Scrobbling is best-effort.
@@ -2000,7 +2233,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (_wantsPlayback) {
       _wantsPlayback = false;
       c.pause();
-      _persistProgress(c);
+      _persistProgress(c, forceTrakt: true);
       _hideTimer?.cancel();
       setState(() => _controlsVisible = true);
     } else {
@@ -2048,13 +2281,38 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  void _setVolume(double v) {
+  void _setVolume(double v, {bool fromGesture = false}) {
     final level = v.clamp(0.0, 1.0);
-    setState(() {
-      _volume = level;
-      _muted = level == 0;
-    });
-    if (_deviceVolumeMode) DeviceVolume.write(level);
+    _volume = level;
+    _muted = level == 0;
+    if (fromGesture) {
+      _gestureHudNotifier.value =
+          (visible: true, kind: _GestureKind.volume, value: level);
+      final now = DateTime.now();
+      // Throttle Android AudioManager IPC writes (~20fps / >=2% change) so
+      // binder calls never stall the UI or video decoder thread mid-swipe.
+      if (_deviceVolumeMode &&
+          ((level - _lastWrittenDeviceVolume).abs() >= 0.025 ||
+              level == 0.0 ||
+              level == 1.0) &&
+          now.difference(_lastDeviceVolumeWriteAt) >=
+              const Duration(milliseconds: 32)) {
+        _lastDeviceVolumeWriteAt = now;
+        _lastWrittenDeviceVolume = level;
+        _ignoreDeviceVolumeUntil = now.add(const Duration(milliseconds: 250));
+        unawaited(DeviceVolume.write(level));
+      }
+      _applyControllerVolume();
+      return;
+    }
+
+    setState(() {});
+    if (_deviceVolumeMode) {
+      _lastWrittenDeviceVolume = level;
+      _ignoreDeviceVolumeUntil =
+          DateTime.now().add(const Duration(milliseconds: 250));
+      unawaited(DeviceVolume.write(level));
+    }
     _applyControllerVolume();
     _showControls();
   }
@@ -2213,14 +2471,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (_externalSubsFetched && !force) return;
 
     final movie = widget.movie;
-    final hasIds = movie.tmdbId > 0 || (movie.imdbId?.trim().isNotEmpty ?? false);
+    final hasIds =
+        movie.tmdbId > 0 || (movie.imdbId?.trim().isNotEmpty ?? false);
     if (!hasIds || widget.isTrailer) return;
 
     final season = _seasonNumber;
     final episode = _episodeNumber;
-    final prefLang = mounted
-        ? context.read<SettingsService>().subtitleLanguage
-        : 'English';
+    final prefLang =
+        mounted ? context.read<SettingsService>().subtitleLanguage : 'English';
 
     _loadingExternalSubs = true;
     _subtitleSheetVersion.value++;
@@ -2270,9 +2528,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     bool allowFallback = false,
   }) async {
     final seq = ++_subtitleLoadSeq;
-    final prefLang = mounted
-        ? context.read<SettingsService>().subtitleLanguage
-        : 'English';
+    final prefLang =
+        mounted ? context.read<SettingsService>().subtitleLanguage : 'English';
     final attempted = <String>{...?triedUrls, track.url};
 
     setState(() => _selectedSubtitleTrack = track);
@@ -2469,13 +2726,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           ),
                           title: Text(label,
                               style: const TextStyle(color: Colors.white)),
-                          subtitle:
-                              subLabel.isNotEmpty && !label.contains(subLabel)
-                                  ? Text(subLabel,
-                                      style: const TextStyle(
-                                          color: AppColors.onSurfaceVariant,
-                                          fontSize: 12))
-                                  : null,
+                          subtitle: subLabel.isNotEmpty &&
+                                  !label.contains(subLabel)
+                              ? Text(subLabel,
+                                  style: const TextStyle(
+                                      color: AppColors.onSurfaceVariant,
+                                      fontSize: 12))
+                              : null,
                           onTap: () {
                             Navigator.pop(ctx);
                             setState(() => _subtitlesOn = true);
@@ -2708,7 +2965,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   subtitle: Text(
                     isOffline
                         ? 'Stream online • Adapts to real network speed'
-                        : 'Adapts to real network speed • Currently ${_qualityShortName(_servedQuality)}',
+                        : _servedQuality == VideoQuality.auto
+                            ? 'Seamless adaptive streaming across available resolutions'
+                            : 'Adapts to real network speed • Currently ${_qualityShortName(_servedQuality)}',
                     style: TextStyle(
                         color: Colors.white.withValues(alpha: 0.6),
                         fontSize: 11),
@@ -2932,9 +3191,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       settingsService.setStreamQuality(selectedQuality);
       _slowSamples = 0;
       _fastSamples = 0;
-      // _preferredQuality now reflects the new _quality value.
-      final target = _preferredQuality;
-      if (_rungOf(target) != _rungOf(_servedQuality)) {
+      final target = selectedQuality == VideoQuality.auto
+          ? VideoQuality.auto
+          : _preferredQuality;
+      final sameFixed = target != VideoQuality.auto &&
+          _servedQuality != VideoQuality.auto &&
+          _rungOf(target) == _rungOf(_servedQuality);
+      if (target != _servedQuality && !sameFixed) {
         _setServedQuality(target);
       } else {
         StreamProxyService.instance.setQualityTarget(_servedQuality);
@@ -2945,7 +3208,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           SnackBar(
             content: Text(
               selectedQuality == VideoQuality.auto
-                  ? 'Quality set to Auto (${_qualityShortName(_servedQuality)} via network)'
+                  ? 'Quality set to Auto (Smooth adaptive streaming)'
                   : 'Quality set to ${selectedQuality.label}',
               style: const TextStyle(color: Colors.white, fontSize: 13),
             ),
@@ -3294,7 +3557,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted) return;
     final previousEpisode = _episodeNumber;
     final old = _controller;
-    _persistProgress(old);
+    _persistProgress(old, forceTrakt: true);
     _controller = null;
     old?.removeListener(_onTick);
     try {
@@ -3330,9 +3593,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (_isPlayingOfflineSource) {
       _servedQuality = source.quality;
       _quality = source.quality;
+    } else if (_quality == VideoQuality.auto) {
+      _servedQuality = VideoQuality.auto;
     } else {
-      // Start swapped online source at low resolution for instant playback startup
-      _servedQuality = VideoQuality.sd480;
+      _servedQuality = _preferredQuality;
     }
     StreamProxyService.instance.setQualityTarget(_servedQuality);
     if (resetStreamHistory) {
@@ -3350,6 +3614,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _preloadedNextEpisode = false;
     _preloadedNextSource = null;
     _traktStopSent = false;
+    _lastTraktScrobbleAt = null;
+    _lastTraktScrobbleProgress = -1;
     _stallNudges = 0;
     _lastStallPosition = Duration.zero;
     _lastStallProgressAt = DateTime.now();
@@ -3554,6 +3820,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _playFocusNode.dispose();
     _errorRetryFocusNode.dispose();
     _subtitleSheetVersion.dispose();
+    _brightnessNotifier.dispose();
+    _gestureHudNotifier.dispose();
     try {
       ScreenBrightness.instance.resetApplicationScreenBrightness();
     } catch (_) {}
@@ -3562,7 +3830,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         WakelockPlus.disable();
       } catch (_) {}
     }
-    _persistProgress(_controller);
+    _persistProgress(_controller, forceTrakt: true, refreshAfterTrakt: true);
     _controller?.removeListener(_onTick);
     _controller?.dispose();
     _controller = null;
@@ -3598,7 +3866,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         canPop: true,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) return;
-          _persistProgress(_controller);
+          _persistProgress(_controller,
+              forceTrakt: true, refreshAfterTrakt: true);
           _controller?.pause();
           _delivery?.setAutoPip(enable: false);
           if (!_tvLayout) {
@@ -3625,9 +3894,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   if (!_inPip)
                     Positioned.fill(
                       child: IgnorePointer(
-                        child: Container(
-                          color: Colors.black.withValues(
-                            alpha: (1.0 - _brightness).clamp(0.0, 0.85),
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: _brightnessNotifier,
+                          builder: (_, brightness, __) => Container(
+                            color: Colors.black.withValues(
+                              alpha: (1.0 - brightness).clamp(0.0, 0.85),
+                            ),
                           ),
                         ),
                       ),
@@ -3669,9 +3941,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             : (d) => _onVerticalDragUpdate(d, screenHeight),
                         onVerticalDragEnd:
                             _tvLayout ? null : _onVerticalDragEnd,
+                        onVerticalDragCancel: _tvLayout
+                            ? null
+                            : () => _onVerticalDragEnd(DragEndDetails()),
                       ),
                     ),
-                  if (_error == null && _showGestureHud) _buildGestureHud(),
+                  if (_error == null) _buildGestureHud(),
                   if (_error == null && _isBuffering)
                     _buildBufferingIndicator(),
                   if (_error == null && !_inPip) _buildControlsOverlay(),
@@ -3960,44 +4235,43 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Widget _buildGestureHud() {
-    if (!_showGestureHud) return const SizedBox.shrink();
-
-    final isBrightness = _activeGestureKind == _GestureKind.brightness;
-    final pct = (_gestureValue * 100).round();
-    final IconData icon;
-    if (isBrightness) {
-      icon = _brightness > 0.65
-          ? Icons.brightness_7_rounded
-          : (_brightness > 0.3
-              ? Icons.brightness_6_rounded
-              : Icons.brightness_4_rounded);
-    } else {
-      icon = _muted || _volume == 0
-          ? Icons.volume_off_rounded
-          : (_volume < 0.5
-              ? Icons.volume_down_rounded
-              : Icons.volume_up_rounded);
-    }
-
     return Positioned.fill(
       child: IgnorePointer(
-        child: Align(
-          alignment:
-              isBrightness ? Alignment.centerLeft : Alignment.centerRight,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0.85, end: 1.0),
-              duration: const Duration(milliseconds: 140),
-              curve: Curves.easeOutCubic,
-              builder: (_, scale, __) => Transform.scale(
-                scale: scale,
+        child: ValueListenableBuilder<
+            ({bool visible, _GestureKind kind, double value})>(
+          valueListenable: _gestureHudNotifier,
+          builder: (_, hud, __) {
+            if (!hud.visible) return const SizedBox.shrink();
+
+            final isBrightness = hud.kind == _GestureKind.brightness;
+            final val = hud.value.clamp(0.0, 1.0);
+            final pct = (val * 100).round();
+            final IconData icon;
+            if (isBrightness) {
+              icon = val > 0.65
+                  ? Icons.brightness_7_rounded
+                  : (val > 0.3
+                      ? Icons.brightness_6_rounded
+                      : Icons.brightness_4_rounded);
+            } else {
+              icon = _muted || val == 0
+                  ? Icons.volume_off_rounded
+                  : (val < 0.5
+                      ? Icons.volume_down_rounded
+                      : Icons.volume_up_rounded);
+            }
+
+            return Align(
+              alignment:
+                  isBrightness ? Alignment.centerLeft : Alignment.centerRight,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Container(
                   width: 48,
                   padding:
                       const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.38),
+                    color: Colors.black.withValues(alpha: 0.42),
                     borderRadius: BorderRadius.circular(24),
                     border: Border.all(
                       color: Colors.white.withValues(alpha: 0.12),
@@ -4017,7 +4291,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           child: RotatedBox(
                             quarterTurns: 3,
                             child: LinearProgressIndicator(
-                              value: _gestureValue.clamp(0.0, 1.0),
+                              value: val,
                               backgroundColor: Colors.white24,
                               valueColor:
                                   AlwaysStoppedAnimation<Color>(_theme.accent),
@@ -4039,8 +4313,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );

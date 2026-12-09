@@ -173,4 +173,108 @@ void main() {
     // Flush DiagnosticService's 1.5s debounce timer triggered during init.
     await tester.pump(const Duration(seconds: 2));
   });
+
+  test('syncFromTrakt keeps newest activity first, includes Up Next, and never duplicates a series',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final library = LibraryService();
+    await library.initialize();
+    final removedPlaybackIds = <int>[];
+    library.onPlaybackRemoved = (id) async => removedPlaybackIds.add(id);
+
+    await library.syncFromTrakt(
+      'fake-token',
+      history: true,
+      fetchPlaybackOverride: (_) async => [
+        // Older Breaking Bad episode (same series)
+        {
+          'id': 101,
+          'progress': 30.0,
+          'paused_at': '2026-12-08T10:00:00.000Z',
+          'type': 'episode',
+          'show': {
+            'title': 'Breaking Bad',
+            'year': 2008,
+            'ids': {'trakt': 1, 'tmdb': 1396, 'imdb': 'tt0903747'},
+          },
+          'episode': {'season': 1, 'number': 1, 'title': 'Pilot'},
+        },
+        // Newer Breaking Bad episode (must replace S1E1 so there is only 1 card)
+        {
+          'id': 102,
+          'progress': 55.0,
+          'paused_at': '2026-12-08T18:00:00.000Z',
+          'type': 'episode',
+          'show': {
+            'title': 'Breaking Bad',
+            'year': 2008,
+            'ids': {'trakt': 1, 'tmdb': 1396, 'imdb': 'tt0903747'},
+          },
+          'episode': {'season': 1, 'number': 3, 'title': 'And the Bag'},
+        },
+        // Movie
+        {
+          'id': 103,
+          'progress': 40.0,
+          'paused_at': '2026-12-08T12:00:00.000Z',
+          'type': 'movie',
+          'movie': {
+            'title': 'Fight Club',
+            'year': 1999,
+            'ids': {'trakt': 2, 'tmdb': 550, 'imdb': 'tt0137523'},
+          },
+        },
+      ],
+      fetchShowHistoryOverride: (_) async => [
+        // Already in playback -> must not create a 2nd Breaking Bad card
+        {
+          'watched_at': '2026-12-08T19:00:00.000Z',
+          'show': {
+            'title': 'Breaking Bad',
+            'year': 2008,
+            'ids': {'trakt': 1, 'tmdb': 1396, 'imdb': 'tt0903747'},
+          },
+          'episode': {'season': 1, 'number': 2, 'title': 'Cat in the Bag'},
+        },
+        // Finished Dark S1E1 most recently -> should surface Dark S1E2 as Up Next
+        {
+          'watched_at': '2026-12-08T21:00:00.000Z',
+          'show': {
+            'title': 'Dark',
+            'year': 2017,
+            'ids': {'trakt': 705, 'slug': 'dark', 'tmdb': 70523},
+          },
+          'episode': {'season': 1, 'number': 1, 'title': 'Secrets'},
+        },
+      ],
+      fetchMovieHistoryOverride: (_) async => const [],
+      fetchShowProgressOverride: (_, showId) async {
+        expect(showId, 705);
+        return {
+          'next_episode': {
+            'season': 1,
+            'number': 2,
+            'title': 'Lies',
+            'first_aired': '2017-12-01T00:00:00.000Z',
+          },
+        };
+      },
+      fetchTmdbDetailsOverride: (_, {required bool isTv}) async => null,
+    );
+
+    expect(library.continueWatching, hasLength(3));
+    expect(library.continueWatching[0].title, 'Dark');
+    expect((library.continueWatching[0] as TVShow).episode, 2);
+    expect(library.continueWatching[0].watchProgress, 0.0);
+
+    expect(library.continueWatching[1].title, 'Breaking Bad');
+    expect((library.continueWatching[1] as TVShow).episode, 3);
+    expect(library.continueWatching[1].watchProgress, closeTo(0.55, 0.001));
+
+    expect(library.continueWatching[2].title, 'Fight Club');
+
+    await library.removeFromContinueWatching(library.continueWatching[1]);
+    expect(removedPlaybackIds, [102]);
+    expect(library.continueWatching.any((m) => m.title == 'Breaking Bad'), isFalse);
+  });
 }

@@ -33,6 +33,7 @@ class ExploreScreen extends StatefulWidget {
 
 class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
   late final FocusNode _searchFocusNode;
   String _query = '';
   late String _activeCategory;
@@ -139,6 +140,7 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _activeCategory = widget.initialCategory;
+    _scrollController.addListener(_onScroll);
     _searchFocusNode = FocusNode()
       ..onKeyEvent = _onSearchArrow
       ..addListener(_onSearchFocusChanged);
@@ -290,9 +292,31 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
     });
   }
 
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 500) {
+      _maybeLoadMore();
+    }
+  }
+
+  void _maybeLoadMore() {
+    if (!mounted) return;
+    final provider = context.read<MovieProvider>();
+    if (_query.trim().isNotEmpty) {
+      provider.loadMoreSearch();
+    } else if (_isGenreCategory) {
+      provider.loadMoreGenre();
+    } else {
+      provider.loadMoreExplore(_activeCategory);
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     _searchFocusNode.dispose();
     _searchController.dispose();
     for (final node in _categoryNodes.values) {
@@ -336,6 +360,9 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
       addAll(provider.featured);
       addAll(provider.popularTV);
       addAll(provider.trendingTV);
+      if (_specialCategories.contains(_activeCategory)) {
+        addAll(provider.exploreExtrasFor(_activeCategory));
+      }
 
       if (_query.trim().isEmpty) {
         base = combined;
@@ -365,14 +392,20 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
 
   @override
   Widget build(BuildContext context) {
+    final provider = context.watch<MovieProvider>();
     final movies = _filteredMovies;
     final showGenreGrid = _query.isEmpty && _activeCategory == 'All';
-    final isLoadingGenre =
-        context.watch<MovieProvider>().isLoadingGenre && movies.isEmpty;
+    final isLoadingGenre = provider.isLoadingGenre && movies.isEmpty;
+    final isLoadingMore = _query.trim().isNotEmpty
+        ? provider.isLoadingMoreSearch
+        : (_isGenreCategory
+            ? provider.isLoadingMoreGenre
+            : provider.isLoadingMoreExplore);
 
     return Scaffold(
       backgroundColor: AppColors.background,
       body: CustomScrollView(
+        controller: _scrollController,
         // Directional focus only reaches children that are already built, so
         // TV layout keeps the rows further down the page alive.
         scrollCacheExtent: ScrollCacheExtent.pixels(
@@ -380,7 +413,10 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
         ),
         slivers: [
           _buildSearchHeader(),
-          SliverToBoxAdapter(child: _buildCategories()),
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: StickyFilterHeaderDelegate(child: _buildCategories()),
+          ),
           if (showGenreGrid) ..._genreGridSlivers(),
           SliverToBoxAdapter(
             child: Padding(
@@ -455,7 +491,14 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverGrid(
                 delegate: SliverChildBuilderDelegate(
-                  (_, i) => _SearchResultCard(movie: movies[i]),
+                  (_, i) {
+                    if (i >= movies.length - 6) {
+                      WidgetsBinding.instance.addPostFrameCallback(
+                        (_) => _maybeLoadMore(),
+                      );
+                    }
+                    return _SearchResultCard(movie: movies[i]);
+                  },
                   childCount: movies.length,
                 ),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -463,6 +506,22 @@ class _ExploreScreenState extends State<ExploreScreen> with WidgetsBindingObserv
                   childAspectRatio: 0.65,
                   crossAxisSpacing: 12,
                   mainAxisSpacing: 12,
+                ),
+              ),
+            ),
+          if (isLoadingMore)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      color: AppColors.primaryLight,
+                    ),
+                  ),
                 ),
               ),
             ),

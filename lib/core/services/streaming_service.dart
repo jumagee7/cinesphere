@@ -83,6 +83,8 @@ class StreamingService {
         isTV: movie.isTV,
         season: season ?? 1,
         episode: episode ?? 1,
+        expectedTitle: movie.title,
+        expectedImdbId: movie.imdbId,
         excludeUrls: excludeUrls,
         startProviderIndex: startProviderIndex,
         forDownload: forDownload,

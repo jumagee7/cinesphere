@@ -158,6 +158,7 @@ class PlatformMediaChannel {
     required String outputPath,
     List<String>? videoSegments,
     List<String>? audioSegments,
+    int? expectedDurationMs,
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       return false;
@@ -171,6 +172,8 @@ class PlatformMediaChannel {
           'videoSegments': videoSegments,
         if (audioSegments != null && audioSegments.isNotEmpty)
           'audioSegments': audioSegments,
+        if (expectedDurationMs != null && expectedDurationMs > 0)
+          'expectedDurationMs': expectedDurationMs,
       });
       return res ?? false;
     } catch (_) {

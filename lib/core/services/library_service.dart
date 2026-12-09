@@ -35,6 +35,7 @@ class LibraryService extends ChangeNotifier {
   List<Movie> _continueWatching = [];
   List<Movie> get continueWatching => _continueWatching;
   bool get hasContinueWatching => _continueWatching.isNotEmpty;
+  final Map<String, int> _traktPlaybackIds = {};
 
   // ── Per-item Watched & Episode Progress ─────────────────────────────────────
   Set<String> _watchedKeys = {};
@@ -45,6 +46,10 @@ class LibraryService extends ChangeNotifier {
   /// Mirrors local watchlist mutations to Trakt. Installed by `main` so this
   /// service stays free of auth/settings dependencies.
   Future<void> Function(Movie movie, {required bool added})? onWatchlistChanged;
+
+  /// Removes a paused Trakt playback item when the user dismisses it from
+  /// Continue Watching. Installed by `main`.
+  Future<void> Function(int playbackId)? onPlaybackRemoved;
 
   Future<void> _mirrorWatchlistChange(Movie movie, bool added) async {
     try {
@@ -69,6 +74,7 @@ class LibraryService extends ChangeNotifier {
     _favorites = [];
     _history = [];
     _continueWatching = [];
+    _traktPlaybackIds.clear();
     _watchedKeys = {};
     _episodeProgress = {};
     await _loadAll();
@@ -129,7 +135,25 @@ class LibraryService extends ChangeNotifier {
     if (a.isTV != b.isTV) return false;
     if (a.id.isNotEmpty && a.id == b.id) return true;
     if (a.tmdbId > 0 && a.tmdbId == b.tmdbId) return true;
+    if (a.imdbId != null &&
+        a.imdbId!.isNotEmpty &&
+        a.imdbId == b.imdbId) {
+      return true;
+    }
+    final ta = a.title.trim().toLowerCase();
+    final tb = b.title.trim().toLowerCase();
+    if (ta.isNotEmpty && ta == tb && (a.tmdbId == 0 || b.tmdbId == 0)) {
+      return true;
+    }
     return false;
+  }
+
+  static String _titleKey(Movie m) {
+    final kind = m.isTV ? 'tv' : 'mv';
+    if (m.tmdbId > 0) return '$kind:tmdb:${m.tmdbId}';
+    if (m.id.isNotEmpty) return '$kind:id:${m.id}';
+    if (m.imdbId != null && m.imdbId!.isNotEmpty) return '$kind:imdb:${m.imdbId}';
+    return '$kind:title:${m.title.trim().toLowerCase()}';
   }
 
   static bool _sameEpisode(Movie a, Movie b) {
@@ -417,9 +441,15 @@ class LibraryService extends ChangeNotifier {
   }
 
   Future<void> removeFromContinueWatching(Movie movie) async {
-    _continueWatching.removeWhere((m) => _sameEpisode(m, movie));
+    _continueWatching.removeWhere((m) => _sameTitle(m, movie));
+    final playbackId = _traktPlaybackIds.remove(_titleKey(movie));
     await _saveContinueWatching();
     notifyListeners();
+    if (playbackId != null) {
+      try {
+        await onPlaybackRemoved?.call(playbackId);
+      } catch (_) {}
+    }
   }
 
   Future<void> clearContinueWatching() async {
@@ -430,148 +460,348 @@ class LibraryService extends ChangeNotifier {
 
   // ── Sync from Trakt ─────────────────────────────────────────────────────────
 
-  /// Fetches the user's paused / in-progress watches from Trakt and merges them
-  /// into the local continueWatching list, enriched with TMDB posters/backdrops.
-  /// Each half of the merge is opt-in so the Sync Watch History and Sync
-  /// Watchlist switches control their own data.
+  /// Fetches the user's paused watches (`/sync/playback`) and recently watched
+  /// shows' next unwatched episodes (`/shows/{id}/progress/watched`) from
+  /// Trakt, deduplicates strictly to at most one card per series/movie (newest
+  /// activity wins), enriches artwork from local cache or TMDB, and updates
+  /// `continueWatching` + history.
   Future<void> syncFromTrakt(
     String token, {
     bool history = true,
     bool watchlist = false,
+    @visibleForTesting
+    Future<List<dynamic>> Function(String token)? fetchPlaybackOverride,
+    @visibleForTesting
+    Future<List<dynamic>> Function(String token)? fetchShowHistoryOverride,
+    @visibleForTesting
+    Future<List<dynamic>> Function(String token)? fetchMovieHistoryOverride,
+    @visibleForTesting
+    Future<Map<String, dynamic>?> Function(String token, Object showId)?
+        fetchShowProgressOverride,
+    @visibleForTesting
+    Future<Map<String, dynamic>?> Function(int tmdbId, {required bool isTv})?
+        fetchTmdbDetailsOverride,
   }) async {
     try {
       if (history) {
-        final playback = await TraktService.getPlaybackProgress(token);
-        final traktActiveIds = <String>{};
+        final fetchPlayback = fetchPlaybackOverride ??
+            ((t) => TraktService.getPlaybackProgress(t, limit: 40));
+        final fetchShowHistory = fetchShowHistoryOverride ??
+            ((t) => TraktService.getWatchHistoryShows(t, limit: 20));
+        final fetchShowProgress = fetchShowProgressOverride ??
+            ((t, id) => TraktService.getShowWatchedProgress(t, id));
+        final fetchTmdb = fetchTmdbDetailsOverride ??
+            ((id, {required bool isTv}) => isTv
+                ? TmdbService.getTVDetails(id)
+                : TmdbService.getMovieDetails(id));
 
-        for (final item in playback) {
+        final results = await Future.wait([
+          fetchPlayback(token),
+          fetchShowHistory(token),
+        ]);
+        final playback = results[0];
+        final showHistory = results[1];
+
+        final cachedByKey = <String, Movie>{
+          for (final m in [..._history, ..._continueWatching])
+            if (m.imageUrl.isNotEmpty || m.backdropUrl.isNotEmpty)
+              _titleKey(m): m,
+        };
+
+        final candidates = <_TraktCwCandidate>[];
+        var seq = 0;
+
+        for (final raw in playback) {
+          if (raw is! Map) continue;
+          final item = raw.cast<String, dynamic>();
           final double prog =
               (((item['progress'] as num?)?.toDouble() ?? 0.0) / 100.0)
                   .clamp(0.0, 1.0);
+          if (prog <= 0.0 || prog >= watchedThreshold) continue;
+
           final type = item['type'] as String?;
+          final playbackId = (item['id'] as num?)?.toInt();
+          final activityAt =
+              DateTime.tryParse(item['paused_at']?.toString() ?? '');
 
-          if (type == 'movie' && item['movie'] != null) {
-            final m = item['movie'] as Map<String, dynamic>;
-            final tmdbId = m['ids']?['tmdb'] as int? ?? 0;
-            final imdb = m['ids']?['imdb'] as String?;
-            final title = m['title'] as String? ?? 'Untitled';
-            final year = m['year'] as int? ?? 0;
-            final id = tmdbId > 0 ? '$tmdbId' : title;
-            traktActiveIds.add(id);
+          if (type == 'movie' && item['movie'] is Map) {
+            final m = (item['movie'] as Map).cast<String, dynamic>();
+            final ids = (m['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
+            final tmdbId = (ids['tmdb'] as num?)?.toInt() ?? 0;
+            final imdb = ids['imdb']?.toString();
+            final title = m['title']?.toString() ?? 'Untitled';
+            final year = (m['year'] as num?)?.toInt() ?? 0;
+            final id = tmdbId > 0 ? '$tmdbId' : (imdb ?? title);
 
-            final existing =
-                _continueWatching.where((x) => x.id == id).firstOrNull;
-            if (existing != null) {
-              await updateWatchProgress(existing, prog);
-            } else {
-              String posterUrl = '';
-              String backdropUrl = '';
-              if (tmdbId > 0) {
-                try {
-                  final details = await TmdbService.getMovieDetails(tmdbId);
-                  if (details != null) {
-                    posterUrl =
-                        TmdbService.poster(details['poster_path'] as String?);
-                    backdropUrl = TmdbService.backdrop(
-                        details['backdrop_path'] as String?);
-                  }
-                } catch (_) {}
+            final movie = Movie(
+              id: id,
+              tmdbId: tmdbId,
+              imdbId: imdb,
+              title: title,
+              description: m['overview']?.toString() ?? '',
+              imageUrl: '',
+              backdropUrl: '',
+              rating: (m['rating'] as num?)?.toDouble() ?? 0.0,
+              duration: '',
+              genres:
+                  (m['genres'] as List?)?.map((e) => e.toString()).toList() ??
+                      const [],
+              badges: const ['Trakt'],
+              year: year,
+              ageRating: '',
+              watchProgress: prog,
+            );
+            candidates.add(_TraktCwCandidate(
+              movie: movie,
+              activityAt: activityAt,
+              order: seq++,
+              playbackId: playbackId,
+            ));
+          } else if (type == 'episode' && item['show'] is Map) {
+            final show = (item['show'] as Map).cast<String, dynamic>();
+            final ep = (item['episode'] as Map?)?.cast<String, dynamic>();
+            final int seasonNum = (ep?['season'] as num?)?.toInt() ?? 1;
+            final int epNum = (ep?['number'] as num?)?.toInt() ?? 1;
+            if (seasonNum <= 0 || epNum <= 0) continue;
+
+            final String epTitle =
+                ep?['title']?.toString() ?? 'Episode $epNum';
+            final ids =
+                (show['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
+            final tmdbId = (ids['tmdb'] as num?)?.toInt() ?? 0;
+            final imdb = ids['imdb']?.toString();
+            final title = show['title']?.toString() ?? 'Untitled Show';
+            final year = (show['year'] as num?)?.toInt() ?? 0;
+            final id = tmdbId > 0 ? '$tmdbId' : (imdb ?? title);
+
+            final tvShow = TVShow(
+              id: id,
+              tmdbId: tmdbId,
+              imdbId: imdb,
+              title: title,
+              description: show['overview']?.toString() ?? '',
+              imageUrl: '',
+              backdropUrl: '',
+              rating: (show['rating'] as num?)?.toDouble() ?? 0.0,
+              duration: '',
+              genres:
+                  (show['genres'] as List?)?.map((e) => e.toString()).toList() ??
+                      const [],
+              badges: ['Trakt', 'TV', 'S$seasonNum:E$epNum'],
+              year: year,
+              ageRating: '',
+              watchProgress: prog,
+              season: seasonNum,
+              episode: epNum,
+              episodeTitle: epTitle,
+            );
+            candidates.add(_TraktCwCandidate(
+              movie: tvShow,
+              activityAt: activityAt,
+              order: seq++,
+              playbackId: playbackId,
+            ));
+          }
+        }
+
+        // Deduplicate paused playback keys first so Up Next only queries shows
+        // that do not already have an active paused episode on Trakt.
+        final playbackTitleKeys = {
+          for (final c in candidates) _titleKey(c.movie),
+        };
+        final seenHistoryShows = <String>{};
+        final upNextJobs = <Future<_TraktCwCandidate?>>[];
+
+        for (final raw in showHistory) {
+          if (upNextJobs.length >= 8) break;
+          if (raw is! Map) continue;
+          final item = raw.cast<String, dynamic>();
+          final show = (item['show'] as Map?)?.cast<String, dynamic>();
+          if (show == null) continue;
+          final ids = (show['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
+          final tmdbId = (ids['tmdb'] as num?)?.toInt() ?? 0;
+          final imdb = ids['imdb']?.toString();
+          final traktId = ids['trakt'];
+          final slug = ids['slug']?.toString();
+          final title = show['title']?.toString() ?? 'Untitled Show';
+          final id = tmdbId > 0 ? '$tmdbId' : (imdb ?? title);
+
+          final probeShow = TVShow(
+            id: id,
+            tmdbId: tmdbId,
+            imdbId: imdb,
+            title: title,
+            description: show['overview']?.toString() ?? '',
+            imageUrl: '',
+            backdropUrl: '',
+            rating: (show['rating'] as num?)?.toDouble() ?? 0.0,
+            duration: '',
+            genres:
+                (show['genres'] as List?)?.map((e) => e.toString()).toList() ??
+                    const [],
+            badges: const ['Trakt', 'TV', 'Up Next'],
+            year: (show['year'] as num?)?.toInt() ?? 0,
+            ageRating: '',
+            season: 1,
+            episode: 1,
+            episodeTitle: '',
+          );
+
+          final key = _titleKey(probeShow);
+          if (playbackTitleKeys.contains(key) || !seenHistoryShows.add(key)) {
+            continue;
+          }
+
+          final Object? lookupId = traktId ??
+              ((slug != null && slug.isNotEmpty) ? slug : null) ??
+              ((imdb != null && imdb.isNotEmpty) ? imdb : null);
+          if (lookupId == null) continue;
+
+          final activityAt =
+              DateTime.tryParse(item['watched_at']?.toString() ?? '');
+          final jobOrder = seq++;
+          upNextJobs.add(() async {
+            try {
+              final progressResp = await fetchShowProgress(token, lookupId);
+              final nextEp =
+                  (progressResp?['next_episode'] as Map?)?.cast<String, dynamic>();
+              if (nextEp == null) return null;
+              final nextSeason = (nextEp['season'] as num?)?.toInt() ?? 0;
+              final nextEpNum = (nextEp['number'] as num?)?.toInt() ?? 0;
+              if (nextSeason <= 0 || nextEpNum <= 0) return null;
+
+              final firstAiredStr = nextEp['first_aired']?.toString();
+              if (firstAiredStr != null && firstAiredStr.isNotEmpty) {
+                final firstAired = DateTime.tryParse(firstAiredStr);
+                if (firstAired != null &&
+                    firstAired.toUtc().isAfter(DateTime.now().toUtc())) {
+                  return null;
+                }
               }
-              final movie = Movie(
-                id: id,
-                tmdbId: tmdbId,
-                imdbId: imdb,
-                title: title,
-                description: m['overview'] as String? ?? '',
-                imageUrl: posterUrl,
-                backdropUrl: backdropUrl,
-                rating: (m['rating'] as num?)?.toDouble() ?? 0.0,
-                duration: '',
-                genres:
-                    (m['genres'] as List?)?.map((e) => e.toString()).toList() ??
-                        [],
-                badges: ['Trakt'],
-                year: year,
-                ageRating: '',
-                watchProgress: prog,
+
+              if (isWatched(probeShow, season: nextSeason, episode: nextEpNum)) {
+                return null;
+              }
+
+              final nextTitle =
+                  nextEp['title']?.toString() ?? 'Episode $nextEpNum';
+              return _TraktCwCandidate(
+                movie: TVShow(
+                  id: probeShow.id,
+                  tmdbId: probeShow.tmdbId,
+                  imdbId: probeShow.imdbId,
+                  title: probeShow.title,
+                  description: probeShow.description,
+                  imageUrl: '',
+                  backdropUrl: '',
+                  rating: probeShow.rating,
+                  duration: '',
+                  genres: probeShow.genres,
+                  badges: const ['Trakt', 'TV', 'Up Next'],
+                  year: probeShow.year,
+                  ageRating: '',
+                  watchProgress: 0.0,
+                  season: nextSeason,
+                  episode: nextEpNum,
+                  episodeTitle: nextTitle,
+                ),
+                activityAt: activityAt,
+                order: jobOrder,
               );
-              await updateWatchProgress(movie, prog);
+            } catch (_) {
+              return null;
             }
-          } else if (type == 'episode' && item['show'] != null) {
-            final show = item['show'] as Map<String, dynamic>;
-            final ep = item['episode'] as Map<String, dynamic>?;
-            final int seasonNum = ep?['season'] as int? ?? 1;
-            final int epNum = ep?['number'] as int? ?? 1;
-            final String epTitle = ep?['title'] as String? ?? 'Episode $epNum';
-            final tmdbId = show['ids']?['tmdb'] as int? ?? 0;
-            final imdb = show['ids']?['imdb'] as String?;
-            final title = show['title'] as String? ?? 'Untitled Show';
-            final year = show['year'] as int? ?? 0;
-            final id = tmdbId > 0 ? '$tmdbId' : title;
-            traktActiveIds.add(id);
+          }());
+        }
 
-            final existing = _continueWatching.where((x) {
-              if (x.id != id) return false;
-              if (x is TVShow) {
-                return x.season == seasonNum && x.episode == epNum;
-              }
-              return true;
-            }).firstOrNull;
+        if (upNextJobs.isNotEmpty) {
+          final resolvedUpNext = await Future.wait(upNextJobs);
+          for (final entry in resolvedUpNext) {
+            if (entry != null) candidates.add(entry);
+          }
+        }
 
-            if (existing != null) {
-              await updateWatchProgress(existing, prog);
-            } else {
-              String posterUrl = '';
-              String backdropUrl = '';
-              if (tmdbId > 0) {
-                try {
-                  final details = await TmdbService.getTVDetails(tmdbId);
-                  if (details != null) {
-                    posterUrl =
-                        TmdbService.poster(details['poster_path'] as String?);
-                    backdropUrl = TmdbService.backdrop(
-                        details['backdrop_path'] as String?);
-                  }
-                } catch (_) {}
+        // Order newest activity first; keep original Trakt order on ties.
+        candidates.sort((a, b) {
+          final atA = a.activityAt;
+          final atB = b.activityAt;
+          if (atA != null && atB != null) {
+            final cmp = atB.compareTo(atA);
+            if (cmp != 0) return cmp;
+          } else if (atA != null) {
+            return -1;
+          } else if (atB != null) {
+            return 1;
+          }
+          return a.order.compareTo(b.order);
+        });
+
+        // Strict deduplication: keep at most one card per series / movie.
+        final deduped = <_TraktCwCandidate>[];
+        for (final c in candidates) {
+          if (deduped.any((kept) => _sameTitle(kept.movie, c.movie))) continue;
+          deduped.add(c);
+          if (deduped.length >= 20) break;
+        }
+
+        _traktPlaybackIds.clear();
+        final finalList = <Movie>[];
+        var enrichBudget = 20;
+
+        for (final entry in deduped) {
+          var movie = entry.movie;
+          final key = _titleKey(movie);
+          if (entry.playbackId != null) {
+            _traktPlaybackIds[key] = entry.playbackId!;
+          }
+
+          final cached = cachedByKey[key];
+          if (cached != null) {
+            movie = movie.withArtwork(
+              imageUrl: cached.imageUrl,
+              backdropUrl: cached.backdropUrl,
+            );
+          } else if (movie.tmdbId > 0 && enrichBudget > 0) {
+            enrichBudget--;
+            try {
+              final details =
+                  await fetchTmdb(movie.tmdbId, isTv: movie.isTV);
+              if (details != null) {
+                movie = movie.withArtwork(
+                  imageUrl: TmdbService.poster(
+                      details['poster_path'] as String?),
+                  backdropUrl: TmdbService.backdrop(
+                      details['backdrop_path'] as String?),
+                );
               }
-              final tvShow = TVShow(
-                id: id,
-                tmdbId: tmdbId,
-                imdbId: imdb,
-                title: title,
-                description: show['overview'] as String? ?? '',
-                imageUrl: posterUrl,
-                backdropUrl: backdropUrl,
-                rating: (show['rating'] as num?)?.toDouble() ?? 0.0,
-                duration: '',
-                genres: (show['genres'] as List?)
-                        ?.map((e) => e.toString())
-                        .toList() ??
-                    [],
-                badges: ['Trakt', 'TV', 'S$seasonNum:E$epNum'],
-                year: year,
-                ageRating: '',
-                watchProgress: prog,
-                season: seasonNum,
-                episode: epNum,
-                episodeTitle: epTitle,
-              );
-              await updateWatchProgress(tvShow, prog);
+            } catch (_) {}
+          }
+          finalList.add(movie);
+
+          if (movie is TVShow && (movie.watchProgress ?? 0) > 0) {
+            for (final k in _watchedTokensFor(
+              movie,
+              season: movie.season,
+              episode: movie.episode,
+            )) {
+              _episodeProgress[k] = movie.watchProgress!;
             }
           }
         }
 
-        // If Trakt has 0 items or some items were finished/cleared on Trakt,
-        // prune Trakt-synced continue-watching items that are no longer in active playback:
-        _continueWatching.removeWhere((m) =>
-            m.badges.contains('Trakt') && !traktActiveIds.contains(m.id));
-        await _saveContinueWatching();
+        _continueWatching = finalList;
+        await Future.wait([
+          _saveContinueWatching(),
+          _saveEpisodeProgress(),
+        ]);
         notifyListeners();
 
-        // Continue-watching only covers paused items, so a phone watch that
-        // ran to the end exists only in Trakt's history. Pull that too, or the
-        // History tab on a second device never sees it.
-        await _pullTraktHistory(token);
+        await _pullTraktHistory(
+          token,
+          preFetchedShows: showHistory,
+          fetchMovieHistoryOverride: fetchMovieHistoryOverride,
+          fetchTmdbDetailsOverride: fetchTmdbDetailsOverride,
+        );
       }
       if (watchlist) await _pullTraktWatchlist(token);
     } catch (e) {
@@ -582,9 +812,19 @@ class LibraryService extends ChangeNotifier {
   /// Imports Trakt's watched history into the local History tab. Entries
   /// already on this device keep their place and their artwork; only new ones
   /// are enriched through TMDB, so repeat syncs cost nothing.
-  Future<void> _pullTraktHistory(String token) async {
+  Future<void> _pullTraktHistory(
+    String token, {
+    List<dynamic>? preFetchedShows,
+    Future<List<dynamic>> Function(String token)? fetchMovieHistoryOverride,
+    Future<Map<String, dynamic>?> Function(int tmdbId, {required bool isTv})?
+        fetchTmdbDetailsOverride,
+  }) async {
     final remote = <Movie>[];
     var enrichBudget = 20;
+    final fetchTmdb = fetchTmdbDetailsOverride ??
+        ((id, {required bool isTv}) => isTv
+            ? TmdbService.getTVDetails(id)
+            : TmdbService.getMovieDetails(id));
 
     Future<void> collect(Map<String, dynamic> item, bool isShow) async {
       final data =
@@ -603,9 +843,7 @@ class LibraryService extends ChangeNotifier {
       if (local == null && tmdbId > 0 && enrichBudget > 0) {
         enrichBudget--;
         try {
-          final details = isShow
-              ? await TmdbService.getTVDetails(tmdbId)
-              : await TmdbService.getMovieDetails(tmdbId);
+          final details = await fetchTmdb(tmdbId, isTv: isShow);
           if (details != null) {
             posterUrl = TmdbService.poster(details['poster_path'] as String?);
             backdropUrl =
@@ -660,11 +898,14 @@ class LibraryService extends ChangeNotifier {
       }
     }
 
-    for (final raw in await TraktService.getWatchHistory(token, limit: 20)) {
+    final movieHistory = await (fetchMovieHistoryOverride ??
+        ((t) => TraktService.getWatchHistory(t, limit: 20)))(token);
+    for (final raw in movieHistory) {
       if (raw is Map) await collect(raw.cast<String, dynamic>(), false);
     }
-    for (final raw
-        in await TraktService.getWatchHistoryShows(token, limit: 20)) {
+    final showHistory = preFetchedShows ??
+        await TraktService.getWatchHistoryShows(token, limit: 20);
+    for (final raw in showHistory) {
       if (raw is Map) await collect(raw.cast<String, dynamic>(), true);
     }
 
@@ -874,4 +1115,18 @@ class LibraryService extends ChangeNotifier {
     scored.sort((a, b) => b.value.compareTo(a.value));
     return scored.map((e) => e.key).toList();
   }
+}
+
+class _TraktCwCandidate {
+  final Movie movie;
+  final DateTime? activityAt;
+  final int order;
+  final int? playbackId;
+
+  const _TraktCwCandidate({
+    required this.movie,
+    required this.activityAt,
+    required this.order,
+    this.playbackId,
+  });
 }

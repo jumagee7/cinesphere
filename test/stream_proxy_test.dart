@@ -219,5 +219,85 @@ void main() {
       await upstream.close(force: true);
     }
   });
+
+  test('StreamProxy Auto mode keeps all variants and prioritizes 720p first',
+      () async {
+    const multiMaster = '#EXTM3U\n'
+        '#EXT-X-VERSION:3\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=3840x2160\n'
+        '2160p.m3u8\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\n'
+        '720p.m3u8\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480\n'
+        '480p.m3u8\n';
+
+    final proxy = StreamProxyService.instance;
+    proxy.setQualityTarget(VideoQuality.auto);
+    try {
+      final proxyUrl = await proxy.start(
+        'https://cdn.example.com/master.m3u8',
+        const {},
+        initialManifest: multiMaster,
+      );
+      final body = await http.read(Uri.parse(proxyUrl));
+      expect(body, contains('2160p.m3u8'));
+      expect(body, contains('720p.m3u8'));
+      expect(body, contains('480p.m3u8'));
+      // 720p is ordered first for fast startup while retaining all variants.
+      expect(body.indexOf('720p.m3u8'), lessThan(body.indexOf('2160p.m3u8')));
+    } finally {
+      await proxy.stop();
+    }
+  });
+
+  test('StreamProxy startLocalMedia serves offline HLS (.ts PNG strip) and MP4 byte ranges',
+      () async {
+    final tmpDir = Directory.systemTemp.createTempSync('proxy_local_test_');
+    final proxy = StreamProxyService.instance;
+    try {
+      // 1. Offline HLS with disguised PNG prefix before 0x47 sync bytes
+      final segBytes = List<int>.filled(10 + 376, 0)
+        ..[0] = 0x89
+        ..[1] = 0x50
+        ..[10] = 0x47
+        ..[198] = 0x47;
+      await File('${tmpDir.path}/seg_0000.ts').writeAsBytes(segBytes);
+      final m3u8File = File('${tmpDir.path}/index.m3u8');
+      await m3u8File.writeAsString(
+        '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg_0000.ts\n#EXT-X-ENDLIST\n',
+      );
+
+      final hlsUrl = await proxy.startLocalMedia(m3u8File.path);
+      expect(hlsUrl, endsWith('.m3u8'));
+      final m3u8Res = await http.get(Uri.parse(hlsUrl));
+      expect(m3u8Res.statusCode, HttpStatus.ok);
+      expect(m3u8Res.body, contains('seg_0000.ts'));
+
+      final segUrl = hlsUrl.replaceFirst('stream.m3u8', 'seg_0000.ts');
+      final segRes = await http.get(Uri.parse(segUrl));
+      expect(segRes.statusCode, HttpStatus.ok);
+      expect(segRes.headers['content-type'], 'video/mp2t');
+      expect(segRes.bodyBytes.length, 376);
+      expect(segRes.bodyBytes.first, 0x47);
+      await proxy.stop();
+
+      // 2. Offline MP4 byte-range support
+      final mp4File = File('${tmpDir.path}/movie.mp4');
+      await mp4File.writeAsBytes(List<int>.generate(1024, (i) => i & 0xFF));
+      final mp4Url = await proxy.startLocalMedia(mp4File.path);
+      expect(mp4Url, endsWith('.mp4'));
+      final req = await HttpClient().getUrl(Uri.parse(mp4Url));
+      req.headers.set('Range', 'bytes=100-199');
+      final resp = await req.close();
+      expect(resp.statusCode, HttpStatus.partialContent);
+      expect(resp.headers.value('content-range'), 'bytes 100-199/1024');
+      final slice = await resp.fold<List<int>>([], (a, b) => a..addAll(b));
+      expect(slice.length, 100);
+      expect(slice.first, 100);
+    } finally {
+      await proxy.stop();
+      if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+    }
+  });
 }
 

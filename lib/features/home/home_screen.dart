@@ -193,7 +193,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         scrollCacheExtent: ScrollCacheExtent.pixels(tvLayout ? 1500 : 250),
         slivers: [
           _buildAppBar(),
-          SliverToBoxAdapter(child: _buildFilterChips()),
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: StickyFilterHeaderDelegate(child: _buildFilterChips()),
+          ),
           // Hero carousel
           SliverToBoxAdapter(child: _buildHeroCarousel()),
 
@@ -1008,11 +1011,21 @@ class _PremiereBannerState extends State<_PremiereBanner> {
                     fallbackUrl: movie.imageUrl,
                     title: movie.title,
                   ),
-                  // Studio backdrops vary wildly in brightness, so the card keeps
-                  // its own tint under the scrim that carries the text.
-                  const DecoratedBox(
-                      decoration:
-                          BoxDecoration(gradient: AppColors.exclusiveGradient)),
+                  // Keep the artwork visible while giving the card the app's
+                  // near-black base and a restrained emerald accent.
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          AppColors.background.withValues(alpha: 0.26),
+                          AppColors.background.withValues(alpha: 0.42),
+                          AppColors.deepForest.withValues(alpha: 0.38),
+                        ],
+                      ),
+                    ),
+                  ),
                   const DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -1024,6 +1037,18 @@ class _PremiereBannerState extends State<_PremiereBanner> {
                           Color(0x26000000)
                         ],
                         stops: [0, 0.55, 1],
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: AppColors.primary.withValues(alpha: 0.28),
+                          ),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
                       ),
                     ),
                   ),
@@ -1041,17 +1066,34 @@ class _PremiereBannerState extends State<_PremiereBanner> {
                                 children: [
                                   Container(
                                     padding: const EdgeInsets.symmetric(
-                                        horizontal: 8, vertical: 3),
+                                        horizontal: 9, vertical: 5),
                                     decoration: BoxDecoration(
-                                      color: AppColors.secondary,
+                                      color: AppColors.surfaceContainerHigh
+                                          .withValues(alpha: 0.9),
                                       borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: AppColors.accentBorder,
+                                      ),
                                     ),
-                                    child: Text(
-                                      movie.isExclusive
-                                          ? 'EXCLUSIVE'
-                                          : 'COMING SOON',
-                                      style:
-                                          AppTheme.badge.copyWith(fontSize: 9),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.movie_creation_outlined,
+                                          color: AppColors.primaryLight,
+                                          size: 12,
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          movie.isExclusive
+                                              ? 'EXCLUSIVE'
+                                              : 'COMING SOON',
+                                          style: AppTheme.badge.copyWith(
+                                            color: AppColors.primaryLight,
+                                            fontSize: 9,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                   const SizedBox(width: 8),
@@ -1127,9 +1169,16 @@ class _PremiereBannerState extends State<_PremiereBanner> {
                                 Text(reminded ? 'Reminder set' : 'Remind Me'),
                             style: FilledButton.styleFrom(
                               backgroundColor: reminded
-                                  ? AppColors.primary
-                                  : AppColors.surfaceContainerHighest,
-                              foregroundColor: AppColors.white,
+                                  ? AppColors.primaryContainer
+                                  : AppColors.primary,
+                              foregroundColor: reminded
+                                  ? AppColors.primaryLight
+                                  : AppColors.onPrimary,
+                              side: BorderSide(
+                                color: reminded
+                                    ? AppColors.accentBorder
+                                    : Colors.transparent,
+                              ),
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 14, vertical: 10),
                               shape: RoundedRectangleBorder(

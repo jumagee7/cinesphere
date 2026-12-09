@@ -242,6 +242,7 @@ class MainActivity : FlutterFragmentActivity() {
                 val outputPath = call.argument<String>("outputPath")
                 val videoSegments = call.argument<List<String>>("videoSegments")
                 val audioSegments = call.argument<List<String>>("audioSegments")
+                val expectedDurationMs = (call.argument<Number>("expectedDurationMs"))?.toLong()
                 if (videoPath == null || outputPath == null) {
                     result.error("BAD_ARGS", "videoPath and outputPath are required", null)
                     return@setMethodCallHandler
@@ -255,7 +256,8 @@ class MainActivity : FlutterFragmentActivity() {
                             audioPath = audioPath,
                             outputPath = outputPath,
                             videoSegments = videoSegments,
-                            audioSegments = audioSegments
+                            audioSegments = audioSegments,
+                            expectedDurationMs = expectedDurationMs
                         )
                     } catch (e: Exception) {
                         false

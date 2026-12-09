@@ -203,13 +203,6 @@ class _TvFocusableState extends State<TvFocusable>
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(widget.borderRadius),
               border: Border.all(color: Colors.white, width: 3),
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.primary.withValues(alpha: 0.55),
-                  blurRadius: 16,
-                  spreadRadius: -14,
-                ),
-              ],
             ),
           ),
         ),

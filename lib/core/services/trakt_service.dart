@@ -262,13 +262,41 @@ class TraktService {
 
   /// Fetches items currently in progress (paused/incomplete watches) from Trakt.
   static Future<List<dynamic>> getPlaybackProgress(String token,
-      {int limit = 20}) async {
+      {int limit = 40}) async {
     final res = await http.get(
       Uri.parse('$_baseUrl/sync/playback?limit=$limit&extended=full'),
       headers: _authHeaders(token),
     );
     if (res.statusCode == 200) return jsonDecode(res.body);
     return [];
+  }
+
+  /// Removes a single paused playback entry from Trakt Continue Watching.
+  static Future<bool> removePlaybackItem(String token, int playbackId) async {
+    final res = await http.delete(
+      Uri.parse('$_baseUrl/sync/playback/$playbackId'),
+      headers: _authHeaders(token),
+    );
+    return res.statusCode >= 200 && res.statusCode < 300;
+  }
+
+  /// Fetches watched progress + `next_episode` for [showId] (Trakt ID, slug, or IMDb ID).
+  static Future<Map<String, dynamic>?> getShowWatchedProgress(
+    String token,
+    Object showId,
+  ) async {
+    final res = await http.get(
+      Uri.parse(
+        '$_baseUrl/shows/$showId/progress/watched'
+        '?hidden=false&specials=false&count_specials=false&extended=full',
+      ),
+      headers: _authHeaders(token),
+    );
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) return decoded;
+    }
+    return null;
   }
 
   /// The Trakt scrobble payload. Episodes must be sent as `show` + `episode`;

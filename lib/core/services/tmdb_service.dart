@@ -162,6 +162,22 @@ class TmdbService {
         'include_adult': 'false',
       });
 
+  static int _tvGenreIdFor(int movieGenreId) => switch (movieGenreId) {
+        28 || 12 => 10759, // Action & Adventure
+        878 || 14 => 10765, // Sci-Fi & Fantasy
+        10752 => 10768, // War & Politics
+        _ => movieGenreId,
+      };
+
+  static Future<List<dynamic>> discoverTVByGenre(int genreId,
+          {int page = 1}) =>
+      _getList('/discover/tv', {
+        'with_genres': '${_tvGenreIdFor(genreId)}',
+        'sort_by': 'popularity.desc',
+        'page': '$page',
+        'include_adult': 'false',
+      });
+
   // ─── Trakt-style: popular + trending (no auth) ───────────────────────────
   // These mirror TraktService endpoints but pull from TMDB directly.
 

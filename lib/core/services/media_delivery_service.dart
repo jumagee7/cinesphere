@@ -249,6 +249,7 @@ class MediaDeliveryService extends ChangeNotifier {
 
   final List<String> _pendingIds = [];
   final Set<String> _activeIds = {};
+  final Map<String, int> _lastProgressNotifyMs = {};
 
   int maxConcurrentDownloads = 3;
   bool isOnWifi = true;
@@ -295,19 +296,19 @@ class MediaDeliveryService extends ChangeNotifier {
     // 1. Offline download takes priority (unless switching streams or ignoring offline)
     if (excludeUrls.isEmpty && !ignoreOffline) {
       final offline = _findCompletedDownload(movie.id, season, episode);
-      if (offline != null) {
-        final path = offlineLocalPath(offline);
-        if (path != null && path.isNotEmpty) {
-          _dlog('✅ Using offline download: $path');
-          return PlayableSource(
-            url: path.startsWith('http') ? path : null,
-            assetPath: path.startsWith('http') ? null : path,
-            title: title,
-            quality: offline.quality,
-            isOffline: true,
-            cdn: 'Local Storage',
-          );
-        }
+      if (offline != null && hasReadableOfflineFile(offline)) {
+        final path = offlineLocalPath(offline)!;
+        _dlog('✅ Using offline download: $path');
+        return PlayableSource(
+          url: path.startsWith('http') ? path : null,
+          assetPath: path.startsWith('http') ? null : path,
+          title: title,
+          quality: offline.quality,
+          isOffline: true,
+          cdn: 'Local Storage',
+        );
+      } else if (offline != null) {
+        _dlog('⚠️ Offline download missing on disk for ${offline.id}; falling back to network stream');
       }
     }
 
@@ -400,6 +401,26 @@ class MediaDeliveryService extends ChangeNotifier {
   String? offlineLocalPath(DownloadItem item) {
     if (!item.isComplete) return null;
     return _prefs?.getString('dl_path_${item.id}');
+  }
+
+  /// True if [item]'s offline path points to an existing readable local file,
+  /// `content://` URI, or web marker.
+  bool hasReadableOfflineFile(DownloadItem item) {
+    final path = offlineLocalPath(item);
+    if (path == null || path.isEmpty) return false;
+    if (kIsWeb || path.startsWith('__web__') || path.startsWith('content://')) {
+      return true;
+    }
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      return true;
+    }
+    try {
+      final normalized =
+          path.startsWith('file://') ? Uri.parse(path).toFilePath() : path;
+      return io.File(normalized).existsSync();
+    } catch (_) {
+      return false;
+    }
   }
 
   /// True when a completed download is still stored as a segmented HLS folder
@@ -1047,7 +1068,18 @@ class MediaDeliveryService extends ChangeNotifier {
   void _updateItem(String id, DownloadItem updated) {
     final idx = _downloads.indexWhere((d) => d.id == id);
     if (idx != -1) {
+      final prev = _downloads[idx];
       _downloads[idx] = updated;
+      if (prev.status == DownloadStatus.downloading &&
+          updated.status == DownloadStatus.downloading &&
+          updated.progress < 1.0) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final last = _lastProgressNotifyMs[id] ?? 0;
+        if (now - last < 350) return;
+        _lastProgressNotifyMs[id] = now;
+      } else {
+        _lastProgressNotifyMs.remove(id);
+      }
       notifyListeners();
     }
   }

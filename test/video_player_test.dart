@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -20,6 +21,7 @@ import 'package:cinesphere/shared/widgets/cine_spinner.dart';
 /// 42-minute asset, and buffering events can be pushed from the test.
 class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   final Map<int, StreamController<VideoEvent>> _events = {};
+  final List<VideoCreationOptions> createdOptions = [];
   int _nextId = 1;
 
   /// Delay before the fake reports a ready stream, so the loading state can be
@@ -34,6 +36,7 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
 
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
+    createdOptions.add(options);
     final id = _nextId++;
     final events = StreamController<VideoEvent>();
     _events[id] = events;
@@ -108,7 +111,7 @@ const _episode = TVShow(
   episodeTitle: 'The One With the Blackout',
 );
 
-Widget _playerApp(Movie movie) {
+Widget _playerApp(Movie movie, {String? videoUrl}) {
   final settings = SettingsService();
   final delivery = MediaDeliveryService(settings);
   return MultiProvider(
@@ -121,7 +124,8 @@ Widget _playerApp(Movie movie) {
     child: MaterialApp(
       home: VideoPlayerScreen(
         movie: movie,
-        assetPath: 'assets/videos/demo.mp4',
+        videoUrl: videoUrl,
+        assetPath: videoUrl == null ? 'assets/videos/demo.mp4' : null,
         theme: const CinePlayerTheme(autoPlay: true),
       ),
     ),
@@ -182,6 +186,33 @@ void main() {
 
       await settle(tester);
       expect(find.text('Loading video…'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
+  testWidgets('downloaded MP4 uses the local range proxy without an HLS hint',
+      (tester) async {
+    await asIOS(() async {
+      late Directory directory;
+      final mediaPath = await tester.runAsync(() async {
+        directory = await Directory.systemTemp.createTemp('cinesphere_');
+        final file =
+            File('${directory.path}${Platform.pathSeparator}offline.mp4');
+        await file.writeAsBytes([0, 0, 0, 0]);
+        return file.path;
+      });
+      expect(mediaPath, isNotNull);
+      addTearDown(() => directory.delete(recursive: true));
+
+      await tester.pumpWidget(_playerApp(_episode, videoUrl: mediaPath!));
+      await settle(tester);
+
+      final dataSource = platform.createdOptions.single.dataSource;
+      expect(dataSource.sourceType, DataSourceType.network);
+      expect(Uri.parse(dataSource.uri!).path, endsWith('/stream.mp4'));
+      expect(dataSource.formatHint, isNull);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 2));
@@ -307,5 +338,36 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.close_rounded));
     expect(dismissed, isTrue);
+  });
+
+  testWidgets(
+      'vertical volume swipe updates volume HUD without opening transport controls',
+      (tester) async {
+    await asIOS(() async {
+      await tester.pumpWidget(_playerApp(_episode));
+      await settle(tester);
+
+      // Hide transport controls if visible, then wait past auto-hide.
+      await tester.pump(const Duration(seconds: 4));
+
+      // Swipe up on the right half of the player screen (volume zone).
+      final size = tester.getSize(find.byType(VideoPlayerScreen));
+      final gesture = await tester.startGesture(
+        Offset(size.width * 0.85, size.height * 0.65),
+      );
+      await gesture.moveBy(const Offset(0, -80));
+      await tester.pump();
+      await gesture.moveBy(const Offset(0, -40));
+      await tester.pump();
+
+      // Volume HUD indicator appears, while transport bar (Play/Pause) remains hidden.
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 1200));
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+    });
   });
 }

@@ -76,12 +76,24 @@ class MovieProvider extends ChangeNotifier {
   // ─── Explore / search ────────────────────────────────────────────────────────
   List<Movie> searchResults = [];
   bool isSearching = false;
+  bool isLoadingMoreSearch = false;
+  bool hasMoreSearch = false;
+  int _searchPage = 1;
   String _lastQuery = '';
   Timer? _debounce;
 
-  // ─── Genre browse ────────────────────────────────────────────────────────────
+  // ─── Genre / Explore infinite pagination ────────────────────────────────────
   List<Movie> genreResults = [];
   bool isLoadingGenre = false;
+  bool isLoadingMoreGenre = false;
+  bool hasMoreGenre = false;
+  String _activeGenre = '';
+  int _genrePage = 1;
+
+  final Map<String, List<Movie>> _exploreExtras = {};
+  final Map<String, int> _explorePages = {};
+  final Set<String> _exploreExhausted = {};
+  bool isLoadingMoreExplore = false;
 
   // ─── Global load state ───────────────────────────────────────────────────────
   LoadState homeState = LoadState.idle;
@@ -119,9 +131,7 @@ class MovieProvider extends ChangeNotifier {
             .fetchNowPlaying(limit: 20)
             .catchError((_) => <Movie>[]), // 3
         _orchestrator.fetchPopular(limit: 20).catchError((_) => <Movie>[]), // 4
-        _orchestrator
-            .fetchContinueWatching(limit: 8)
-            .catchError((_) => <TVShow>[]), // 5
+        Future<List<TVShow>>.value(const <TVShow>[]), // 5 — Continue Watching comes from Trakt/LibraryService
         _orchestrator
             .fetchPopularTV(limit: 20)
             .catchError((_) => <Movie>[]), // 6
@@ -272,52 +282,182 @@ class MovieProvider extends ChangeNotifier {
     if (query.trim().isEmpty) {
       searchResults = [];
       isSearching = false;
+      isLoadingMoreSearch = false;
+      hasMoreSearch = false;
+      _searchPage = 1;
       _lastQuery = '';
       notifyListeners();
       return;
     }
     isSearching = true;
+    hasMoreSearch = true;
+    _searchPage = 1;
     notifyListeners();
 
     _debounce = Timer(const Duration(milliseconds: 400), () async {
-      if (query == _lastQuery) return;
+      if (query == _lastQuery && searchResults.isNotEmpty) return;
       _lastQuery = query;
       try {
-        searchResults = await _orchestrator.search(query, limit: 20);
+        final page1 = await _orchestrator.search(query, limit: 20, page: 1);
+        searchResults = page1;
+        hasMoreSearch = page1.isNotEmpty;
       } catch (_) {
         searchResults = [];
+        hasMoreSearch = false;
       }
       isSearching = false;
       notifyListeners();
     });
   }
 
+  Future<void> loadMoreSearch() async {
+    if (_lastQuery.trim().isEmpty ||
+        isSearching ||
+        isLoadingMoreSearch ||
+        !hasMoreSearch) {
+      return;
+    }
+    isLoadingMoreSearch = true;
+    notifyListeners();
+    try {
+      final nextPage = _searchPage + 1;
+      final incoming = await _orchestrator.search(
+        _lastQuery,
+        limit: 20,
+        page: nextPage,
+      );
+      if (incoming.isEmpty) {
+        hasMoreSearch = false;
+      } else {
+        final seen = {for (final m in searchResults) m.id};
+        final added = incoming.where((m) => seen.add(m.id)).toList();
+        _searchPage = nextPage;
+        if (added.isEmpty) {
+          hasMoreSearch = false;
+        } else {
+          searchResults = [...searchResults, ...added];
+        }
+      }
+    } catch (_) {
+      // Allow retry on next scroll tick.
+    } finally {
+      isLoadingMoreSearch = false;
+      notifyListeners();
+    }
+  }
+
   void clearSearch() {
     _debounce?.cancel();
     searchResults = [];
     isSearching = false;
+    isLoadingMoreSearch = false;
+    hasMoreSearch = false;
+    _searchPage = 1;
     _lastQuery = '';
     notifyListeners();
   }
 
-  // ─── Genre browse ────────────────────────────────────────────────────────────
+  // ─── Genre browse & Explore infinite scroll ─────────────────────────────────
 
   Future<void> loadGenre(String genreName) async {
+    _activeGenre = genreName;
+    _genrePage = 1;
+    hasMoreGenre = true;
     isLoadingGenre = true;
     notifyListeners();
 
     try {
-      genreResults = await _orchestrator.fetchByGenre(genreName, limit: 40);
+      final first =
+          await _orchestrator.fetchByGenre(genreName, limit: 40, page: 1);
+      genreResults = first;
+      hasMoreGenre = first.isNotEmpty;
     } catch (_) {
       genreResults = [];
+      hasMoreGenre = false;
     }
 
     isLoadingGenre = false;
     notifyListeners();
   }
 
+  Future<void> loadMoreGenre() async {
+    if (_activeGenre.isEmpty ||
+        isLoadingGenre ||
+        isLoadingMoreGenre ||
+        !hasMoreGenre) {
+      return;
+    }
+    isLoadingMoreGenre = true;
+    notifyListeners();
+    try {
+      final nextPage = _genrePage + 1;
+      final incoming = await _orchestrator.fetchByGenre(
+        _activeGenre,
+        limit: 40,
+        page: nextPage,
+      );
+      if (incoming.isEmpty) {
+        hasMoreGenre = false;
+      } else {
+        final seen = {for (final m in genreResults) m.id};
+        final added = incoming.where((m) => seen.add(m.id)).toList();
+        _genrePage = nextPage;
+        if (added.isNotEmpty) {
+          genreResults = [...genreResults, ...added];
+        }
+        // Keep scrolling cleanly if TMDB returned valid results; stop after > 500 pages.
+        if (nextPage >= 500) hasMoreGenre = false;
+      }
+    } catch (_) {
+    } finally {
+      isLoadingMoreGenre = false;
+      notifyListeners();
+    }
+  }
+
+  List<Movie> exploreExtrasFor(String category) =>
+      _exploreExtras[category] ?? const [];
+
+  bool hasMoreExplore(String category) => !_exploreExhausted.contains(category);
+
+  Future<void> loadMoreExplore(String category) async {
+    if (isLoadingMoreExplore || _exploreExhausted.contains(category)) return;
+    isLoadingMoreExplore = true;
+    notifyListeners();
+    try {
+      final nextPage = (_explorePages[category] ?? 1) + 1;
+      final incoming = await _orchestrator.fetchExplorePage(
+        category: category,
+        page: nextPage,
+      );
+      _explorePages[category] = nextPage;
+      if (incoming.isEmpty || nextPage >= 500) {
+        _exploreExhausted.add(category);
+      } else {
+        final existing = _exploreExtras[category] ?? const <Movie>[];
+        final seen = {
+          for (final m in existing) m.id,
+        };
+        final added = incoming.where((m) => seen.add(m.id)).toList();
+        if (added.isNotEmpty) {
+          _exploreExtras[category] = [...existing, ...added];
+        } else {
+          _exploreExhausted.add(category);
+        }
+      }
+    } catch (_) {
+    } finally {
+      isLoadingMoreExplore = false;
+      notifyListeners();
+    }
+  }
+
   void clearGenre() {
     genreResults = [];
+    _activeGenre = '';
+    _genrePage = 1;
+    hasMoreGenre = false;
+    isLoadingMoreGenre = false;
     notifyListeners();
   }
 

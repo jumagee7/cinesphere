@@ -497,4 +497,29 @@ void main() {
       'content://com.android.externalstorage.documents/tree/primary%3AMovies',
     );
   });
+
+  test('stripLeadingNonTsSync handles >4KB CDN preambles and decryptAes128Segment tolerates non-16-byte tail',
+      () {
+    // 16 KB fake prefix before 0x47 sync bytes
+    final largePrefixTs = Uint8List(16384 + 376);
+    largePrefixTs[0] = 0x89;
+    largePrefixTs[1] = 0x50;
+    largePrefixTs[16384] = 0x47;
+    largePrefixTs[16384 + 188] = 0x47;
+    final strippedLarge = DownloadEngine.stripLeadingNonTsSync(largePrefixTs);
+    expect(strippedLarge.length, 376);
+    expect(strippedLarge[0], 0x47);
+    expect(strippedLarge[188], 0x47);
+
+    // Non-multiple-of-16 trailing byte does not throw
+    final key = Uint8List.fromList(List.generate(16, (i) => i + 1));
+    final iv = Uint8List(16);
+    final paddedCipherWithGarbageTail = Uint8List(35);
+    final out = DownloadEngine.decryptAes128Segment(
+      paddedCipherWithGarbageTail,
+      key,
+      iv,
+    );
+    expect(out, isNotEmpty);
+  });
 }

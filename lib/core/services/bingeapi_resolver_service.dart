@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'diagnostic_service.dart';
@@ -25,6 +25,11 @@ class BingeApiResolverService {
     86, 82, 132, 178, 234, 93, 156, 216, 222, 68, 110, 37, 115, 52, 99, 18,
     159, 22, 49, 115, 77, 91, 187, 73, 74, 71, 15, 77, 48, 204, 58, 69,
   ];
+
+  // Remember timed-out/dead BingeAPI CDN labels briefly so consecutive loads
+  // don't pay the same dead-server timeout penalty on every playback attempt.
+  static final Map<String, DateTime> _serverCooldownUntil = {};
+  static const Duration _serverCooldownDuration = Duration(seconds: 90);
 
   static final List<int> _obfXorKey = List<int>.generate(
     _rawObfSeed.length,
@@ -110,12 +115,49 @@ class BingeApiResolverService {
     }
   }
 
+  /// Returns true when the BingeAPI embed page's metadata matches the
+  /// requested movie/show (`expectedTitle` / `expectedImdbId`). BingeAPI
+  /// occasionally maps a TMDB ID to a different movie inside `window.__BB_PLAYER__`.
+  @visibleForTesting
+  static bool matchesExpectedMetadata({
+    String? expectedTitle,
+    String? expectedImdbId,
+    String? actualTitle,
+    String? actualImdbId,
+  }) {
+    final expImdb = expectedImdbId?.trim().toLowerCase() ?? '';
+    final actImdb = actualImdbId?.trim().toLowerCase() ?? '';
+    if (expImdb.isNotEmpty && actImdb.isNotEmpty && expImdb != actImdb) {
+      return false;
+    }
+
+    final expTitle = expectedTitle?.trim() ?? '';
+    final actTitle = actualTitle?.trim() ?? '';
+    if (expTitle.isNotEmpty && actTitle.isNotEmpty) {
+      Set<String> tokens(String s) => RegExp(r'[a-z0-9]+')
+          .allMatches(s.toLowerCase())
+          .map((m) => m.group(0)!)
+          .where((t) => t.length > 1)
+          .toSet();
+      final tExp = tokens(expTitle);
+      final tAct = tokens(actTitle);
+      if (tExp.isNotEmpty &&
+          tAct.isNotEmpty &&
+          tExp.intersection(tAct).isEmpty) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Resolves a playable HLS stream from BingeAPI for [tmdbId].
   static Future<ResolvedStream?> resolve({
     required int tmdbId,
     bool isTV = false,
     int season = 1,
     int episode = 1,
+    String? expectedTitle,
+    String? expectedImdbId,
     List<String> excludeUrls = const [],
     int startProviderIndex = 0,
     bool forDownload = false,
@@ -151,11 +193,29 @@ class BingeApiResolverService {
 
       final ticket =
           RegExp(r'ticket:\s*"([^"]+)"').firstMatch(configText)?.group(1);
+      final cfgTitle =
+          RegExp(r'title:\s*"([^"]*)"').firstMatch(configText)?.group(1);
+      final cfgImdb =
+          RegExp(r'imdb:\s*"([^"]*)"').firstMatch(configText)?.group(1);
       final sourcesPath =
           RegExp(r'sourcesUrl:\s*"([^"]+)"').firstMatch(configText)?.group(1) ??
               '/api/player/sources';
       if (ticket == null || ticket.isEmpty) {
         _log('BingeAPI ticket missing in config', level: LogLevel.warning);
+        return null;
+      }
+
+      if (!matchesExpectedMetadata(
+        expectedTitle: expectedTitle,
+        expectedImdbId: expectedImdbId,
+        actualTitle: cfgTitle,
+        actualImdbId: cfgImdb,
+      )) {
+        _log(
+          'BingeAPI metadata mismatch for tmdbId=$tmdbId '
+          '(expected="$expectedTitle"/$expectedImdbId, got="$cfgTitle"/$cfgImdb) — skipping',
+          level: LogLevel.warning,
+        );
         return null;
       }
 
@@ -193,36 +253,69 @@ class BingeApiResolverService {
       }
 
       final servers = rawServers.whereType<Map<String, dynamic>>().toList();
-      if (forDownload && startProviderIndex == 0) {
-        // Prefer standard direct/muxed HLS servers for faster offline download
-        // folding before ultra-dense 4s-fragmented streams.
-        const dlPriority = [
-          'Aldebaran',
-          'Markab',
-          'Regulus',
-          'Yildun',
-          'Nashira',
-          'Tarazed',
-          'Sirius',
-        ];
+      if (startProviderIndex == 0) {
+        // Prioritize accurate TMDB/IMDb-indexed HLS servers before loose/regional
+        // multi-dub mirrors (Aldebaran/Wezen can occasionally map a different
+        // Indian/dubbed film for obscure or similarly-named titles).
+        final priority = forDownload
+            ? const [
+                'Yildun',
+                'Nashira',
+                'Tarazed',
+                'Mira',
+                'Fomalhaut',
+                'Regulus',
+                'Markab',
+                'Sirius',
+                'Aldebaran',
+                'Wezen',
+              ]
+            : const [
+                'Yildun',
+                'Regulus',
+                'Nashira',
+                'Tarazed',
+                'Mira',
+                'Fomalhaut',
+                'Markab',
+                'Sirius',
+                'Aldebaran',
+                'Wezen',
+              ];
         servers.sort((a, b) {
-          final ia = dlPriority.indexOf((a['label'] as String?) ?? '');
-          final ib = dlPriority.indexOf((b['label'] as String?) ?? '');
-          final ra = ia < 0 ? 999 : ia;
-          final rb = ib < 0 ? 999 : ib;
+          final ia = priority.indexOf((a['label'] as String?) ?? '');
+          final ib = priority.indexOf((b['label'] as String?) ?? '');
+          final ra = ia < 0 ? 500 : ia;
+          final rb = ib < 0 ? 500 : ib;
           return ra.compareTo(rb);
         });
       }
 
       final shift = servers.isEmpty ? 0 : startProviderIndex % servers.length;
-      final ordered = shift > 0
+      final shifted = shift > 0
           ? [...servers.sublist(shift), ...servers.sublist(0, shift)]
           : servers;
 
-      for (final srv in ordered) {
+      // Try healthy servers before any recently cooled-down servers.
+      final now = DateTime.now();
+      final healthy = <Map<String, dynamic>>[];
+      final cooled = <Map<String, dynamic>>[];
+      for (final srv in shifted) {
+        final label = (srv['label'] as String?) ?? '';
+        final until = _serverCooldownUntil[label];
+        if (until != null && now.isBefore(until)) {
+          cooled.add(srv);
+        } else {
+          if (until != null) _serverCooldownUntil.remove(label);
+          healthy.add(srv);
+        }
+      }
+      final ordered = [...healthy, ...cooled];
+
+      Future<ResolvedStream?> probeServer(Map<String, dynamic> srv) async {
         final label = srv['label'] as String? ?? 'Server';
         final sourceUrl = srv['source_url'] as String?;
-        if (sourceUrl == null || sourceUrl.isEmpty) continue;
+        if (sourceUrl == null || sourceUrl.isEmpty) return null;
 
         try {
           final resolveUri = Uri.parse(
@@ -230,20 +323,26 @@ class BingeApiResolverService {
           );
           final res = await client
               .get(resolveUri, headers: apiHeaders)
-              .timeout(const Duration(seconds: 7));
-          if (res.statusCode != 200) continue;
+              .timeout(const Duration(seconds: 5));
+          if (res.statusCode != 200) {
+            _serverCooldownUntil[label] =
+                DateTime.now().add(_serverCooldownDuration);
+            return null;
+          }
 
           final resolved = _decodeResponse(res.body, key);
           if (resolved == null || resolved['ok'] != true) {
             _log('Server $label failed resolve: ${resolved?['error']}');
-            continue;
+            _serverCooldownUntil[label] =
+                DateTime.now().add(_serverCooldownDuration);
+            return null;
           }
 
           final streamUrl = resolved['url'] as String?;
           if (streamUrl == null ||
               streamUrl.isEmpty ||
               excludeUrls.contains(streamUrl)) {
-            continue;
+            return null;
           }
 
           final streamType =
@@ -261,7 +360,9 @@ class BingeApiResolverService {
             if (masterBody == null) {
               _log('Server $label returned non-HLS / HTML — skipping',
                   level: LogLevel.warning);
-              continue;
+              _serverCooldownUntil[label] =
+                  DateTime.now().add(_serverCooldownDuration);
+              return null;
             }
           } else {
             // Progressive MP4 check: verify it does not serve HTML.
@@ -269,7 +370,9 @@ class BingeApiResolverService {
             if (!ok) {
               _log('Server $label progressive URL returned HTML — skipping',
                   level: LogLevel.warning);
-              continue;
+              _serverCooldownUntil[label] =
+                  DateTime.now().add(_serverCooldownDuration);
+              return null;
             }
           }
 
@@ -282,6 +385,7 @@ class BingeApiResolverService {
             tracks.subtitles,
           );
 
+          _serverCooldownUntil.remove(label);
           _log(
             'Resolved "$label" (${srv['quality'] ?? ''}): $streamUrl '
             '(subs=${mergedSubs.length}, audio=${tracks.audioTracks.length}, obf=${isObfuscatedHost(streamUrl, obfHosts)})',
@@ -298,7 +402,22 @@ class BingeApiResolverService {
             obfHosts: obfHosts,
           );
         } catch (e) {
+          _serverCooldownUntil[label] =
+              DateTime.now().add(_serverCooldownDuration);
           _log('Server $label error: $e', level: LogLevel.warning);
+          return null;
+        }
+      }
+
+      // Probe servers in concurrent waves of 3 while still returning the
+      // highest-priority valid server in each wave — slashes cold-start stalls
+      // when top servers hang or time out.
+      const batchSize = 3;
+      for (var i = 0; i < ordered.length; i += batchSize) {
+        final wave = ordered.sublist(i, (i + batchSize).clamp(0, ordered.length));
+        final results = await Future.wait(wave.map(probeServer));
+        for (final r in results) {
+          if (r != null) return r;
         }
       }
 
@@ -328,7 +447,7 @@ class BingeApiResolverService {
         'Origin': _baseUrl,
         'Accept': '*/*',
       },
-    ).timeout(const Duration(seconds: 7));
+    ).timeout(const Duration(seconds: 5));
 
     if (res.statusCode != 200) return null;
     final text = isObf
@@ -348,7 +467,7 @@ class BingeApiResolverService {
           'Range': 'bytes=0-255',
         });
       final streamed =
-          await client.send(req).timeout(const Duration(seconds: 6));
+          await client.send(req).timeout(const Duration(seconds: 4));
       if (streamed.statusCode < 200 || streamed.statusCode >= 400) return false;
       final ctype = (streamed.headers['content-type'] ?? '').toLowerCase();
       if (ctype.contains('text/html')) return false;

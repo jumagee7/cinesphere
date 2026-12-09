@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'bingeapi_resolver_service.dart';
 import 'diagnostic_service.dart';
+import 'download_engine.dart';
 import 'settings_service.dart';
 import 'stream_resolver_service.dart';
 
@@ -39,8 +40,11 @@ class StreamProxyService {
   List<String> _obfHosts = const [];
   String? _activeSessionId;
   int _relayedBytes = 0;
+  File? _localEntryFile;
+  Directory? _localRootDir;
 
   bool get isRunning => _server != null;
+  bool get isLocalMode => _localEntryFile != null;
 
   // ─── Public API ─────────────────────────────────────────────────────────────
 
@@ -81,6 +85,8 @@ class StreamProxyService {
   }) async {
     await stop();
     _activeSessionId = sessionId;
+    _localEntryFile = null;
+    _localRootDir = null;
     _targetUrl = url;
     _headers = Map.unmodifiable(headers);
     _initialManifest = initialManifest;
@@ -99,6 +105,47 @@ class StreamProxyService {
     return 'http://127.0.0.1:$_port/stream$ext';
   }
 
+  /// Serves a downloaded local `.m3u8` HLS directory or standalone video file
+  /// (`.mp4`, `.ts`, etc.) over `127.0.0.1` with proper MIME headers, fake-PNG
+  /// sync-byte stripping on `.ts` chunks, and HTTP `206` byte-range seeking.
+  Future<String> startLocalMedia(
+    String localPath, {
+    String? sessionId,
+  }) async {
+    final resolvedPath = localPath.startsWith('file://')
+        ? Uri.parse(localPath).toFilePath()
+        : localPath;
+    final file = File(resolvedPath);
+    if (!file.existsSync()) {
+      throw FileSystemException('Offline media file does not exist', resolvedPath);
+    }
+
+    await stop();
+    _activeSessionId = sessionId;
+    _localEntryFile = file;
+    _localRootDir = file.parent;
+    _targetUrl = null;
+    _headers = const {};
+    _initialManifest = null;
+    _obfHosts = const [];
+    _relayedBytes = 0;
+
+    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _port = _server!.port;
+    _log('Local media proxy started on port $_port (session=$sessionId) → $resolvedPath');
+    _serve(_server!);
+
+    final lower = resolvedPath.toLowerCase();
+    final name = file.uri.pathSegments.isNotEmpty
+        ? file.uri.pathSegments.last
+        : 'stream.mp4';
+    final dotIdx = name.lastIndexOf('.');
+    final ext = lower.endsWith('.m3u8')
+        ? '.m3u8'
+        : (dotIdx >= 0 ? name.substring(dotIdx) : '.mp4');
+    return 'http://127.0.0.1:$_port/stream$ext';
+  }
+
   Future<void> stop({String? sessionId}) async {
     // If a specific session is stopping, don't stop if a newer session took over
     if (sessionId != null &&
@@ -111,6 +158,8 @@ class StreamProxyService {
     final s = _server;
     _server = null;
     _activeSessionId = null;
+    _localEntryFile = null;
+    _localRootDir = null;
     _initialManifest = null;
     _obfHosts = const [];
     try {
@@ -143,6 +192,11 @@ class StreamProxyService {
         ..headers.set('access-control-allow-methods', 'GET, HEAD, OPTIONS')
         ..headers.set('access-control-allow-headers', '*');
       await req.response.close();
+      return;
+    }
+
+    if (_localEntryFile != null) {
+      await _handleLocalRequest(req);
       return;
     }
 
@@ -317,6 +371,241 @@ class StreamProxyService {
     await req.response.close();
   }
 
+  Future<void> _handleLocalRequest(HttpRequest req) async {
+    final entry = _localEntryFile;
+    final root = _localRootDir;
+    if (entry == null || root == null) {
+      req.response.statusCode = HttpStatus.serviceUnavailable;
+      await req.response.close();
+      return;
+    }
+
+    File? targetFile;
+    if (_isEntryPath(req.uri.path)) {
+      targetFile = entry;
+    } else {
+      final rootAbs = root.absolute.path;
+      final relPath = req.uri.pathSegments
+          .map(Uri.decodeComponent)
+          .where((s) => s.isNotEmpty)
+          .join(Platform.pathSeparator);
+      if (relPath.isNotEmpty) {
+        final candidate = File(
+          '$rootAbs${Platform.pathSeparator}$relPath',
+        );
+        final candNorm = Uri.file(candidate.absolute.path).normalizePath().toFilePath();
+        final rootNorm = Uri.directory(rootAbs).normalizePath().toFilePath();
+        if (candNorm.startsWith(rootNorm)) {
+          targetFile = File(candNorm);
+        } else {
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+          return;
+        }
+      }
+    }
+
+    if (targetFile == null || !await targetFile.exists()) {
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+      return;
+    }
+
+    final lower = targetFile.path.toLowerCase();
+    if (lower.endsWith('.m3u8')) {
+      final raw = utf8.decode(await targetFile.readAsBytes(), allowMalformed: true);
+      final rewritten = _rewriteLocalM3u8(raw, root);
+      req.response
+        ..statusCode = HttpStatus.ok
+        ..headers.set('access-control-allow-origin', '*')
+        ..headers.set('content-type', 'application/vnd.apple.mpegurl');
+      if (req.method != 'HEAD') {
+        req.response.write(rewritten);
+      }
+      await req.response.close();
+      return;
+    }
+
+    if (lower.endsWith('.ts')) {
+      final rawBytes = Uint8List.fromList(await targetFile.readAsBytes());
+      final cleanBytes = DownloadEngine.stripLeadingNonTsSync(rawBytes);
+      await _serveBytesWithRange(req, cleanBytes, 'video/mp2t');
+      return;
+    }
+
+    await _serveFileWithRange(req, targetFile, _localMimeType(lower));
+  }
+
+  String _rewriteLocalM3u8(String m3u8, Directory rootDir) {
+    final pinned = _applyAudioTarget(m3u8);
+    final manifest = pinned ?? m3u8;
+    final rootPrefix = Uri.directory(rootDir.absolute.path)
+        .normalizePath()
+        .toFilePath();
+
+    String mapUri(String rawUri) {
+      var u = rawUri.trim();
+      if (u.startsWith('file://')) {
+        try {
+          u = Uri.parse(u).toFilePath();
+        } catch (_) {}
+      }
+      if (u.startsWith(rootPrefix)) {
+        final rel = u.substring(rootPrefix.length).replaceAll('\\', '/');
+        final clean = rel.startsWith('/') ? rel.substring(1) : rel;
+        return 'http://127.0.0.1:$_port/$clean';
+      }
+      if (u.startsWith('/') || u.contains(':\\')) {
+        // Fallback if playlist points to another directory outside parent: use basename inside root
+        final name = u.split(RegExp(r'[/\\]')).last;
+        return 'http://127.0.0.1:$_port/$name';
+      }
+      return u;
+    }
+
+    final sb = StringBuffer();
+    for (final raw in manifest.split('\n')) {
+      final line = raw.trimRight();
+      if (line.isEmpty) {
+        sb.writeln();
+        continue;
+      }
+      if (line.startsWith('#')) {
+        var rewritten = line;
+        if (pinned == null && line.startsWith('#EXT-X-MEDIA:TYPE=AUDIO')) {
+          rewritten = _normalizeAudioTrackLine(rewritten);
+        }
+        rewritten = rewritten.replaceAllMapped(RegExp(r'URI="([^"]+)"'), (m) {
+          return 'URI="${mapUri(m.group(1)!)}"';
+        });
+        sb.writeln(rewritten);
+      } else {
+        sb.writeln(mapUri(line));
+      }
+    }
+    return sb.toString();
+  }
+
+  String _localMimeType(String lowerPath) {
+    if (lowerPath.endsWith('.mp4') || lowerPath.endsWith('.m4v')) {
+      return 'video/mp4';
+    }
+    if (lowerPath.endsWith('.m4s')) return 'video/iso.segment';
+    if (lowerPath.endsWith('.m4a') || lowerPath.endsWith('.aac')) {
+      return 'audio/mp4';
+    }
+    if (lowerPath.endsWith('.mkv')) return 'video/x-matroska';
+    if (lowerPath.endsWith('.webm')) return 'video/webm';
+    if (lowerPath.endsWith('.vtt')) return 'text/vtt';
+    if (lowerPath.endsWith('.srt')) return 'application/x-subrip';
+    return 'application/octet-stream';
+  }
+
+  ({int start, int end})? _parseRange(String? header, int total) {
+    if (header == null || !header.toLowerCase().startsWith('bytes=')) {
+      return null;
+    }
+    final spec = header.substring(6).split(',').first.trim();
+    final dash = spec.indexOf('-');
+    if (dash < 0) return null;
+    final startStr = spec.substring(0, dash).trim();
+    final endStr = spec.substring(dash + 1).trim();
+    int start;
+    int end;
+    if (startStr.isEmpty) {
+      final suffix = int.tryParse(endStr);
+      if (suffix == null || suffix <= 0) return null;
+      start = total > suffix ? total - suffix : 0;
+      end = total - 1;
+    } else {
+      start = int.tryParse(startStr) ?? -1;
+      end = endStr.isEmpty ? total - 1 : (int.tryParse(endStr) ?? total - 1);
+      if (end >= total) end = total - 1;
+    }
+    if (start < 0 || start >= total || end < start) return null;
+    return (start: start, end: end);
+  }
+
+  Future<void> _serveBytesWithRange(
+    HttpRequest req,
+    Uint8List bytes,
+    String mimeType,
+  ) async {
+    final total = bytes.length;
+    final rangeHeader = req.headers.value('range');
+    req.response.headers
+      ..set('access-control-allow-origin', '*')
+      ..set('accept-ranges', 'bytes')
+      ..set('content-type', mimeType);
+
+    if (rangeHeader != null && total > 0) {
+      final range = _parseRange(rangeHeader, total);
+      if (range == null) {
+        req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        req.response.headers.set('content-range', 'bytes */$total');
+        await req.response.close();
+        return;
+      }
+      final slice = bytes.sublist(range.start, range.end + 1);
+      req.response.statusCode = HttpStatus.partialContent;
+      req.response.headers
+        ..set('content-range', 'bytes ${range.start}-${range.end}/$total')
+        ..set('content-length', slice.length.toString());
+      if (req.method != 'HEAD') {
+        req.response.add(slice);
+      }
+      await req.response.close();
+      return;
+    }
+
+    req.response.statusCode = HttpStatus.ok;
+    req.response.headers.set('content-length', total.toString());
+    if (req.method != 'HEAD') {
+      req.response.add(bytes);
+    }
+    await req.response.close();
+  }
+
+  Future<void> _serveFileWithRange(
+    HttpRequest req,
+    File file,
+    String mimeType,
+  ) async {
+    final total = await file.length();
+    final rangeHeader = req.headers.value('range');
+    req.response.headers
+      ..set('access-control-allow-origin', '*')
+      ..set('accept-ranges', 'bytes')
+      ..set('content-type', mimeType);
+
+    if (rangeHeader != null && total > 0) {
+      final range = _parseRange(rangeHeader, total);
+      if (range == null) {
+        req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        req.response.headers.set('content-range', 'bytes */$total');
+        await req.response.close();
+        return;
+      }
+      final len = range.end - range.start + 1;
+      req.response.statusCode = HttpStatus.partialContent;
+      req.response.headers
+        ..set('content-range', 'bytes ${range.start}-${range.end}/$total')
+        ..set('content-length', len.toString());
+      if (req.method != 'HEAD') {
+        await req.response.addStream(file.openRead(range.start, range.end + 1));
+      }
+      await req.response.close();
+      return;
+    }
+
+    req.response.statusCode = HttpStatus.ok;
+    req.response.headers.set('content-length', total.toString());
+    if (req.method != 'HEAD') {
+      await req.response.addStream(file.openRead());
+    }
+    await req.response.close();
+  }
+
   Future<List<int>> _collectBytes(Stream<List<int>> stream) async {
     final builder = BytesBuilder(copy: false);
     await for (final chunk in stream) {
@@ -374,13 +663,18 @@ class StreamProxyService {
     final pinned = _applyAudioTarget(m3u8);
     final manifest = pinned ?? m3u8;
 
-    // If master playlist with variants and quality target is explicitly fixed (not auto), prioritize matching variant
-    if (manifest.contains('#EXT-X-STREAM-INF') &&
-        _qualityTarget != VideoQuality.auto) {
+    // When master playlist has multiple variants:
+    // - In Auto mode: keep ALL variants (putting ~720p first for snappy startup
+    //   when 4K/1080p high-bitrate variants are present) so ExoPlayer native ABR
+    //   adapts seamlessly on segment boundaries without controller teardown.
+    // - In fixed quality mode: emit only the best matching variant so ExoPlayer
+    //   stays locked to the chosen resolution.
+    if (manifest.contains('#EXT-X-STREAM-INF')) {
       return _rewriteMasterPlaylistWithQuality(
         manifest,
         base,
         audioPinned: pinned != null,
+        keepAllForAuto: _qualityTarget == VideoQuality.auto,
       );
     }
 
@@ -601,6 +895,7 @@ class StreamProxyService {
     String m3u8,
     Uri base, {
     bool audioPinned = false,
+    bool keepAllForAuto = false,
   }) {
     final lines = m3u8.split('\n');
     final headerLines = <String>[];
@@ -649,7 +944,16 @@ class StreamProxyService {
       return m3u8;
     }
 
-    if (_qualityTarget == VideoQuality.highest) {
+    if (keepAllForAuto) {
+      // Put a balanced 720p variant first so frame 1 starts quickly without
+      // initial 4K buffering stall, then retain every variant so ExoPlayer's
+      // native HLS ABR steps smoothly between resolutions mid-playback.
+      variants.sort((a, b) {
+        final diffA = ((a.height > 0 ? a.height : 720) - 720).abs();
+        final diffB = ((b.height > 0 ? b.height : 720) - 720).abs();
+        return diffA.compareTo(diffB);
+      });
+    } else if (_qualityTarget == VideoQuality.highest) {
       variants.sort((a, b) => b.height.compareTo(a.height));
     } else {
       int targetHeight = 1080;
@@ -668,7 +972,7 @@ class StreamProxyService {
           targetHeight = 480;
           break;
         case VideoQuality.auto:
-          targetHeight = 1080;
+          targetHeight = 720;
           break;
       }
 
@@ -686,11 +990,18 @@ class StreamProxyService {
     for (final m in mediaLines) {
       sb.writeln(m);
     }
-    // Emit only the selected variant when a fixed quality target is requested
-    // so ExoPlayer stays locked to the chosen resolution.
-    final best = variants.first;
-    sb.writeln(best.tag);
-    sb.writeln(best.url);
+    if (keepAllForAuto) {
+      for (final v in variants) {
+        sb.writeln(v.tag);
+        sb.writeln(v.url);
+      }
+    } else {
+      // Emit only the selected variant when a fixed quality target is requested
+      // so ExoPlayer stays locked to the chosen resolution.
+      final best = variants.first;
+      sb.writeln(best.tag);
+      sb.writeln(best.url);
+    }
     return sb.toString();
   }
 

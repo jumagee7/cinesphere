@@ -167,15 +167,88 @@ class MediaOrchestratorService {
       transformTmdbList(await TmdbService.getTrendingTV(),
           trending: true, take: limit);
 
-  Future<List<Movie>> fetchByGenre(String genreName, {int limit = 20}) async {
+  Future<List<Movie>> fetchByGenre(String genreName,
+      {int limit = 40, int page = 1}) async {
     final genreId = TmdbService.genreNameToId[genreName];
     if (genreId == null) return [];
-    return transformTmdbList(await TmdbService.discoverByGenre(genreId),
-        take: limit);
+    final results = await Future.wait([
+      TmdbService.discoverByGenre(genreId, page: page)
+          .catchError((_) => <dynamic>[]),
+      TmdbService.discoverTVByGenre(genreId, page: page)
+          .catchError((_) => <dynamic>[]),
+    ]);
+    final movies = transformTmdbList(results[0], take: limit);
+    final shows = transformTmdbList(results[1], take: limit);
+    return _interleaveUnique(movies, shows, limit: limit);
   }
 
-  Future<List<Movie>> search(String query, {int limit = 20}) async =>
-      transformTmdbList(await TmdbService.searchMulti(query), take: limit);
+  /// Fetches a paginated catalog batch for Explore (`All`, `Movies`, `TV Shows`,
+  /// or any genre name).
+  Future<List<Movie>> fetchExplorePage({
+    required String category,
+    int page = 1,
+  }) async {
+    switch (category) {
+      case 'Movies':
+        final res = await Future.wait([
+          TmdbService.getPopular(page: page).catchError((_) => <dynamic>[]),
+          TmdbService.getTopRated(page: page).catchError((_) => <dynamic>[]),
+        ]);
+        return _interleaveUnique(
+          transformTmdbList(res[0], take: 20),
+          transformTmdbList(res[1], take: 20),
+          limit: 40,
+        );
+      case 'TV Shows':
+        final res = await Future.wait([
+          TmdbService.getPopularTV(page: page).catchError((_) => <dynamic>[]),
+          TmdbService.getTopRatedTV(page: page).catchError((_) => <dynamic>[]),
+        ]);
+        return _interleaveUnique(
+          transformTmdbList(res[0], take: 20),
+          transformTmdbList(res[1], take: 20),
+          limit: 40,
+        );
+      case 'All':
+        final res = await Future.wait([
+          TmdbService.getPopular(page: page).catchError((_) => <dynamic>[]),
+          TmdbService.getPopularTV(page: page).catchError((_) => <dynamic>[]),
+        ]);
+        return _interleaveUnique(
+          transformTmdbList(res[0], take: 20),
+          transformTmdbList(res[1], take: 20),
+          limit: 40,
+        );
+      default:
+        return fetchByGenre(category, page: page, limit: 40);
+    }
+  }
+
+  List<Movie> _interleaveUnique(
+    List<Movie> a,
+    List<Movie> b, {
+    required int limit,
+  }) {
+    final seen = <String>{};
+    final out = <Movie>[];
+    final maxLen = a.length > b.length ? a.length : b.length;
+    for (var i = 0; i < maxLen; i++) {
+      if (i < a.length && seen.add(a[i].id)) {
+        out.add(a[i]);
+        if (out.length >= limit) break;
+      }
+      if (i < b.length && seen.add(b[i].id)) {
+        out.add(b[i]);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  Future<List<Movie>> search(String query,
+          {int limit = 20, int page = 1}) async =>
+      transformTmdbList(await TmdbService.searchMulti(query, page: page),
+          take: limit);
 
   Future<Movie?> fetchDetails(int tmdbId, {bool isTv = false}) async {
     final raw = isTv

@@ -66,6 +66,15 @@ void main() async {
           imdbId: movie.imdbId, title: movie.title, type: type);
     }
   };
+  libraryService.onPlaybackRemoved = (playbackId) async {
+    final token = authService.accessToken;
+    if (!settingsService.syncWatchHistory ||
+        !authService.isLoggedIn ||
+        token == null) {
+      return;
+    }
+    await TraktService.removePlaybackItem(token, playbackId);
+  };
 
   // Single service responsible for BOTH streaming and downloads.
   final deliveryService = MediaDeliveryService(settingsService);

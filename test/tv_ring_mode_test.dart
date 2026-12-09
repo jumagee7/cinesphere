@@ -77,4 +77,19 @@ void main() {
 
     expect(tester.getSize(_ring), const Size(300, 90));
   });
+
+  testWidgets('focused ring has no green fill or glow', (tester) async {
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTraditional;
+    final node = await pumpCard(tester);
+
+    node.requestFocus();
+    await tester.pumpAndSettle();
+
+    final decoration =
+        tester.widget<DecoratedBox>(_ring).decoration as BoxDecoration;
+    expect(decoration.border, isNotNull);
+    expect(decoration.color, isNull);
+    expect(decoration.boxShadow, isNull);
+  });
 }

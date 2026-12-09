@@ -12,28 +12,42 @@ import kotlin.math.max
 /**
  * Remuxes MPEG-TS or fMP4 HLS segments into a standalone MP4 file without
  * re-encoding. Supports:
+ * - Multi-segment MPEG-TS remuxing segment-by-segment (prevents concatenated
+ *   MPEG2TSExtractor truncation and PCR discontinuities that yield wrong duration)
  * - Single-stream TS (video + embedded audio inside [videoPath])
- * - Separate video and audio renditions ([audioPath])
- * - Discontinuous/reset PTS across concatenated segments (monotonic PTS sanitizer)
- * - Segment-by-segment fallback when concatenated MediaExtractor fails
+ * - Separate video and audio renditions ([audioPath] / [audioSegments])
+ * - Backward AND forward PTS discontinuity sanitization with dynamic frame-step
+ *   detection and expected-duration validation
  */
 object TsMuxer {
     private const val TAG = "TsMuxer"
     private const val INITIAL_BUFFER_SIZE = 4 * 1024 * 1024
+    private const val FORWARD_JUMP_THRESHOLD_US = 2_000_000L
+    private const val BACKWARD_JUMP_THRESHOLD_US = 500_000L
 
     fun mux(
         videoPath: String,
         audioPath: String?,
         outputPath: String,
         videoSegments: List<String>? = null,
-        audioSegments: List<String>? = null
+        audioSegments: List<String>? = null,
+        expectedDurationMs: Long? = null
     ): Boolean {
-        if (muxSingleFiles(videoPath, audioPath, outputPath)) {
+        val multiSegmentTs = !videoSegments.isNullOrEmpty() && videoSegments.size > 1
+        if (multiSegmentTs) {
+            if (muxSegmentLists(videoSegments!!, audioSegments, outputPath, expectedDurationMs)) {
+                return true
+            }
+            Log.w(TAG, "Segment-by-segment remux failed; trying single-file mux")
+            return muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)
+        }
+
+        if (muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)) {
             return true
         }
         if (!videoSegments.isNullOrEmpty()) {
-            Log.w(TAG, "Concatenated mux failed; trying segment-by-segment remux (${videoSegments.size} segments)")
-            return muxSegmentLists(videoSegments, audioSegments, outputPath)
+            Log.w(TAG, "Single-file mux failed; trying segment-by-segment remux (${videoSegments.size} segments)")
+            return muxSegmentLists(videoSegments, audioSegments, outputPath, expectedDurationMs)
         }
         return false
     }
@@ -41,7 +55,8 @@ object TsMuxer {
     private fun muxSingleFiles(
         videoPath: String,
         audioPath: String?,
-        outputPath: String
+        outputPath: String,
+        expectedDurationMs: Long?
     ): Boolean {
         val extractors = mutableListOf<MediaExtractor>()
         var muxer: MediaMuxer? = null
@@ -59,17 +74,20 @@ object TsMuxer {
                 return false
             }
             val videoOut = muxer.addTrack(video.second)
+            val videoStepUs = estimateStepUs(video.second, isAudio = false)
 
             // Look for audio in explicit audioPath first; fall back to videoPath
             // when video and audio are muxed into a single TS stream.
             var audio: Pair<MediaExtractor, MediaFormat>? = null
             var audioOut = -1
+            var audioStepUs = 21_333L
             val audioSourcePath = audioPath ?: videoPath
             val candidate = openTrack(audioSourcePath, "audio/", extractors)
             if (candidate != null) {
                 try {
                     audioOut = muxer.addTrack(candidate.second)
                     audio = candidate
+                    audioStepUs = estimateStepUs(candidate.second, isAudio = true)
                 } catch (e: Exception) {
                     Log.w(TAG, "Skipping incompatible audio format: ${e.message}")
                     candidate.first.release()
@@ -87,8 +105,13 @@ object TsMuxer {
                 bufferHolder = bufferHolder,
                 info = info,
                 muxer = muxer,
-                frameStepUs = 33_333L
+                initialFrameStepUs = videoStepUs
             )
+            val maxAudioPtsUs = if (videoWritten.lastPtsUs > 0) {
+                videoWritten.lastPtsUs + 2_000_000L
+            } else {
+                null
+            }
             var audioWritten = 0
             if (audio != null) {
                 audioWritten = writeTrackMonotonic(
@@ -97,17 +120,31 @@ object TsMuxer {
                     bufferHolder = bufferHolder,
                     info = info,
                     muxer = muxer,
-                    frameStepUs = 21_333L
+                    initialFrameStepUs = audioStepUs,
+                    maxAllowedPtsUs = maxAudioPtsUs
                 ).samples
             }
 
             muxer.stop()
             val totalWritten = videoWritten.samples + audioWritten
-            success = videoWritten.samples > 0 && totalWritten > 0 && out.length() > 0
-            if (!success) {
+            if (videoWritten.samples <= 0 || totalWritten <= 0 || out.length() <= 0L) {
                 Log.w(TAG, "Remux produced 0 video samples or empty file for $outputPath")
+                return false
             }
-            return success
+
+            if (expectedDurationMs != null && expectedDurationMs > 10_000L) {
+                val actualMs = max(readMp4DurationMs(outputPath), videoWritten.lastPtsUs / 1000L)
+                if (actualMs > 0L && actualMs < (expectedDurationMs * 0.80).toLong()) {
+                    Log.w(
+                        TAG,
+                        "muxSingleFiles truncated duration (${actualMs}ms < expected ${expectedDurationMs}ms)"
+                    )
+                    return false
+                }
+            }
+
+            success = true
+            return true
         } catch (e: Exception) {
             Log.w(TAG, "muxSingleFiles failed: ${e.message}", e)
             return false
@@ -134,7 +171,8 @@ object TsMuxer {
     private fun muxSegmentLists(
         videoSegments: List<String>,
         audioSegments: List<String>?,
-        outputPath: String
+        outputPath: String,
+        expectedDurationMs: Long?
     ): Boolean {
         val firstVideo = videoSegments.firstOrNull { File(it).exists() } ?: return false
         var muxer: MediaMuxer? = null
@@ -148,32 +186,51 @@ object TsMuxer {
             if (out.exists()) out.delete()
 
             val probeList = mutableListOf<MediaExtractor>()
-            val videoProbe = openTrack(firstVideo, "video/", probeList) ?: return false
+            var videoProbe: Pair<MediaExtractor, MediaFormat>? = null
+            for (seg in videoSegments) {
+                if (!File(seg).exists()) continue
+                val opened = try {
+                    openTrack(seg, "video/", probeList)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Skipping unreadable video probe segment $seg: ${e.message}")
+                    null
+                }
+                if (opened != null) {
+                    videoProbe = opened
+                    break
+                }
+            }
+            if (videoProbe == null) return false
             probeVideoExt = videoProbe.first
+            val videoStepDefaultUs = estimateStepUs(videoProbe.second, isAudio = false)
 
             muxer = MediaMuxer(outputPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val videoOut = muxer.addTrack(videoProbe.second)
 
-            val separateAudio = !audioSegments.isNullOrEmpty()
-            val firstAudio = if (separateAudio) {
-                audioSegments!!.firstOrNull { File(it).exists() }
-            } else {
-                firstVideo
-            }
+            val hasSeparateAudio = !audioSegments.isNullOrEmpty()
+            val audioCandidates = if (hasSeparateAudio) audioSegments!! else videoSegments
             var audioOut = -1
-            if (firstAudio != null) {
-                val audioProbe = openTrack(firstAudio, "audio/", probeList)
+            var audioStepDefaultUs = 21_333L
+            for (seg in audioCandidates.take(5)) {
+                if (!File(seg).exists()) continue
+                val audioProbe = try {
+                    openTrack(seg, "audio/", probeList)
+                } catch (_: Exception) {
+                    null
+                }
                 if (audioProbe != null) {
                     try {
                         audioOut = muxer.addTrack(audioProbe.second)
+                        audioStepDefaultUs = estimateStepUs(audioProbe.second, isAudio = true)
                         probeAudioExt = audioProbe.first
+                        break
                     } catch (_: Exception) {
                         audioProbe.first.release()
                     }
                 }
             }
 
-            probeVideoExt?.release()
+            probeVideoExt.release()
             probeVideoExt = null
             probeAudioExt?.release()
             probeAudioExt = null
@@ -187,11 +244,12 @@ object TsMuxer {
             var videoLastPts = -1L
             var videoFirstBase: Long? = null
             var videoLastRawPts: Long? = null
+            var videoStepUs = videoStepDefaultUs
 
             for (seg in videoSegments) {
                 val list = mutableListOf<MediaExtractor>()
-                val opened = openTrack(seg, "video/", list) ?: continue
                 try {
+                    val opened = openTrack(seg, "video/", list) ?: continue
                     val res = writeTrackMonotonic(
                         extractor = opened.first,
                         outTrack = videoOut,
@@ -202,29 +260,39 @@ object TsMuxer {
                         initialLastPtsUs = videoLastPts,
                         firstSampleBaseRef = videoFirstBase,
                         initialLastRawPtsUs = videoLastRawPts,
-                        frameStepUs = 33_333L
+                        initialFrameStepUs = videoStepUs
                     )
                     videoSamples += res.samples
                     videoOffsetUs = res.offsetUs
                     videoLastPts = res.lastPtsUs
                     videoFirstBase = res.firstRawPtsUs
                     videoLastRawPts = res.lastRawPtsUs
+                    videoStepUs = res.frameStepUs
+                } catch (e: Exception) {
+                    Log.w(TAG, "Skipping corrupt video segment $seg: ${e.message}")
                 } finally {
                     list.forEach { try { it.release() } catch (_: Exception) {} }
                 }
             }
 
+            val maxAudioPtsUs = if (videoLastPts > 0) videoLastPts + 2_000_000L else null
+
             if (audioOut != -1) {
-                val aSegs = if (separateAudio) audioSegments!! else videoSegments
+                val aSegs = if (hasSeparateAudio && audioSegments != null) {
+                    audioSegments
+                } else {
+                    videoSegments
+                }
                 var audioOffsetUs = 0L
                 var audioLastPts = -1L
                 var audioFirstBase: Long? = null
                 var audioLastRawPts: Long? = null
+                var audioStepUs = audioStepDefaultUs
 
                 for (seg in aSegs) {
                     val list = mutableListOf<MediaExtractor>()
-                    val opened = openTrack(seg, "audio/", list) ?: continue
                     try {
+                        val opened = openTrack(seg, "audio/", list) ?: continue
                         val res = writeTrackMonotonic(
                             extractor = opened.first,
                             outTrack = audioOut,
@@ -235,12 +303,16 @@ object TsMuxer {
                             initialLastPtsUs = audioLastPts,
                             firstSampleBaseRef = audioFirstBase,
                             initialLastRawPtsUs = audioLastRawPts,
-                            frameStepUs = 21_333L
+                            initialFrameStepUs = audioStepUs,
+                            maxAllowedPtsUs = maxAudioPtsUs
                         )
                         audioOffsetUs = res.offsetUs
                         audioLastPts = res.lastPtsUs
                         audioFirstBase = res.firstRawPtsUs
                         audioLastRawPts = res.lastRawPtsUs
+                        audioStepUs = res.frameStepUs
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Skipping corrupt audio segment $seg: ${e.message}")
                     } finally {
                         list.forEach { try { it.release() } catch (_: Exception) {} }
                     }
@@ -248,7 +320,12 @@ object TsMuxer {
             }
 
             muxer.stop()
-            success = videoSamples > 0 && out.length() > 0
+            val actualMs = readMp4DurationMs(outputPath)
+            Log.i(
+                TAG,
+                "muxSegmentLists completed ($videoSamples video samples, actual=${actualMs}ms, expected=${expectedDurationMs}ms)"
+            )
+            success = videoSamples > 0 && out.length() > 0L
             return success
         } catch (e: Exception) {
             Log.w(TAG, "muxSegmentLists failed: ${e.message}", e)
@@ -260,6 +337,53 @@ object TsMuxer {
             if (!success) {
                 try { File(outputPath).delete() } catch (_: Exception) {}
             }
+        }
+    }
+
+    private fun estimateStepUs(format: MediaFormat, isAudio: Boolean): Long {
+        if (!isAudio && format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+            val fps = try {
+                format.getInteger(MediaFormat.KEY_FRAME_RATE).toDouble()
+            } catch (_: Exception) {
+                try {
+                    format.getFloat(MediaFormat.KEY_FRAME_RATE).toDouble()
+                } catch (_: Exception) {
+                    0.0
+                }
+            }
+            if (fps in 10.0..120.0) {
+                return (1_000_000.0 / fps).toLong().coerceIn(8_000L, 100_000L)
+            }
+        }
+        if (isAudio && format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+            val sr = try {
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } catch (_: Exception) {
+                0
+            }
+            if (sr in 8_000..192_000) {
+                return (1024L * 1_000_000L / sr).coerceIn(5_000L, 64_000L)
+            }
+        }
+        return if (isAudio) 21_333L else 33_333L
+    }
+
+    private fun readMp4DurationMs(path: String): Long {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(path)
+            var maxUs = 0L
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                    maxUs = max(maxUs, fmt.getLong(MediaFormat.KEY_DURATION))
+                }
+            }
+            maxUs / 1000L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            try { extractor.release() } catch (_: Exception) {}
         }
     }
 
@@ -292,7 +416,8 @@ object TsMuxer {
         val lastPtsUs: Long,
         val offsetUs: Long,
         val firstRawPtsUs: Long?,
-        val lastRawPtsUs: Long?
+        val lastRawPtsUs: Long?,
+        val frameStepUs: Long
     )
 
     private fun writeTrackMonotonic(
@@ -305,13 +430,15 @@ object TsMuxer {
         initialLastPtsUs: Long = -1L,
         firstSampleBaseRef: Long? = null,
         initialLastRawPtsUs: Long? = null,
-        frameStepUs: Long = 33_333L
+        initialFrameStepUs: Long = 33_333L,
+        maxAllowedPtsUs: Long? = null
     ): TrackWriteResult {
         var samples = 0
         var lastPtsUs = initialLastPtsUs
         var firstRawPts: Long? = firstSampleBaseRef
         var offsetUs = initialOffsetUs
         var lastRawPts: Long? = initialLastRawPtsUs
+        var frameStepUs = initialFrameStepUs
 
         while (true) {
             var buffer = bufferHolder[0]
@@ -329,25 +456,40 @@ object TsMuxer {
             if (firstRawPts == null && rawPts >= 0) {
                 firstRawPts = rawPts
                 if (initialLastPtsUs < 0 && rawPts > 0) {
-                    // Normalize timeline to start near 0 when first sample carries a huge MPEG-TS PCR offset
+                    // Normalize timeline to start near 0 when first sample carries an MPEG-TS PCR offset
                     offsetUs = -rawPts
                 }
             }
 
-            // Detect backward PTS jump / segment discontinuity across concatenated streams or segments
-            if (lastRawPts != null && rawPts >= 0 &&
-                (rawPts + 500_000L < lastRawPts || (lastPtsUs >= 0 && rawPts + offsetUs + 500_000L < lastPtsUs))
-            ) {
-                val expectedNext = max(0L, lastPtsUs) + frameStepUs
-                offsetUs = expectedNext - rawPts
+            if (lastRawPts != null && rawPts >= 0) {
+                val rawDelta = rawPts - lastRawPts
+                if (rawDelta in 5_000L..100_000L) {
+                    frameStepUs = rawDelta
+                }
+            }
+
+            // Detect backward OR large forward PTS jumps / segment discontinuities
+            if (lastRawPts != null && rawPts >= 0) {
+                val backwardJump = rawPts + BACKWARD_JUMP_THRESHOLD_US < lastRawPts ||
+                    (lastPtsUs >= 0 && rawPts + offsetUs + BACKWARD_JUMP_THRESHOLD_US < lastPtsUs)
+                val forwardJump = lastPtsUs >= 0 &&
+                    (rawPts + offsetUs - lastPtsUs > FORWARD_JUMP_THRESHOLD_US)
+                if (backwardJump || forwardJump) {
+                    val expectedNext = max(0L, lastPtsUs) + frameStepUs
+                    offsetUs = expectedNext - rawPts
+                }
             }
             if (rawPts >= 0) {
                 lastRawPts = rawPts
             }
 
-            var pts = if (rawPts >= 0) rawPts + offsetUs else max(0L, lastPtsUs + 1L)
+            var pts = if (rawPts >= 0) rawPts + offsetUs else max(0L, lastPtsUs + frameStepUs)
             if (pts < 0L) pts = 0L
             if (pts <= lastPtsUs) pts = lastPtsUs + 1L
+
+            if (maxAllowedPtsUs != null && pts > maxAllowedPtsUs) {
+                break
+            }
 
             info.offset = 0
             info.size = size
@@ -367,7 +509,8 @@ object TsMuxer {
             lastPtsUs = lastPtsUs,
             offsetUs = offsetUs,
             firstRawPtsUs = firstRawPts,
-            lastRawPtsUs = lastRawPts
+            lastRawPtsUs = lastRawPts,
+            frameStepUs = frameStepUs
         )
     }
 }
