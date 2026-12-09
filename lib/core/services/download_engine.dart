@@ -1990,12 +1990,18 @@ class DownloadEngine {
 
     final underTarget =
         variants.where((variant) => heightOf(variant) <= targetHeight).toList();
-    final candidates = underTarget.isNotEmpty ? underTarget : variants;
+    final candidates = underTarget.isNotEmpty
+        ? underTarget
+        : variants
+            .where((variant) => heightOf(variant) > targetHeight)
+            .toList();
     var best = candidates.first;
     for (final variant in candidates.skip(1)) {
       final height = heightOf(variant);
       final bestHeight = heightOf(best);
-      if (height > bestHeight ||
+      final isBetterHeight =
+          underTarget.isNotEmpty ? height > bestHeight : height < bestHeight;
+      if (isBetterHeight ||
           (height == bestHeight && variant.bandwidth > best.bandwidth)) {
         best = variant;
       }

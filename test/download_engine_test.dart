@@ -24,6 +24,14 @@ const _masterWithTargetTie = '''#EXTM3U
 /720p.m3u8
 ''';
 
+const _masterAboveTarget = '''#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=2560x1440
+/1440p.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080
+/1080p.m3u8
+''';
+
 const _playlist360p = '''#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:4
@@ -93,6 +101,9 @@ class _Server {
         if (path == '/master_target_tie.m3u8') {
           return await _write(req, _masterWithTargetTie);
         }
+        if (path == '/master_above_target.m3u8') {
+          return await _write(req, _masterAboveTarget);
+        }
         if (path == '/obf_master.txt' ||
             path == '/720p.txt' ||
             path == '/audio.txt') {
@@ -152,6 +163,7 @@ class _Server {
         }
         if (path == '/360p.m3u8') return await _write(req, _playlist360p);
         if (path == '/720p.m3u8') return await _write(req, _playlist720p);
+        if (path == '/1080p.m3u8') return await _write(req, _playlist720p);
         if (path == '/1440p.m3u8') return await _write(req, _playlist720p);
         if (path == '/audio.m3u8') return await _write(req, _audio);
         if (path == '/ranged.m3u8') return await _write(req, _ranged);
@@ -304,6 +316,22 @@ void main() {
     expect(master, contains('RESOLUTION=1280x720'));
     expect(master, isNot(contains('RESOLUTION=2560x1440')));
     expect(server.hits['/720p.m3u8'], 1);
+    expect(server.hits['/1440p.m3u8'] ?? 0, 0);
+  });
+
+  test('chooses the closest available variant when all exceed the preference',
+      () async {
+    await _download(
+      server,
+      '/master_above_target.m3u8',
+      dir: tempDir.path,
+      quality: VideoQuality.hd720,
+    );
+
+    final master = File('${tempDir.path}/index.m3u8').readAsStringSync();
+    expect(master, contains('RESOLUTION=1920x1080'));
+    expect(master, isNot(contains('RESOLUTION=2560x1440')));
+    expect(server.hits['/1080p.m3u8'], 1);
     expect(server.hits['/1440p.m3u8'] ?? 0, 0);
   });
 
