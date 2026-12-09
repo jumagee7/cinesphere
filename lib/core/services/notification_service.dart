@@ -57,8 +57,8 @@ class NotificationService extends ChangeNotifier {
       try {
         final decoded = jsonDecode(reminders);
         if (decoded is Map) {
-          _premiereReminders.addAll(
-              decoded.map((k, v) => MapEntry('$k', '$v')));
+          _premiereReminders
+              .addAll(decoded.map((k, v) => MapEntry('$k', '$v')));
         }
       } catch (_) {
         // Corrupt store — the button just starts unset.
@@ -230,14 +230,25 @@ class NotificationService extends ChangeNotifier {
 
   /// Hook registered on MediaDeliveryService.addOnCompleteCallback.
   /// The delivery service already gates this on SettingsService.notifyDownloads.
-  void onDownloadComplete(DownloadItem item) {
+  void onDownloadComplete(DownloadCompletion completion) {
     if (!_settings.notificationsEnabled) return;
+    final item = completion.item;
+    final body = completion.exportError != null
+        ? '${item.title} is ready to watch offline, but MP4 export failed.'
+        : completion.exportResult?.sourceDeleted == true
+            ? '${item.title} was exported as MP4 and removed from in-app storage.'
+            : completion.deleteAfterExportRequested &&
+                    completion.exportResult != null
+                ? '${item.title} was exported as MP4, but the in-app copy could not be deleted.'
+                : completion.exportResult != null
+                    ? '${item.title} is ready in-app and in Downloads/Vyro.'
+                    : '${item.title} (${item.size}) is ready to watch offline.';
     _addUnique([
       AppNotification(
         id: 'download:${item.id}',
         type: AppNotificationType.download,
         title: 'Download complete',
-        body: '${item.title} (${item.size}) is ready to watch offline.',
+        body: body,
         imageUrl: item.imageUrl,
         createdAt: DateTime.now(),
       ),
@@ -352,7 +363,9 @@ class NotificationService extends ChangeNotifier {
 
   DateTime _nextEvening(DateTime now) {
     final tonight = DateTime(now.year, now.month, now.day, _reminderHour);
-    return tonight.isAfter(now) ? tonight : tonight.add(const Duration(days: 1));
+    return tonight.isAfter(now)
+        ? tonight
+        : tonight.add(const Duration(days: 1));
   }
 
   void _persistReminders() {

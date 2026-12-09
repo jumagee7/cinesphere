@@ -199,8 +199,9 @@ class PlatformMediaChannel {
       return (
         treeUri: (treeUri != null && treeUri.isNotEmpty) ? treeUri : null,
         displayPath: displayPath,
-        writablePath:
-            (writablePath != null && writablePath.isNotEmpty) ? writablePath : null,
+        writablePath: (writablePath != null && writablePath.isNotEmpty)
+            ? writablePath
+            : null,
       );
     } catch (_) {
       return null;
@@ -230,14 +231,33 @@ class PlatformMediaChannel {
     }
   }
 
+  /// Copies an MP4 into the public `Download/Vyro` collection without moving
+  /// or deleting its private source file.
+  static Future<String> exportMp4ToDownloads({
+    required String sourcePath,
+    required String fileName,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      throw UnsupportedError('MP4 export is only available on Android.');
+    }
+    final uri = await _storageChannel.invokeMethod<String>(
+      'exportMp4ToDownloads',
+      {'sourcePath': sourcePath, 'fileName': fileName},
+    );
+    if (uri == null || uri.isEmpty) {
+      throw StateError('Android did not return the exported MP4 location.');
+    }
+    return uri;
+  }
+
   /// Deletes an exported SAF `content://` document.
   static Future<bool> deleteSafUri(String uri) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       return false;
     }
     try {
-      final res =
-          await _storageChannel.invokeMethod<bool>('deleteSafUri', {'uri': uri});
+      final res = await _storageChannel
+          .invokeMethod<bool>('deleteSafUri', {'uri': uri});
       return res ?? false;
     } catch (_) {
       return false;
@@ -250,8 +270,8 @@ class PlatformMediaChannel {
       return 0;
     }
     try {
-      final res =
-          await _storageChannel.invokeMethod<num>('getSafFileSize', {'uri': uri});
+      final res = await _storageChannel
+          .invokeMethod<num>('getSafFileSize', {'uri': uri});
       return res?.toInt() ?? 0;
     } catch (_) {
       return 0;

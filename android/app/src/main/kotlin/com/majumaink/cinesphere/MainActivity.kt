@@ -15,7 +15,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.content.ContentValues
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Rational
 import androidx.annotation.RequiresApi
@@ -310,6 +312,24 @@ class MainActivity : FlutterFragmentActivity() {
                             null
                         }
                         runOnUiThread { result.success(exportedUri) }
+                    }.start()
+                }
+                "exportMp4ToDownloads" -> {
+                    val sourcePath = call.argument<String>("sourcePath")
+                    val fileName = call.argument<String>("fileName")
+                    if (sourcePath.isNullOrBlank() || fileName.isNullOrBlank()) {
+                        result.error("BAD_ARGS", "sourcePath and fileName are required", null)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            val uri = exportMp4ToDownloads(sourcePath, fileName)
+                            runOnUiThread { result.success(uri.toString()) }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                result.error("EXPORT_FAILED", e.message, null)
+                            }
+                        }
                     }.start()
                 }
                 "deleteSafUri" -> {
@@ -671,6 +691,88 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
+    }
+
+    private fun exportMp4ToDownloads(sourcePath: String, rawFileName: String): Uri {
+        val fileName = rawFileName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .ifBlank { "video.mp4" }
+        val sourceUri = Uri.parse(sourcePath)
+        val sourceFile = if (sourceUri.scheme == "content") null else File(
+            if (sourceUri.scheme == "file") sourceUri.path ?: sourcePath else sourcePath
+        )
+        if (sourceFile != null && (!sourceFile.exists() || sourceFile.length() <= 0L)) {
+            throw IllegalArgumentException("The MP4 source file is missing or empty.")
+        }
+
+        fun copyTo(output: java.io.OutputStream) {
+            val input = if (sourceUri.scheme == "content") {
+                contentResolver.openInputStream(sourceUri)
+                    ?: throw IllegalStateException("Could not open the MP4 source.")
+            } else {
+                sourceFile!!.inputStream()
+            }
+            input.use { stream ->
+                output.use { out ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                    }
+                    out.flush()
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_DOWNLOADS}/Vyro"
+                )
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                values
+            ) ?: throw IllegalStateException("Could not create an MP4 in Downloads.")
+            try {
+                val output = contentResolver.openOutputStream(uri, "w")
+                    ?: throw IllegalStateException("Could not write the MP4 export.")
+                copyTo(output)
+                val ready = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                contentResolver.update(uri, ready, null, null)
+                return uri
+            } catch (e: Exception) {
+                contentResolver.delete(uri, null, null)
+                throw e
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        val downloadsDir = File(
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS
+            ),
+            "Vyro"
+        )
+        if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
+            throw IllegalStateException("Could not create the Downloads/Vyro folder.")
+        }
+        var target = File(downloadsDir, fileName)
+        var suffix = 2
+        while (target.exists()) {
+            target = File(downloadsDir, "${fileName.removeSuffix(".mp4")} ($suffix).mp4")
+            suffix++
+        }
+        target.outputStream().use(::copyTo)
+        return Uri.fromFile(target)
     }
 
     private fun findSafChild(treeUri: Uri, parentDocUri: Uri, displayName: String): Uri? {

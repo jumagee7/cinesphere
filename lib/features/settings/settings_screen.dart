@@ -11,7 +11,6 @@ import '../../core/services/settings_service.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/library_service.dart';
 import '../../core/services/device_form.dart';
-import '../../shared/widgets/download_location_sheet.dart';
 import '../../shared/widgets/tv_focus.dart';
 import '../../shared/widgets/update_dialog.dart';
 import '../../core/services/update_service.dart';
@@ -413,13 +412,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       title: 'Downloads',
       icon: Icons.download_rounded,
       children: [
-        _SettingsTile(
+        const _SettingsTile(
           icon: Icons.folder_copy_rounded,
-          title: 'Save Location',
-          subtitle: s.downloadLocationSummary,
-          trailing: const Icon(Icons.chevron_right_rounded,
-              color: AppColors.onSurfaceVariant, size: 20),
-          onTap: () => showDownloadLocationSheet(context),
+          title: 'Download Storage',
+          subtitle:
+              'Private app storage for playback • Optional MP4 export to Downloads',
         ),
         _SwitchTile(
           icon: Icons.wifi_rounded,

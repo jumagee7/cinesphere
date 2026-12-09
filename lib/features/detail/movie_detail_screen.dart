@@ -19,6 +19,12 @@ import '../../shared/widgets/tv_focus.dart';
 import '../home/widgets/media_cards.dart';
 import '../player/play_launcher.dart';
 
+typedef _DownloadSelection = ({
+  VideoQuality quality,
+  bool exportMp4,
+  bool deleteAfterExport
+});
+
 class MovieDetailScreen extends StatefulWidget {
   final Movie movie;
   const MovieDetailScreen({super.key, required this.movie});
@@ -137,17 +143,21 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         season: ep.seasonNumber, episode: ep.episodeNumber);
   }
 
-  /// Quality for a download that is about to be queued: the pinned setting
-  /// when there is one, otherwise the picker. `null` means the sheet was
-  /// dismissed, so the caller must abort.
-  Future<VideoQuality?> _resolveDownloadQuality({
+  /// `null` means the user dismissed the download options.
+  Future<_DownloadSelection?> _resolveDownloadOptions({
     required String title,
     required String subtitle,
     bool isTv = false,
     int episodeCount = 1,
-  }) {
+  }) async {
     final pinned = context.read<SettingsService>().downloadQuality;
-    if (!pinned.asksFirst) return Future.value(pinned.videoQuality);
+    if (!pinned.asksFirst) {
+      return _showDownloadExportChoice(
+        title: title,
+        subtitle: subtitle,
+        quality: pinned.videoQuality,
+      );
+    }
     return _showQualityPickerDialog(
       context: context,
       title: title,
@@ -157,7 +167,82 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     );
   }
 
-  Future<VideoQuality?> _showQualityPickerDialog({
+  Future<_DownloadSelection?> _showDownloadExportChoice({
+    required String title,
+    required String subtitle,
+    required VideoQuality quality,
+  }) {
+    var deleteAfterExport = false;
+    return showModalBottomSheet<_DownloadSelection>(
+      context: context,
+      backgroundColor: AppColors.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: AppTheme.sectionTitle.copyWith(fontSize: 18)),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: AppTheme.metadata
+                      .copyWith(color: AppColors.onSurfaceVariant),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  leading: const Icon(Icons.download_rounded,
+                      color: AppColors.secondary),
+                  title: const Text('Download for in-app playback'),
+                  subtitle:
+                      const Text('Keep the download in private app storage'),
+                  onTap: () => Navigator.of(ctx).pop((
+                    quality: quality,
+                    exportMp4: false,
+                    deleteAfterExport: false,
+                  )),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.file_upload_outlined,
+                      color: AppColors.primaryLight),
+                  title: const Text('Download & Export MP4'),
+                  subtitle: const Text(
+                    'Also save an MP4 in Downloads/Vyro when it finishes',
+                  ),
+                  onTap: () => Navigator.of(ctx).pop((
+                    quality: quality,
+                    exportMp4: true,
+                    deleteAfterExport: deleteAfterExport,
+                  )),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: deleteAfterExport,
+                  title: const Text(
+                      'Delete the in-app copy after successful export'),
+                  subtitle: const Text(
+                    'Frees storage, but you will no longer be able to watch it here',
+                  ),
+                  onChanged: (value) => setDialogState(
+                    () => deleteAfterExport = value ?? false,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<_DownloadSelection?> _showQualityPickerDialog({
     required BuildContext context,
     required String title,
     required String subtitle,
@@ -165,7 +250,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     int episodeCount = 1,
   }) async {
     HapticFeedback.lightImpact();
-    return showModalBottomSheet<VideoQuality>(
+    var exportAfterDownload = false;
+    var deleteAfterExport = false;
+    return showModalBottomSheet<_DownloadSelection>(
       context: context,
       backgroundColor: AppColors.surfaceContainerHigh,
       shape: const RoundedRectangleBorder(
@@ -273,7 +360,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                         borderRadius: BorderRadius.circular(14),
                         clipBehavior: Clip.antiAlias,
                         child: InkWell(
-                          onTap: () => Navigator.of(ctx).pop(opt.quality),
+                          onTap: () => Navigator.of(ctx).pop((
+                            quality: opt.quality,
+                            exportMp4: exportAfterDownload,
+                            deleteAfterExport:
+                                exportAfterDownload && deleteAfterExport,
+                          )),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 16, vertical: 12),
@@ -340,6 +432,40 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                       ),
                     );
                   }),
+                  const SizedBox(height: 8),
+                  StatefulBuilder(
+                    builder: (context, setDialogState) => Column(
+                      children: [
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          value: exportAfterDownload,
+                          title: const Text('Download & Export MP4'),
+                          subtitle: const Text(
+                            'Also save an MP4 in Downloads/Vyro when it finishes',
+                          ),
+                          onChanged: (value) => setDialogState(
+                            () => exportAfterDownload = value ?? false,
+                          ),
+                        ),
+                        if (exportAfterDownload)
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            value: deleteAfterExport,
+                            title: const Text(
+                              'Delete the in-app copy after successful export',
+                            ),
+                            subtitle: const Text(
+                              'Frees storage, but you will no longer be able to watch it here',
+                            ),
+                            onChanged: (value) => setDialogState(
+                              () => deleteAfterExport = value ?? false,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -352,26 +478,28 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   Future<void> _downloadCurrentSeason(MediaDeliveryService delivery) async {
     if (_episodes.isEmpty) return;
     HapticFeedback.selectionClick();
-    final quality = await _resolveDownloadQuality(
+    final selection = await _resolveDownloadOptions(
       title: 'Download Season $_selectedSeasonNumber',
       subtitle: '${widget.movie.title} • ${_episodes.length} episodes',
       isTv: true,
       episodeCount: _episodes.length,
     );
-    if (quality == null || !mounted) return;
+    if (selection == null || !mounted) return;
 
     final count = await delivery.downloadSeason(
       movie: widget.movie,
       seasonNumber: _selectedSeasonNumber,
       episodes: _episodes,
-      quality: quality,
+      quality: selection.quality,
+      exportAfterDownload: selection.exportMp4,
+      deleteAfterExport: selection.deleteAfterExport,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           count > 0
-              ? 'Queued $count episodes for Season $_selectedSeasonNumber (${quality.label})'
+              ? 'Queued $count episodes for Season $_selectedSeasonNumber (${selection.quality.label})'
               : 'All episodes for Season $_selectedSeasonNumber are already in downloads',
           style: AppTheme.badge.copyWith(color: AppColors.white, fontSize: 13),
         ),
@@ -383,20 +511,20 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
 
   Future<void> _downloadFullSeries(MediaDeliveryService delivery) async {
     HapticFeedback.selectionClick();
-    final quality = await _resolveDownloadQuality(
+    final selection = await _resolveDownloadOptions(
       title: 'Download Full Series',
       subtitle: '${widget.movie.title} • ${_seasons.length} seasons',
       isTv: true,
       episodeCount: _seasons.length * 8,
     );
-    if (quality == null || !mounted) return;
+    if (selection == null || !mounted) return;
 
     final orchestrator = context.read<MediaOrchestratorService>();
     final scaffold = ScaffoldMessenger.of(context);
     scaffold.showSnackBar(
       SnackBar(
         content: Text(
-          'Starting full series download (${quality.label})…',
+          'Starting full series download (${selection.quality.label})…',
           style: const TextStyle(
               color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
         ),
@@ -422,7 +550,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       movie: widget.movie,
       seasons: _seasons,
       seasonEpisodes: seasonEpisodes,
-      quality: quality,
+      quality: selection.quality,
+      exportAfterDownload: selection.exportMp4,
+      deleteAfterExport: selection.deleteAfterExport,
     );
 
     if (!mounted) return;
@@ -956,14 +1086,19 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         return;
       }
       if (isDownloading) return;
-      final quality = await _resolveDownloadQuality(
+      final selection = await _resolveDownloadOptions(
         title: 'Download Movie',
         subtitle: movie.title,
         isTv: false,
       );
-      if (quality == null || !mounted) return;
+      if (selection == null || !mounted) return;
 
-      final res = await delivery.downloadMovie(movie, quality: quality);
+      final res = await delivery.downloadMovie(
+        movie,
+        quality: selection.quality,
+        exportAfterDownload: selection.exportMp4,
+        deleteAfterExport: selection.deleteAfterExport,
+      );
       if (!mounted) return;
       String msg;
       switch (res.reason) {
@@ -978,7 +1113,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           break;
         default:
           msg =
-              'Downloading "${movie.title}" (${quality.label}) for offline viewing';
+              'Downloading "${movie.title}" (${selection.quality.label}) for offline viewing';
       }
       scaffold.showSnackBar(
         SnackBar(
@@ -1366,12 +1501,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                 ),
               );
             } else {
-              final quality = await _resolveDownloadQuality(
+              final selection = await _resolveDownloadOptions(
                 title: 'Download S${ep.seasonNumber} E${ep.episodeNumber}',
                 subtitle: ep.name,
                 isTv: true,
               );
-              if (quality == null || !mounted) return;
+              if (selection == null || !mounted) return;
               await delivery.downloadEpisode(
                 movie: movie,
                 season: ep.seasonNumber,
@@ -1379,13 +1514,15 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                 episodeTitle: ep.name,
                 stillUrl: ep.stillUrl,
                 duration: ep.duration,
-                quality: quality,
+                quality: selection.quality,
+                exportAfterDownload: selection.exportMp4,
+                deleteAfterExport: selection.deleteAfterExport,
               );
               if (!mounted) return;
               scaffold.showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Downloading S${ep.seasonNumber} E${ep.episodeNumber}: ${ep.name} (${quality.label})',
+                    'Downloading S${ep.seasonNumber} E${ep.episodeNumber}: ${ep.name} (${selection.quality.label})',
                     style: AppTheme.badge
                         .copyWith(color: AppColors.white, fontSize: 13),
                   ),

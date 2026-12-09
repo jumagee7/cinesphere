@@ -47,7 +47,7 @@ class DownloadStorageTarget {
   final String customTreeUri;
 
   const DownloadStorageTarget({
-    this.mode = DownloadStorageMode.downloadsFolder,
+    this.mode = DownloadStorageMode.appFolder,
     this.customPath = '',
     this.customTreeUri = '',
   });
@@ -212,6 +212,26 @@ class DownloadEngine {
     }
     final mName = _movieName(id: id, title: title);
     return '$baseDir/Movies/$mName.mp4';
+  }
+
+  static String downloadMp4FileName({
+    required String id,
+    String? title,
+    String? seriesName,
+    int? season,
+    int? episode,
+    String? episodeTitle,
+  }) {
+    if (season != null && episode != null) {
+      return '${_episodeNames(
+        title: title,
+        seriesName: seriesName,
+        season: season,
+        episode: episode,
+        episodeTitle: episodeTitle,
+      ).base}.mp4';
+    }
+    return '${_movieName(id: id, title: title)}.mp4';
   }
 
   /// Resolves the local directory for an offline HLS playlist and its segments.
@@ -704,25 +724,6 @@ class DownloadEngine {
       );
       _dlog('✅ HLS offline playlist saved: $localPlaylistPath');
 
-      // Fold the staged segments into one playable file, so a download shows
-      // up as a single MP4 instead of a folder of .ts chunks.
-      final singleFile = await _foldIntoSingleFile(
-        id: id,
-        title: title,
-        seriesName: seriesName,
-        season: season,
-        episode: episode,
-        episodeTitle: episodeTitle,
-        hlsDir: hlsDir,
-        video: video,
-        audio: audio,
-        baseDir: resolvedTarget.baseDir,
-        safTreeUri: resolvedTarget.safTreeUri,
-      );
-      if (singleFile != null) {
-        _dlog('✅ Single-file MP4 download saved: $singleFile');
-      }
-
       if (showNotification && !isCancelledOrPaused()) {
         await OsNotifications.showDownloadComplete(
           key: id,
@@ -731,7 +732,7 @@ class DownloadEngine {
         );
       }
 
-      return singleFile ?? localPlaylistPath;
+      return localPlaylistPath;
     } catch (e) {
       if (isCancelledOrPaused()) {
         await OsNotifications.cancelDownload(id);
@@ -760,6 +761,8 @@ class DownloadEngine {
     int? episode,
     String? episodeTitle,
     DownloadStorageTarget storageTarget = const DownloadStorageTarget(),
+    String? outputPathOverride,
+    bool preserveStaging = false,
   }) async {
     if (kIsWeb || !Platform.isAndroid) return null;
     try {
@@ -770,8 +773,9 @@ class DownloadEngine {
       File videoPlaylist = File('$hlsDir/video.m3u8').existsSync()
           ? File('$hlsDir/video.m3u8')
           : playlistFile;
-      File? audioPlaylist =
-          File('$hlsDir/audio.m3u8').existsSync() ? File('$hlsDir/audio.m3u8') : null;
+      File? audioPlaylist = File('$hlsDir/audio.m3u8').existsSync()
+          ? File('$hlsDir/audio.m3u8')
+          : null;
 
       // If index.m3u8 is a master playlist referencing other local playlists
       // (without standard video.m3u8 / audio.m3u8 filenames), resolve them.
@@ -837,6 +841,8 @@ class DownloadEngine {
         audio: audio,
         baseDir: resolvedTarget.baseDir,
         safTreeUri: resolvedTarget.safTreeUri,
+        outputPathOverride: outputPathOverride,
+        preserveStaging: preserveStaging,
       );
     } catch (e) {
       _dlog('⚠️ Failed to convert segmented download to MP4: $e');
@@ -858,20 +864,23 @@ class DownloadEngine {
     required _StagedPlaylist? audio,
     String? baseDir,
     String? safTreeUri,
+    String? outputPathOverride,
+    bool preserveStaging = false,
   }) async {
     if (!Platform.isAndroid) return null;
     final decTempPaths = <String>[];
     try {
       final effectiveBase = baseDir ?? (await getPublicDownloadBaseDir());
-      final outPath = downloadPathIn(
-        effectiveBase,
-        id: id,
-        title: title,
-        seriesName: seriesName,
-        season: season,
-        episode: episode,
-        episodeTitle: episodeTitle,
-      );
+      final outPath = outputPathOverride ??
+          downloadPathIn(
+            effectiveBase,
+            id: id,
+            title: title,
+            seriesName: seriesName,
+            season: season,
+            episode: episode,
+            episodeTitle: episodeTitle,
+          );
 
       final expectedDurationMs =
           video.totalDurationMs > 0 ? video.totalDurationMs : null;
@@ -933,20 +942,24 @@ class DownloadEngine {
           _dlog('⚠️ Concatenated fMP4 came out empty; keeping staged playlist');
           return null;
         }
-        final finalPath = await _maybeExportToSaf(
-          localFilePath: outPath,
-          safTreeUri: safTreeUri,
-          id: id,
-          title: title,
-          seriesName: seriesName,
-          season: season,
-          episode: episode,
-          episodeTitle: episodeTitle,
-        );
-        await _cleanupStaging(
-          hlsDir,
-          keep: finalPath.startsWith('content://') ? '' : finalPath,
-        );
+        final finalPath = outputPathOverride == null
+            ? await _maybeExportToSaf(
+                localFilePath: outPath,
+                safTreeUri: safTreeUri,
+                id: id,
+                title: title,
+                seriesName: seriesName,
+                season: season,
+                episode: episode,
+                episodeTitle: episodeTitle,
+              )
+            : outPath;
+        if (!preserveStaging) {
+          await _cleanupStaging(
+            hlsDir,
+            keep: finalPath.startsWith('content://') ? '' : finalPath,
+          );
+        }
         return finalPath;
       }
 
@@ -975,7 +988,9 @@ class DownloadEngine {
       List<String>? videoSegPaths;
       if (video.initName == null) {
         if (video.segments.every((s) => s.keyLocalName == null)) {
-          videoSegPaths = [for (final s in video.segments) '$hlsDir/${s.localName}'];
+          videoSegPaths = [
+            for (final s in video.segments) '$hlsDir/${s.localName}'
+          ];
         } else if (video.segments.length > 1) {
           videoSegPaths = await _materializeDecryptedSegments(
             hlsDir: hlsDir,
@@ -987,9 +1002,13 @@ class DownloadEngine {
       }
 
       List<String>? audioSegPaths;
-      if (audio != null && audio.initName == null && audio.segments.isNotEmpty) {
+      if (audio != null &&
+          audio.initName == null &&
+          audio.segments.isNotEmpty) {
         if (audio.segments.every((s) => s.keyLocalName == null)) {
-          audioSegPaths = [for (final s in audio.segments) '$hlsDir/${s.localName}'];
+          audioSegPaths = [
+            for (final s in audio.segments) '$hlsDir/${s.localName}'
+          ];
         } else if (audio.segments.length > 1) {
           audioSegPaths = await _materializeDecryptedSegments(
             hlsDir: hlsDir,
@@ -1026,20 +1045,24 @@ class DownloadEngine {
         return null;
       }
 
-      final finalPath = await _maybeExportToSaf(
-        localFilePath: outPath,
-        safTreeUri: safTreeUri,
-        id: id,
-        title: title,
-        seriesName: seriesName,
-        season: season,
-        episode: episode,
-        episodeTitle: episodeTitle,
-      );
-      await _cleanupStaging(
-        hlsDir,
-        keep: finalPath.startsWith('content://') ? '' : finalPath,
-      );
+      final finalPath = outputPathOverride == null
+          ? await _maybeExportToSaf(
+              localFilePath: outPath,
+              safTreeUri: safTreeUri,
+              id: id,
+              title: title,
+              seriesName: seriesName,
+              season: season,
+              episode: episode,
+              episodeTitle: episodeTitle,
+            )
+          : outPath;
+      if (!preserveStaging) {
+        await _cleanupStaging(
+          hlsDir,
+          keep: finalPath.startsWith('content://') ? '' : finalPath,
+        );
+      }
       return finalPath;
     } catch (e) {
       for (final temp in decTempPaths) {
@@ -1099,7 +1122,13 @@ class DownloadEngine {
   static Future<void> concatSegmentsForMux({
     required String destPath,
     required String hlsDir,
-    required List<({String localName, String? keyLocalName, String? ivHex, int mediaSequence})>
+    required List<
+            ({
+              String localName,
+              String? keyLocalName,
+              String? ivHex,
+              int mediaSequence
+            })>
         segments,
     String? initName,
     bool isFmp4 = false,
@@ -1308,7 +1337,8 @@ class DownloadEngine {
         final out = Uint8List(16);
         var valid = true;
         for (var i = 0; i < 16; i++) {
-          final byteVal = int.tryParse(clean.substring(i * 2, i * 2 + 2), radix: 16);
+          final byteVal =
+              int.tryParse(clean.substring(i * 2, i * 2 + 2), radix: 16);
           if (byteVal == null) {
             valid = false;
             break;
@@ -1332,7 +1362,11 @@ class DownloadEngine {
     String? hlsRootDir,
   }) async {
     final body = await file.readAsString();
-    final lines = body.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+    final lines = body
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
     final segments = <_SegmentJob>[];
     var seq = 0;
     String? activeKeyName;

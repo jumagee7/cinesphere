@@ -4,6 +4,7 @@ import 'dart:io' as io;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/movie.dart';
@@ -77,6 +78,8 @@ class DownloadItem {
   final int downloadedBytes;
   final int totalBytes;
   final VideoQuality quality;
+  final bool exportAfterDownload;
+  final bool deleteAfterExport;
 
   const DownloadItem({
     required this.id,
@@ -98,6 +101,8 @@ class DownloadItem {
     this.downloadedBytes = 0,
     this.totalBytes = 0,
     this.quality = VideoQuality.fullHd1080,
+    this.exportAfterDownload = false,
+    this.deleteAfterExport = false,
     this.watchProgress,
   });
 
@@ -116,6 +121,8 @@ class DownloadItem {
     int? downloadedBytes,
     int? totalBytes,
     VideoQuality? quality,
+    bool? exportAfterDownload,
+    bool? deleteAfterExport,
     double? watchProgress,
   }) =>
       DownloadItem(
@@ -138,6 +145,8 @@ class DownloadItem {
         downloadedBytes: downloadedBytes ?? this.downloadedBytes,
         totalBytes: totalBytes ?? this.totalBytes,
         quality: quality ?? this.quality,
+        exportAfterDownload: exportAfterDownload ?? this.exportAfterDownload,
+        deleteAfterExport: deleteAfterExport ?? this.deleteAfterExport,
         watchProgress: watchProgress ?? this.watchProgress,
       );
 
@@ -158,6 +167,8 @@ class DownloadItem {
         'seriesName': seriesName,
         'episodeTitle': episodeTitle,
         'quality': quality.index,
+        'exportAfterDownload': exportAfterDownload,
+        'deleteAfterExport': deleteAfterExport,
         'watchProgress': watchProgress,
       };
 
@@ -189,9 +200,35 @@ class DownloadItem {
       seriesName: j['seriesName'] as String?,
       episodeTitle: j['episodeTitle'] as String?,
       quality: quality,
+      exportAfterDownload: j['exportAfterDownload'] as bool? ?? false,
+      deleteAfterExport: j['deleteAfterExport'] as bool? ?? false,
       watchProgress: (j['watchProgress'] as num?)?.toDouble(),
     );
   }
+}
+
+class DownloadExportResult {
+  final String location;
+  final bool sourceDeleted;
+
+  const DownloadExportResult({
+    required this.location,
+    required this.sourceDeleted,
+  });
+}
+
+class DownloadCompletion {
+  final DownloadItem item;
+  final DownloadExportResult? exportResult;
+  final Object? exportError;
+  final bool deleteAfterExportRequested;
+
+  const DownloadCompletion({
+    required this.item,
+    this.exportResult,
+    this.exportError,
+    this.deleteAfterExportRequested = false,
+  });
 }
 
 /// Why a download request was rejected before enqueueing.
@@ -254,7 +291,7 @@ class MediaDeliveryService extends ChangeNotifier {
   int maxConcurrentDownloads = 3;
   bool isOnWifi = true;
 
-  final List<void Function(DownloadItem)> _onCompleteCallbacks = [];
+  final List<void Function(DownloadCompletion)> _onCompleteCallbacks = [];
 
   // ── Init & Settings ────────────────────────────────────────────────────────
 
@@ -308,7 +345,8 @@ class MediaDeliveryService extends ChangeNotifier {
           cdn: 'Local Storage',
         );
       } else if (offline != null) {
-        _dlog('⚠️ Offline download missing on disk for ${offline.id}; falling back to network stream');
+        _dlog(
+            '⚠️ Offline download missing on disk for ${offline.id}; falling back to network stream');
       }
     }
 
@@ -387,7 +425,8 @@ class MediaDeliveryService extends ChangeNotifier {
     return null;
   }
 
-  DownloadItem? findCompletedDownload(String movieId, {int? season, int? episode}) =>
+  DownloadItem? findCompletedDownload(String movieId,
+          {int? season, int? episode}) =>
       _findCompletedDownload(movieId, season, episode);
 
   DownloadItem? _findCompletedDownload(String movieId, int? season, int? ep) {
@@ -434,58 +473,93 @@ class MediaDeliveryService extends ChangeNotifier {
   int get segmentedDownloadCount =>
       _downloads.where(isSegmentedDownload).length;
 
-  DownloadStorageTarget get _storageTarget => DownloadStorageTarget(
-        mode: _settings.downloadStorageMode,
-        customPath: _settings.customDownloadPath,
-        customTreeUri: _settings.customDownloadTreeUri,
+  DownloadStorageTarget get _storageTarget => const DownloadStorageTarget(
+        mode: DownloadStorageMode.appFolder,
       );
 
-  /// Converts an existing segmented `.m3u8` download into a single `.mp4` file
-  /// (saved to the currently configured download location).
-  Future<bool> convertDownloadToMp4(String id) async {
+  /// Exports a completed download to public Downloads as MP4. HLS downloads
+  /// are remuxed to a temporary file first, leaving the in-app playlist intact.
+  Future<DownloadExportResult> exportDownloadAsMp4(
+    String id, {
+    bool deleteAfterExport = false,
+  }) async {
     final item = _byId(id);
-    if (item == null || !isSegmentedDownload(item)) return false;
-    final playlistPath = _prefs?.getString('dl_path_$id');
-    if (playlistPath == null || playlistPath.isEmpty) return false;
+    if (item == null || !item.isComplete) {
+      throw StateError('This download is no longer available to export.');
+    }
+    final sourcePath = offlineLocalPath(item);
+    if (sourcePath == null || sourcePath.isEmpty) {
+      throw StateError('The downloaded file could not be found.');
+    }
 
-    final converted = await DownloadEngine.convertSegmentedDownloadToMp4(
-      playlistPath: playlistPath,
-      id: id,
-      title: item.title,
-      seriesName: item.seriesName,
-      season: item.season,
-      episode: item.episode,
-      episodeTitle: item.episodeTitle,
-      storageTarget: _storageTarget,
-    );
-    if (converted == null || converted.isEmpty) return false;
+    final isSegmented = sourcePath.toLowerCase().endsWith('.m3u8');
+    String? temporaryMp4;
+    try {
+      var mp4Path = sourcePath;
+      if (isSegmented) {
+        final tempDir = await getTemporaryDirectory();
+        final safeId = id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+        temporaryMp4 =
+            '${tempDir.path}${io.Platform.pathSeparator}vyro_export_${safeId}_${DateTime.now().microsecondsSinceEpoch}.mp4';
+        final converted = await DownloadEngine.convertSegmentedDownloadToMp4(
+          playlistPath: sourcePath,
+          id: id,
+          title: item.title,
+          seriesName: item.seriesName,
+          season: item.season,
+          episode: item.episode,
+          episodeTitle: item.episodeTitle,
+          storageTarget: _storageTarget,
+          outputPathOverride: temporaryMp4,
+          preserveStaging: true,
+        );
+        if (converted == null || converted.isEmpty) {
+          throw StateError(
+            'Could not convert this segmented download to MP4 on this device.',
+          );
+        }
+        mp4Path = converted;
+      } else if (!sourcePath.toLowerCase().endsWith('.mp4') &&
+          !sourcePath.toLowerCase().endsWith('.m4v')) {
+        throw UnsupportedError('Only MP4 downloads can be exported.');
+      }
 
-    await _persistDownloadPath(id, converted);
-    final bytes = await DownloadEngine.savedMediaBytes(converted);
-    final current = _byId(id);
-    if (current != null && bytes > 0) {
-      _updateItem(
-        id,
-        current.copyWith(
-          size: _formatBytes(bytes),
-          sizeMb: (bytes / (1024 * 1024)).ceil(),
-          downloadedBytes: bytes,
-          totalBytes: bytes,
-        ),
+      final fileName = DownloadEngine.downloadMp4FileName(
+        id: item.id,
+        title: item.title,
+        seriesName: item.seriesName,
+        season: item.season,
+        episode: item.episode,
+        episodeTitle: item.episodeTitle,
       );
-    }
-    notifyListeners();
-    return true;
-  }
+      final location = await PlatformMediaChannel.exportMp4ToDownloads(
+        sourcePath: mp4Path,
+        fileName: fileName,
+      );
 
-  /// Converts all completed segmented `.m3u8` downloads on disk to `.mp4`.
-  Future<int> convertAllSegmentedToMp4() async {
-    final targets = _downloads.where(isSegmentedDownload).map((d) => d.id).toList();
-    var converted = 0;
-    for (final id in targets) {
-      if (await convertDownloadToMp4(id)) converted++;
+      var sourceDeleted = false;
+      if (deleteAfterExport) {
+        sourceDeleted = await _deleteFromDisk(id);
+        if (sourceDeleted) {
+          _downloads.removeWhere((download) => download.id == id);
+          await _save();
+          notifyListeners();
+        }
+      }
+      return DownloadExportResult(
+        location: location,
+        sourceDeleted: sourceDeleted,
+      );
+    } finally {
+      if (temporaryMp4 != null) {
+        try {
+          final tempFile = io.File(temporaryMp4);
+          if (tempFile.existsSync()) await tempFile.delete();
+        } catch (e) {
+          _dlog('Could not remove temporary MP4 export: $e');
+        }
+      }
     }
-    return converted;
   }
 
   bool isEpisodeDownloaded(String movieId, int season, int episode) =>
@@ -524,8 +598,12 @@ class MediaDeliveryService extends ChangeNotifier {
     }
   }
 
-  Future<DownloadRequest> downloadMovie(Movie movie,
-      {VideoQuality? quality}) async {
+  Future<DownloadRequest> downloadMovie(
+    Movie movie, {
+    VideoQuality? quality,
+    bool exportAfterDownload = false,
+    bool deleteAfterExport = false,
+  }) async {
     return _enqueue(
       id: movie.id,
       movieId: (movie.tmdbId > 0 ? movie.tmdbId.toString() : movie.id),
@@ -535,6 +613,8 @@ class MediaDeliveryService extends ChangeNotifier {
       duration: movie.duration,
       badge: movie.badges.isNotEmpty ? movie.badges.first : 'HD',
       quality: quality,
+      exportAfterDownload: exportAfterDownload,
+      deleteAfterExport: deleteAfterExport,
     );
   }
 
@@ -546,6 +626,8 @@ class MediaDeliveryService extends ChangeNotifier {
     String? stillUrl,
     String? duration,
     VideoQuality? quality,
+    bool exportAfterDownload = false,
+    bool deleteAfterExport = false,
   }) {
     final id = episodeDownloadId(movie.id, season, episode);
     return _enqueue(
@@ -562,6 +644,8 @@ class MediaDeliveryService extends ChangeNotifier {
       seriesName: movie.title,
       episodeTitle: episodeTitle,
       quality: quality,
+      exportAfterDownload: exportAfterDownload,
+      deleteAfterExport: deleteAfterExport,
     );
   }
 
@@ -570,6 +654,8 @@ class MediaDeliveryService extends ChangeNotifier {
     required int seasonNumber,
     required List<EpisodeItem> episodes,
     VideoQuality? quality,
+    bool exportAfterDownload = false,
+    bool deleteAfterExport = false,
   }) async {
     _rememberSeasonEpisodeMax(
       movie.tmdbId.toString(),
@@ -588,6 +674,8 @@ class MediaDeliveryService extends ChangeNotifier {
         stillUrl: ep.stillUrl,
         duration: ep.duration,
         quality: quality,
+        exportAfterDownload: exportAfterDownload,
+        deleteAfterExport: deleteAfterExport,
       );
       if (res.ok) queued++;
     }
@@ -599,6 +687,8 @@ class MediaDeliveryService extends ChangeNotifier {
     required List<SeasonItem> seasons,
     Map<int, List<EpisodeItem>>? seasonEpisodes,
     VideoQuality? quality,
+    bool exportAfterDownload = false,
+    bool deleteAfterExport = false,
   }) async {
     int queued = 0;
     for (final s in seasons) {
@@ -609,6 +699,8 @@ class MediaDeliveryService extends ChangeNotifier {
         seasonNumber: s.seasonNumber,
         episodes: eps,
         quality: quality,
+        exportAfterDownload: exportAfterDownload,
+        deleteAfterExport: deleteAfterExport,
       );
     }
     return queued;
@@ -627,6 +719,8 @@ class MediaDeliveryService extends ChangeNotifier {
     String? seriesName,
     String? episodeTitle,
     VideoQuality? quality,
+    bool exportAfterDownload = false,
+    bool deleteAfterExport = false,
   }) async {
     if (_byId(id) != null) {
       return const DownloadRequest.rejected(DownloadRejectReason.duplicate);
@@ -658,6 +752,8 @@ class MediaDeliveryService extends ChangeNotifier {
       seriesName: seriesName,
       episodeTitle: episodeTitle,
       quality: effectiveQuality,
+      exportAfterDownload: exportAfterDownload,
+      deleteAfterExport: deleteAfterExport,
     );
 
     _downloads.add(item);
@@ -730,15 +826,45 @@ class MediaDeliveryService extends ChangeNotifier {
       );
       final item = _byId(id);
       if (item == null || item.status == DownloadStatus.paused) return;
-      _updateItem(
-        id,
-        item.copyWith(
-          status: DownloadStatus.completed,
-          progress: 1.0,
-          speed: null,
-        ),
+      final shouldExport = item.exportAfterDownload;
+      final shouldDeleteAfterExport = item.deleteAfterExport;
+      final completedItem = item.copyWith(
+        status: DownloadStatus.completed,
+        progress: 1.0,
+        speed: null,
+        exportAfterDownload: shouldExport,
+        deleteAfterExport: shouldExport && shouldDeleteAfterExport,
       );
-      _fireComplete(item);
+      _updateItem(id, completedItem);
+
+      DownloadExportResult? exportResult;
+      Object? exportError;
+      if (shouldExport) {
+        try {
+          exportResult = await exportDownloadAsMp4(
+            id,
+            deleteAfterExport: shouldDeleteAfterExport,
+          );
+        } catch (e) {
+          exportError = e;
+          _dlog(
+            'Automatic MP4 export failed for "${item.title}": $e',
+            level: LogLevel.error,
+          );
+        }
+      }
+      final currentItem = _byId(id);
+      final finalItem = (currentItem ?? completedItem).copyWith(
+        exportAfterDownload: false,
+        deleteAfterExport: false,
+      );
+      if (currentItem != null) _updateItem(id, finalItem);
+      _fireComplete(DownloadCompletion(
+        item: finalItem,
+        exportResult: exportResult,
+        exportError: exportError,
+        deleteAfterExportRequested: shouldExport && shouldDeleteAfterExport,
+      ));
     } catch (e) {
       final item = _byId(id);
       if (item != null && item.status != DownloadStatus.paused) {
@@ -907,35 +1033,39 @@ class MediaDeliveryService extends ChangeNotifier {
 
   void delete(String id) {
     cancel(id);
-    _deleteFromDisk(id);
+    unawaited(_deleteFromDisk(id).then<void>((_) {}));
   }
 
-  Future<void> _deleteFromDisk(String id) async {
+  Future<bool> _deleteFromDisk(String id) async {
+    final savedPath = _prefs?.getString('dl_path_$id');
+    if (savedPath == null || savedPath.isEmpty) return true;
     try {
-      final savedPath = _prefs?.getString('dl_path_$id');
-      await _prefs?.remove('dl_path_$id');
-      if (savedPath != null && savedPath.isNotEmpty && !kIsWeb) {
+      if (!kIsWeb) {
         if (savedPath.startsWith('content://')) {
-          await PlatformMediaChannel.deleteSafUri(savedPath);
-          return;
-        }
-        final f = io.File(savedPath);
-        if (f.existsSync()) {
-          f.deleteSync();
-        }
-        final d = io.Directory(savedPath);
-        if (d.existsSync()) {
-          d.deleteSync(recursive: true);
-        }
-        // If it was an index.m3u8, delete parent dir
-        if (savedPath.endsWith('index.m3u8')) {
-          final parent = f.parent;
-          if (parent.existsSync()) {
-            parent.deleteSync(recursive: true);
+          if (!await PlatformMediaChannel.deleteSafUri(savedPath)) return false;
+        } else {
+          final f = io.File(savedPath);
+          if (f.existsSync()) {
+            await f.delete();
+          }
+          final d = io.Directory(savedPath);
+          if (await d.exists()) {
+            await d.delete(recursive: true);
+          }
+          if (savedPath.endsWith('index.m3u8')) {
+            final parent = f.parent;
+            if (await parent.exists()) {
+              await parent.delete(recursive: true);
+            }
           }
         }
       }
-    } catch (_) {}
+      await _prefs?.remove('dl_path_$id');
+      return true;
+    } catch (e) {
+      _dlog('Could not delete downloaded file "$savedPath": $e');
+      return false;
+    }
   }
 
   void clearCompleted() {
@@ -944,25 +1074,26 @@ class MediaDeliveryService extends ChangeNotifier {
     for (final item in cleared) {
       // The dialog promises freed storage; dropping only the list row would
       // leave every file behind.
-      unawaited(_deleteFromDisk(item.id));
+      unawaited(_deleteFromDisk(item.id).then<void>((_) {}));
     }
     _save();
     notifyListeners();
   }
 
-  void addOnCompleteCallback(void Function(DownloadItem) cb) =>
+  void addOnCompleteCallback(void Function(DownloadCompletion) cb) =>
       _onCompleteCallbacks.add(cb);
 
-  void removeOnCompleteCallback(void Function(DownloadItem) cb) =>
+  void removeOnCompleteCallback(void Function(DownloadCompletion) cb) =>
       _onCompleteCallbacks.remove(cb);
 
-  void _fireComplete(DownloadItem item) {
+  void _fireComplete(DownloadCompletion completion) {
     for (final cb in List.of(_onCompleteCallbacks)) {
       try {
-        cb(item);
+        cb(completion);
       } catch (_) {}
     }
 
+    final item = completion.item;
     if (_settings.autoDownloadNextEpisode &&
         item.season != null &&
         item.episode != null) {

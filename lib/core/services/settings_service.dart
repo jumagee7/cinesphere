@@ -143,8 +143,7 @@ class SettingsService extends ChangeNotifier {
   bool _autoDownloadNextEpisode = false;
   bool _sequentialDownloads = false;
   int _maxStorageGB = 8;
-  DownloadStorageMode _downloadStorageMode =
-      DownloadStorageMode.downloadsFolder;
+  DownloadStorageMode _downloadStorageMode = DownloadStorageMode.appFolder;
   String _customDownloadPath = '';
   String _customDownloadTreeUri = '';
   String _customDownloadLabel = '';
@@ -213,17 +212,9 @@ class SettingsService extends ChangeNotifier {
   String get customDownloadLabel => _customDownloadLabel;
 
   String get downloadLocationSummary {
-    switch (_downloadStorageMode) {
-      case DownloadStorageMode.appFolder:
-        return 'App Folder (Private)';
-      case DownloadStorageMode.downloadsFolder:
-        return 'Downloads (/Download/Vyro)';
-      case DownloadStorageMode.customFolder:
-        if (_customDownloadLabel.isNotEmpty) return _customDownloadLabel;
-        if (_customDownloadPath.isNotEmpty) return _customDownloadPath;
-        return 'Specified Folder';
-    }
+    return 'App Folder (Private)';
   }
+
   bool get notificationsEnabled => _notificationsEnabled;
   bool get notifyNewEpisodes => _notifyNewEpisodes;
   bool get notifyNewMovies => _notifyNewMovies;
@@ -327,7 +318,7 @@ class SettingsService extends ChangeNotifier {
         storageModeIdx < DownloadStorageMode.values.length) {
       _downloadStorageMode = DownloadStorageMode.values[storageModeIdx];
     } else {
-      _downloadStorageMode = DownloadStorageMode.downloadsFolder;
+      _downloadStorageMode = DownloadStorageMode.appFolder;
     }
     _customDownloadPath = p.getString('customDownloadPath') ?? '';
     _customDownloadTreeUri = p.getString('customDownloadTreeUri') ?? '';
@@ -509,12 +500,14 @@ class SettingsService extends ChangeNotifier {
     _customDownloadLabel = label.trim();
     _downloadStorageMode = DownloadStorageMode.customFolder;
     notifyListeners();
-    _write(() => _prefs?.setInt('downloadStorageMode', _downloadStorageMode.index),
+    _write(
+        () => _prefs?.setInt('downloadStorageMode', _downloadStorageMode.index),
         'downloadStorageMode');
     _write(() => _prefs?.setString('customDownloadPath', _customDownloadPath),
         'customDownloadPath');
     _write(
-        () => _prefs?.setString('customDownloadTreeUri', _customDownloadTreeUri),
+        () =>
+            _prefs?.setString('customDownloadTreeUri', _customDownloadTreeUri),
         'customDownloadTreeUri');
     _write(() => _prefs?.setString('customDownloadLabel', _customDownloadLabel),
         'customDownloadLabel');

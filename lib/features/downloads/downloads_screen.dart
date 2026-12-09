@@ -9,7 +9,6 @@ import '../../core/services/media_delivery_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
-import '../../shared/widgets/download_location_sheet.dart';
 import '../../shared/widgets/tv_focus.dart';
 import '../player/video_player_screen.dart';
 
@@ -30,13 +29,13 @@ enum _BrowseLevel { root, movies, series, show, season }
 
 class _DownloadsScreenState extends State<DownloadsScreen> {
   late final MediaDeliveryService _delivery;
-  late final void Function(DownloadItem) _onComplete;
+  late final void Function(DownloadCompletion) _onComplete;
   final ScrollController _scroll = ScrollController();
 
   _BrowseLevel _level = _BrowseLevel.root;
   String? _showName;
   int? _seasonNumber;
-  bool _convertingSegments = false;
+  final Set<String> _exportingDownloads = {};
 
   @override
   void initState() {
@@ -109,8 +108,20 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     });
   }
 
-  void _handleCompletion(DownloadItem item) {
+  void _handleCompletion(DownloadCompletion completion) {
     if (!mounted) return;
+    final item = completion.item;
+    final exportResult = completion.exportResult;
+    final message = completion.exportError != null
+        ? '"${item.title}" downloaded, but MP4 export failed: ${completion.exportError}'
+        : exportResult == null
+            ? '"${item.title}" downloaded'
+            : completion.deleteAfterExportRequested &&
+                    !exportResult.sourceDeleted
+                ? '"${item.title}" exported, but the in-app copy could not be deleted'
+                : exportResult.sourceDeleted
+                    ? '"${item.title}" exported to Downloads/Vyro and removed from the app'
+                    : '"${item.title}" downloaded and exported to Downloads/Vyro';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Row(
@@ -120,20 +131,21 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                '"${item.title}" downloaded',
+                message,
                 style: AppTheme.badge
                     .copyWith(color: AppColors.white, fontSize: 13),
               ),
             ),
-            TextButton(
-              onPressed: () {
-                ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                _playDownload(item, playlist: _queueFor(item));
-              },
-              child: Text('Play',
-                  style:
-                      AppTheme.badge.copyWith(color: AppColors.primaryLight)),
-            ),
+            if (exportResult?.sourceDeleted != true)
+              TextButton(
+                onPressed: () {
+                  ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                  _playDownload(item, playlist: _queueFor(item));
+                },
+                child: Text('Play',
+                    style:
+                        AppTheme.badge.copyWith(color: AppColors.primaryLight)),
+              ),
           ],
         ),
         backgroundColor: AppColors.surfaceContainerHigh,
@@ -453,24 +465,95 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       key: ValueKey(item.id),
       item: item,
       watchProgress: watched ? 1.0 : rawProgress,
-      isSegmented: delivery.isSegmentedDownload(item),
-      onConvertToMp4: () async {
-        final ok = await delivery.convertDownloadToMp4(item.id);
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              ok
-                  ? 'Converted "${item.title}" to MP4'
-                  : 'Could not convert "${item.title}" to MP4 on this device',
-            ),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      },
+      isExporting:
+          _exportingDownloads.contains(item.id) || item.exportAfterDownload,
+      onExportMp4: () => _confirmExport(delivery, item),
       onPlay: () => _playDownload(item, playlist: playlist),
       onDelete: () => _confirmDelete(delivery, item),
     );
+  }
+
+  Future<void> _confirmExport(
+    MediaDeliveryService delivery,
+    DownloadItem item,
+  ) async {
+    var deleteAfterExport = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: AppColors.surfaceContainerLow,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Export as MP4?', style: AppTheme.cardTitle),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Save a playable MP4 to Downloads/Vyro so you can watch it in other apps.',
+                style: AppTheme.metadata
+                    .copyWith(color: AppColors.onSurfaceVariant),
+              ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: deleteAfterExport,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text(
+                    'Delete the in-app download after successful export'),
+                subtitle:
+                    const Text('You will no longer be able to play it here.'),
+                onChanged: (value) => setDialogState(
+                  () => deleteAfterExport = value ?? false,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Export'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _exportingDownloads.add(item.id));
+    try {
+      final result = await delivery.exportDownloadAsMp4(
+        item.id,
+        deleteAfterExport: deleteAfterExport,
+      );
+      if (!mounted) return;
+      final message = deleteAfterExport
+          ? result.sourceDeleted
+              ? 'Exported "${item.title}" to Downloads/Vyro and removed the in-app copy.'
+              : 'Exported "${item.title}", but could not delete the in-app copy.'
+          : 'Exported "${item.title}" to Downloads/Vyro.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not export "${item.title}": $error'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _exportingDownloads.remove(item.id));
+    }
   }
 
   String _count(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
@@ -776,41 +859,29 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               ],
             ),
             const SizedBox(height: 10),
-            InkWell(
-              onTap: () => showDownloadLocationSheet(context),
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.folder_outlined,
-                        size: 16, color: AppColors.primaryLight),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Save folder: ${settings.downloadLocationSummary}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTheme.metadata.copyWith(
-                          fontSize: 11.5,
-                          color: AppColors.onSurface,
-                        ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.folder_outlined,
+                      size: 16, color: AppColors.primaryLight),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Private app storage • Export MP4 from each download',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.metadata.copyWith(
+                        fontSize: 11.5,
+                        color: AppColors.onSurface,
                       ),
                     ),
-                    Text(
-                      'Change',
-                      style: AppTheme.badge.copyWith(
-                        fontSize: 11,
-                        color: AppColors.primaryLight,
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
             if (delivery.segmentedDownloadCount > 0) ...[
@@ -831,53 +902,28 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                         size: 16, color: AppColors.primaryLight),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        '${delivery.segmentedDownloadCount} download(s) saved as segments',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTheme.metadata.copyWith(
-                          fontSize: 11.5,
-                          color: AppColors.onSurface,
-                        ),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _convertingSegments
-                          ? null
-                          : () async {
-                              setState(() => _convertingSegments = true);
-                              try {
-                                final count =
-                                    await delivery.convertAllSegmentedToMp4();
-                                if (!mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      count > 0
-                                          ? 'Converted $count download(s) to MP4'
-                                          : 'Segment conversion is available on Android devices',
-                                    ),
-                                    behavior: SnackBarBehavior.floating,
-                                  ),
-                                );
-                              } finally {
-                                if (mounted) {
-                                  setState(() => _convertingSegments = false);
-                                }
-                              }
-                            },
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      child: Text(
-                        _convertingSegments ? 'Converting…' : 'Convert to MP4',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${delivery.segmentedDownloadCount} download(s) saved as segments',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.metadata.copyWith(
+                              fontSize: 11.5,
+                              color: AppColors.onSurface,
+                            ),
+                          ),
+                          Text(
+                            'HLS is kept for in-app playback. Export MP4 per item when needed.',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.metadata.copyWith(
+                              fontSize: 10.5,
+                              color: AppColors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -1086,8 +1132,8 @@ class _SectionHeader extends StatelessWidget {
 class _DownloadItemCard extends StatelessWidget {
   final DownloadItem item;
   final double? watchProgress;
-  final bool isSegmented;
-  final VoidCallback? onConvertToMp4;
+  final bool isExporting;
+  final VoidCallback? onExportMp4;
   final VoidCallback? onPlay;
   final VoidCallback? onPause;
   final VoidCallback? onResume;
@@ -1098,8 +1144,8 @@ class _DownloadItemCard extends StatelessWidget {
     super.key,
     required this.item,
     this.watchProgress,
-    this.isSegmented = false,
-    this.onConvertToMp4,
+    this.isExporting = false,
+    this.onExportMp4,
     this.onPlay,
     this.onPause,
     this.onResume,
@@ -1297,10 +1343,9 @@ class _DownloadItemCard extends StatelessWidget {
                                     minHeight: 3,
                                     backgroundColor:
                                         AppColors.surfaceContainerHighest,
-                                    valueColor: AlwaysStoppedAnimation(
-                                        isWatched
-                                            ? watchedGreen
-                                            : AppColors.secondary),
+                                    valueColor: AlwaysStoppedAnimation(isWatched
+                                        ? watchedGreen
+                                        : AppColors.secondary),
                                   ),
                                 ),
                                 const SizedBox(height: 3),
@@ -1366,13 +1411,17 @@ class _DownloadItemCard extends StatelessWidget {
 
               // Actions cleanly contained inside the card
               if (isComplete) ...[
-                if (isSegmented && onConvertToMp4 != null)
-                  _action(
-                    icon: const Icon(Icons.transform_rounded,
-                        color: AppColors.primaryLight, size: 20),
-                    onPressed: onConvertToMp4,
-                    tooltip: 'Convert segments to MP4',
+                _action(
+                  icon: Icon(
+                    isExporting
+                        ? Icons.hourglass_top_rounded
+                        : Icons.file_upload_outlined,
+                    color: AppColors.primaryLight,
+                    size: 20,
                   ),
+                  onPressed: isExporting ? null : onExportMp4,
+                  tooltip: isExporting ? 'Exporting MP4' : 'Export as MP4',
+                ),
                 _action(
                   icon: const Icon(Icons.play_circle_fill_rounded,
                       color: AppColors.secondary, size: 32),

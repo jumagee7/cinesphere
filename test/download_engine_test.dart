@@ -86,9 +86,38 @@ class _Server {
             path == '/720p.txt' ||
             path == '/audio.txt') {
           const rawSeed = [
-            86, 82, 132, 178, 234, 93, 156, 216, 222, 68, 110, 37, 115, 52,
-            99, 18, 159, 22, 49, 115, 77, 91, 187, 73, 74, 71, 15, 77, 48,
-            204, 58, 69,
+            86,
+            82,
+            132,
+            178,
+            234,
+            93,
+            156,
+            216,
+            222,
+            68,
+            110,
+            37,
+            115,
+            52,
+            99,
+            18,
+            159,
+            22,
+            49,
+            115,
+            77,
+            91,
+            187,
+            73,
+            74,
+            71,
+            15,
+            77,
+            48,
+            204,
+            58,
+            69,
           ];
           final key = List<int>.generate(
               rawSeed.length, (t) => (rawSeed[t] ^ (t * 37 + 11)) & 0xFF);
@@ -105,7 +134,8 @@ class _Server {
         }
         if (path == '/html_page') {
           req.response.headers.contentType = ContentType.html;
-          req.response.write('<!DOCTYPE html><html><body>Not a video</body></html>');
+          req.response
+              .write('<!DOCTYPE html><html><body>Not a video</body></html>');
           await req.response.close();
           return;
         }
@@ -213,6 +243,14 @@ void main() {
 
     expect(updates, isNotEmpty);
     expect(updates.last.progress, 1.0);
+    expect(File('${tempDir.path}/index.m3u8').existsSync(), isTrue);
+    expect(
+      Directory(tempDir.path)
+          .listSync()
+          .whereType<File>()
+          .where((file) => file.path.toLowerCase().endsWith('.mp4')),
+      isEmpty,
+    );
 
     final master = File('${tempDir.path}/index.m3u8').readAsStringSync();
     expect(master, contains('URI="audio.m3u8"'));
@@ -297,7 +335,8 @@ void main() {
     expect(
       DownloadEngine.downloadPathIn(base, id: '42', title: 'Dune: Part Two'),
       '$base/Movies/Dune Part Two.mp4',
-    );    expect(
+    );
+    expect(
       DownloadEngine.downloadPathIn(
         base,
         id: '7',
@@ -388,7 +427,8 @@ void main() {
     expect(File('${tempDir.path}/v_seg_0000.ts').readAsStringSync(), 'V720-0');
   });
 
-  test('concatSegmentsForMux decrypts AES-128 segments (explicit and sequence IV)',
+  test(
+      'concatSegmentsForMux decrypts AES-128 segments (explicit and sequence IV)',
       () async {
     final keyBytes = Uint8List.fromList(List<int>.generate(16, (i) => i + 1));
     File('${tempDir.path}/key_0.bin').writeAsBytesSync(keyBytes);
@@ -413,8 +453,10 @@ void main() {
     final encrypter = encrypt_pkg.Encrypter(
       encrypt_pkg.AES(encrypt_pkg.Key(keyBytes), mode: encrypt_pkg.AESMode.cbc),
     );
-    final cipher0 = encrypter.encryptBytes(plain0, iv: encrypt_pkg.IV(iv0)).bytes;
-    final cipher1 = encrypter.encryptBytes(plain1, iv: encrypt_pkg.IV(iv1)).bytes;
+    final cipher0 =
+        encrypter.encryptBytes(plain0, iv: encrypt_pkg.IV(iv0)).bytes;
+    final cipher1 =
+        encrypter.encryptBytes(plain1, iv: encrypt_pkg.IV(iv1)).bytes;
 
     File('${tempDir.path}/s0.ts').writeAsBytesSync(cipher0);
     File('${tempDir.path}/s1.ts').writeAsBytesSync(cipher1);
@@ -443,7 +485,8 @@ void main() {
     expect(combined, [...plain0, ...plain1]);
   });
 
-  test('stripLeadingNonTsSync strips CDN fake header while preserving fMP4', () {
+  test('stripLeadingNonTsSync strips CDN fake header while preserving fMP4',
+      () {
     final tsPkt = Uint8List(386);
     // 10 fake PNG/garbage bytes before 2x188-byte MPEG-TS packets
     tsPkt[0] = 0x89;
@@ -488,7 +531,8 @@ void main() {
       const DownloadStorageTarget(
         mode: DownloadStorageMode.customFolder,
         customPath: '',
-        customTreeUri: 'content://com.android.externalstorage.documents/tree/primary%3AMovies',
+        customTreeUri:
+            'content://com.android.externalstorage.documents/tree/primary%3AMovies',
       ),
     );
     expect(saf.baseDir, isNotEmpty);
@@ -498,7 +542,8 @@ void main() {
     );
   });
 
-  test('stripLeadingNonTsSync handles >4KB CDN preambles and decryptAes128Segment tolerates non-16-byte tail',
+  test(
+      'stripLeadingNonTsSync handles >4KB CDN preambles and decryptAes128Segment tolerates non-16-byte tail',
       () {
     // 16 KB fake prefix before 0x47 sync bytes
     final largePrefixTs = Uint8List(16384 + 376);
