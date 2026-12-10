@@ -51,7 +51,7 @@ void main() async {
   // The library stays offline-first; mirroring is a fire-and-forget side
   // effect that follows the Sync Watchlist switch.
   libraryService.onWatchlistChanged = (movie, {required added}) async {
-    final token = authService.accessToken;
+    final token = await authService.ensureTraktAccessToken();
     if (!settingsService.syncWatchlist ||
         !authService.isLoggedIn ||
         token == null) {
@@ -67,7 +67,7 @@ void main() async {
     }
   };
   libraryService.onPlaybackRemoved = (playbackId) async {
-    final token = authService.accessToken;
+    final token = await authService.ensureTraktAccessToken();
     if (!settingsService.syncWatchHistory ||
         !authService.isLoggedIn ||
         token == null) {

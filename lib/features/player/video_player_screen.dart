@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:ui' show FontFeature, FrameTiming, ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -306,7 +307,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _subtitlesOn = false;
   String _currentSubtitleText = '';
   final ValueNotifier<String> _displaySubtitleNotifier = ValueNotifier('');
-  sub_pkg.SubtitleController? _subtitleController;
+  List<sub_pkg.Subtitle>? _subtitleCues;
   SubtitleTrack? _selectedSubtitleTrack;
   int _subtitleLoadSeq = 0;
   bool _loadingExternalSubs = false;
@@ -341,6 +342,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       ValueNotifier(_kNextEpisodeCountdownSeconds);
   Timer? _nextEpisodeTimer;
   bool _preloadedNextEpisode = false;
+  bool _nextEpisodeDismissed = false;
   PlayableSource? _preloadedNextSource;
   int? _seasonEpisodeMax;
   Future<int?>? _seasonEpisodeMaxFuture;
@@ -2146,6 +2148,26 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
+  /// Binary search over the sorted cue list — same semantics as
+  /// `SubtitleController.durationSearch` from package:subtitle.
+  sub_pkg.Subtitle? _subtitleCueAt(Duration position) {
+    final cues = _subtitleCues;
+    if (cues == null || cues.isEmpty) return null;
+    var lo = 0;
+    var hi = cues.length - 1;
+    while (lo <= hi) {
+      final mid = lo + (hi - lo) ~/ 2;
+      final cue = cues[mid];
+      if (position >= cue.start && position <= cue.end) return cue;
+      if (position > cue.end) {
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return null;
+  }
+
   void _setSkipIntroVisible(bool visible) {
     _showSkipIntro = visible;
     if (_skipIntroVisibilityNotifier.value != visible) {
@@ -2248,6 +2270,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           isTvShow &&
           !widget.isTrailer &&
           _canGoNext &&
+          !_nextEpisodeDismissed &&
           durMs > 30000 &&
           posMs > 0 &&
           isEnding &&
@@ -2277,9 +2300,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
 
       // ── Subtitle Synchronization ─────────────────────────────────────────
-      if (_subtitlesOn && _subtitleController != null) {
+      if (_subtitlesOn && _subtitleCues != null) {
         try {
-          final sub = _subtitleController!.durationSearch(pos);
+          final sub = _subtitleCueAt(pos);
           final rawText = sub?.data ?? '';
           final text = rawText
               .replaceAll(RegExp(r'<[^>]*>'), '')
@@ -2496,14 +2519,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final settings =
         _settingsService ?? (mounted ? context.read<SettingsService>() : null);
     final auth = _authService ?? (mounted ? context.read<AuthService>() : null);
-    if (settings == null ||
-        !settings.scrobbleAutomatically ||
-        auth == null ||
-        !auth.isLoggedIn ||
-        auth.accessToken == null) {
+    if (settings == null || !settings.scrobbleAutomatically || auth == null) {
       return;
     }
-    final token = auth.accessToken!;
+    final token = await auth.ensureTraktAccessToken();
+    if (!auth.isLoggedIn || token == null) {
+      return;
+    }
     final isWatchedProgress = progress >= LibraryService.watchedThreshold;
     final now = DateTime.now();
     if (!force &&
@@ -2945,7 +2967,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ];
         _activeSubtitles = merged;
 
-        if (_subtitleController == null) {
+        if (_subtitleCues == null) {
           final best = SubtitleService.pickBestTrack(merged, prefLang);
           if (best != null) {
             unawaited(_loadSubtitleTrack(best, allowFallback: true));
@@ -2984,26 +3006,34 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     if (loaded != null) {
       try {
-        final ctrl = sub_pkg.SubtitleController(
-          provider: sub_pkg.SubtitleProvider.fromString(
-            data: loaded.content,
-            type: loaded.type,
-          ),
-        );
-        await ctrl.initial();
+        // Parsing thousands of cues with regexes on the UI isolate freezes the
+        // whole app for seconds on TV boxes — run it on a worker isolate and
+        // keep only the sorted cue list (plain sendable data).
+        final content = loaded.content;
+        final type = loaded.type;
+        final cues = await Isolate.run(() async {
+          final ctrl = sub_pkg.SubtitleController(
+            provider: sub_pkg.SubtitleProvider.fromString(
+              data: content,
+              type: type,
+            ),
+          );
+          await ctrl.initial();
+          return ctrl.subtitles;
+        });
         if (!mounted || seq != _subtitleLoadSeq) return;
 
-        if (ctrl.subtitles.isNotEmpty) {
+        if (cues.isNotEmpty) {
           setState(() {
-            _subtitleController = ctrl;
+            _subtitleCues = cues;
             _selectedSubtitleTrack = track;
             _setCurrentSubtitleText('');
           });
           _subtitleSheetVersion.value++;
           DiagnosticService.instance.success(
             'Subtitles',
-            'Loaded ${loaded.type.name.toUpperCase()} track: '
-                '${track.label} (${ctrl.subtitles.length} cues)',
+            'Loaded ${type.name.toUpperCase()} track: '
+                '${track.label} (${cues.length} cues)',
           );
           return;
         }
@@ -3194,7 +3224,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final next = !_subtitlesOn;
     setState(() => _subtitlesOn = next);
     _setCurrentSubtitleText(_currentSubtitleText);
-    if (next && _subtitleController == null) {
+    if (next && _subtitleCues == null) {
       final prefLang = context.read<SettingsService>().subtitleLanguage;
       final best = SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
       if (best != null) {
@@ -4007,6 +4037,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }) async {
     if (!mounted) return;
     final previousEpisode = _episodeNumber;
+    final previousSeason = _seasonNumber;
     final old = _controller;
     final oldPosition = old?.value.position ?? Duration.zero;
     _controllerReplacementInProgress = true;
@@ -4076,6 +4107,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _nextEpisodeCountdownNotifier.value = _nextEpisodeCountdown;
     _nextEpisodeTimer?.cancel();
     _preloadedNextEpisode = false;
+    if (episode != previousEpisode || season != previousSeason) {
+      _nextEpisodeDismissed = false;
+    }
     _preloadedNextSource = null;
     _traktStopSent = false;
     _lastTraktScrobbleAt = null;
@@ -4088,7 +4122,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _error = null;
     _resetPlaybackNotifiers();
     _selectedSubtitleTrack = null;
-    _subtitleController = null;
+    _subtitleCues = null;
     _subtitleLoadSeq++;
     _loadingExternalSubs = false;
     _externalSubsFetched = false;
@@ -5034,6 +5068,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     maxCountdownSeconds: _kNextEpisodeCountdownSeconds,
                     accentColor: _theme.accent,
                     onDismiss: () {
+                      _nextEpisodeDismissed = true;
                       _nextEpisodeTimer?.cancel();
                       _setNextEpisodeVisible(false);
                     },

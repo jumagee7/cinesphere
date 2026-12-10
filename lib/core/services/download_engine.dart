@@ -909,6 +909,7 @@ class DownloadEngine {
       // only the first fragment's duration). Fall back to raw fMP4 only if needed.
       if (video.initName != null && audio == null) {
         final fmp4Temp = '$hlsDir/.vyro_video.mp4';
+        decTempPaths.add(fmp4Temp);
         await _concatPlaylistMedia(
           destPath: fmp4Temp,
           hlsDir: hlsDir,
@@ -966,6 +967,7 @@ class DownloadEngine {
       // Mux MPEG-TS (or fMP4 with separate audio) cleanly to MP4.
       final vExt = video.initName != null ? 'mp4' : 'ts';
       final videoTemp = '$hlsDir/.vyro_video.$vExt';
+      decTempPaths.add(videoTemp);
       await _concatPlaylistMedia(
         destPath: videoTemp,
         hlsDir: hlsDir,
@@ -977,6 +979,7 @@ class DownloadEngine {
       if (audio != null && audio.segments.isNotEmpty) {
         final aExt = audio.initName != null ? 'mp4' : 'ts';
         audioTemp = '$hlsDir/.vyro_audio.$aExt';
+        decTempPaths.add(audioTemp);
         await _concatPlaylistMedia(
           destPath: audioTemp,
           hlsDir: hlsDir,
@@ -1028,8 +1031,8 @@ class DownloadEngine {
         expectedDurationMs: expectedDurationMs,
       );
 
-      for (final temp in [videoTemp, audioTemp, ...decTempPaths]) {
-        if (temp == null || temp == muxOutPath) continue;
+      for (final temp in decTempPaths) {
+        if (temp == muxOutPath) continue;
         await _discardFile(temp);
       }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -86,6 +87,7 @@ class AuthService extends ChangeNotifier {
   // Trakt
   static const _keyTraktAccessToken = 'trakt_access_token';
   static const _keyTraktRefreshToken = 'trakt_refresh_token';
+  static const _keyTraktTokenObtainedAt = 'trakt_token_obtained_at';
   static const _keyTraktUsername = 'trakt_username';
   static const _keyTraktUserSlug = 'trakt_user_slug';
   static const _keyTraktAvatarUrl = 'trakt_avatar_url';
@@ -225,6 +227,74 @@ class AuthService extends ChangeNotifier {
       hasDismissedTraktPrompt: hasDismissedTraktPrompt,
     );
     notifyListeners();
+
+    // Trakt access tokens expire ~24h after issue; refresh proactively so the
+    // first sync of the session already carries a valid token.
+    if (isTraktConnected) {
+      unawaited(ensureTraktAccessToken());
+    }
+  }
+
+  // ─── Trakt token refresh ────────────────────────────────────────────────
+  // Trakt access tokens live ~24h and refresh tokens are single-use. Every
+  // API call must go through [ensureTraktAccessToken] so an expired token is
+  // exchanged before use instead of silently 401ing until the user re-links.
+
+  static const Duration _traktTokenRefreshAfter = Duration(hours: 20);
+  static const Duration _traktRefreshRetryAfter = Duration(minutes: 5);
+
+  DateTime? _lastTraktRefreshAttempt;
+  Future<String?>? _traktRefreshInFlight;
+
+  /// Returns a usable Trakt access token, refreshing it first when the stored
+  /// token is older than [_traktTokenRefreshAfter]. Falls back to the stored
+  /// token when no refresh token exists or the refresh fails.
+  Future<String?> ensureTraktAccessToken() async {
+    final token = _state.traktAccessToken;
+    if (token == null) return null;
+    final refreshToken = await _readTolerant(_keyTraktRefreshToken);
+    if (refreshToken == null || refreshToken.isEmpty) return token;
+
+    final obtainedAt =
+        int.tryParse(await _readTolerant(_keyTraktTokenObtainedAt) ?? '') ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (obtainedAt > 0 &&
+        now - obtainedAt < _traktTokenRefreshAfter.inMilliseconds) {
+      return token;
+    }
+    final lastAttempt = _lastTraktRefreshAttempt;
+    if (lastAttempt != null &&
+        now - lastAttempt.millisecondsSinceEpoch <
+            _traktRefreshRetryAfter.inMilliseconds) {
+      return token;
+    }
+
+    _lastTraktRefreshAttempt = DateTime.now();
+    _traktRefreshInFlight ??= _refreshTraktSession(refreshToken)
+        .whenComplete(() => _traktRefreshInFlight = null);
+    return _traktRefreshInFlight;
+  }
+
+  Future<String?> _refreshTraktSession(String refreshToken) async {
+    try {
+      final tokens = await TraktService.refreshAccessToken(refreshToken);
+      final access = tokens['access_token'] as String?;
+      if (access == null || access.isEmpty) return _state.traktAccessToken;
+      // Refresh tokens rotate: always persist the new one.
+      final refresh = tokens['refresh_token'] as String? ?? refreshToken;
+      await _storage.write(key: _keyTraktAccessToken, value: access);
+      await _storage.write(key: _keyTraktRefreshToken, value: refresh);
+      await _storage.write(
+        key: _keyTraktTokenObtainedAt,
+        value: DateTime.now().millisecondsSinceEpoch.toString(),
+      );
+      _state = _state.copyWith(traktAccessToken: access);
+      notifyListeners();
+      return access;
+    } catch (e) {
+      debugPrint('Trakt token refresh failed: $e');
+      return _state.traktAccessToken;
+    }
   }
 
   // ─── Guest Mode Methods ──────────────────────────────────────────────────
@@ -370,6 +440,10 @@ class AuthService extends ChangeNotifier {
           // Persist
           await _storage.write(key: _keyTraktAccessToken, value: accessToken);
           await _storage.write(key: _keyTraktRefreshToken, value: refreshToken);
+          await _storage.write(
+            key: _keyTraktTokenObtainedAt,
+            value: DateTime.now().millisecondsSinceEpoch.toString(),
+          );
           await _storage.write(key: _keyTraktUsername, value: username);
           await _storage.write(key: _keyTraktUserSlug, value: slug);
           await _storage.write(key: _keyTraktAvatarUrl, value: avatarUrl);

@@ -837,7 +837,28 @@ class MainActivity : FlutterFragmentActivity() {
             throw IllegalArgumentException("The MP4 source file is missing or empty.")
         }
 
-        fun copyTo(output: java.io.OutputStream) {
+        val expectedBytes = if (sourceFile != null) {
+            sourceFile.length()
+        } else {
+            var size = -1L
+            try {
+                contentResolver.query(
+                    sourceUri,
+                    arrayOf(android.provider.OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                        size = cursor.getLong(0)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            size
+        }
+
+        fun copyTo(output: java.io.OutputStream): Long {
             val input = if (sourceUri.scheme == "content") {
                 contentResolver.openInputStream(sourceUri)
                     ?: throw IllegalStateException("Could not open the MP4 source.")
@@ -847,13 +868,24 @@ class MainActivity : FlutterFragmentActivity() {
             input.use { stream ->
                 output.use { out ->
                     val buffer = ByteArray(128 * 1024)
+                    var total = 0L
                     while (true) {
                         val read = stream.read(buffer)
                         if (read < 0) break
                         out.write(buffer, 0, read)
+                        total += read
                     }
                     out.flush()
+                    return total
                 }
+            }
+        }
+
+        fun verifyCopied(written: Long) {
+            if (expectedBytes > 0L && written != expectedBytes) {
+                throw java.io.IOException(
+                    "MP4 export truncated: wrote $written of $expectedBytes bytes."
+                )
             }
         }
 
@@ -875,7 +907,7 @@ class MainActivity : FlutterFragmentActivity() {
             try {
                 val output = contentResolver.openOutputStream(uri, "w")
                     ?: throw IllegalStateException("Could not write the MP4 export.")
-                copyTo(output)
+                verifyCopied(copyTo(output))
                 val ready = ContentValues().apply {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
@@ -906,7 +938,12 @@ class MainActivity : FlutterFragmentActivity() {
             target = File(downloadsDir, "${fileName.removeSuffix(".mp4")} ($suffix).mp4")
             suffix++
         }
-        target.outputStream().use(::copyTo)
+        try {
+            verifyCopied(target.outputStream().use { copyTo(it) })
+        } catch (e: Exception) {
+            target.delete()
+            throw e
+        }
         return Uri.fromFile(target)
     }
 

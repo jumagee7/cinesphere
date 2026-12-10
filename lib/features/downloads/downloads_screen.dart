@@ -703,6 +703,15 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     );
     if (confirmed != true || !mounted) return;
 
+    if (delivery.isSegmentedDownload(item)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Remuxing to MP4 — large files can take several minutes.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
     setState(() => _exportingDownloads.add(item.id));
     try {
       final result = await delivery.exportDownloadAsMp4(
@@ -1023,20 +1032,40 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
           'Remove this download and free its storage?',
           style: AppTheme.metadata.copyWith(color: AppColors.onSurfaceVariant),
         ),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: Text('Cancel',
-                style:
-                    AppTheme.badge.copyWith(color: AppColors.onSurfaceVariant)),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(96, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+            ),
+            child: Text(
+              'Cancel',
+              style: AppTheme.metadata.copyWith(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: AppColors.onSurfaceVariant,
+              ),
+            ),
           ),
           TextButton(
             onPressed: () {
               Navigator.pop(context);
               delivery.delete(item.id);
             },
-            child: Text('Delete',
-                style: AppTheme.badge.copyWith(color: AppColors.secondary)),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(96, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+            ),
+            child: Text(
+              'Delete',
+              style: AppTheme.metadata.copyWith(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: AppColors.error,
+              ),
+            ),
           ),
         ],
       ),

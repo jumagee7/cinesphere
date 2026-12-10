@@ -103,8 +103,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final auth = context.read<AuthService>();
     final settings = context.read<SettingsService>();
+    final library = context.read<LibraryService>();
+    final token = await auth.ensureTraktAccessToken();
+    if (!mounted) return;
     if (!auth.isLoggedIn ||
-        auth.accessToken == null ||
+        token == null ||
         !(settings.syncWatchHistory || settings.syncWatchlist)) {
       if (showFeedback) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -120,8 +123,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _traktSyncing = true;
     if (showFeedback && mounted) setState(() {});
     try {
-      final success = await context.read<LibraryService>().syncFromTrakt(
-            auth.accessToken!,
+      final success = await library.syncFromTrakt(
+            token,
             history: settings.syncWatchHistory,
             watchlist: settings.syncWatchlist,
           );

@@ -513,10 +513,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // ─── Trakt ────────────────────────────────────────────────────────────────
 
   Future<void> _syncTraktNow(BuildContext context) async {
-    final token = context.read<AuthService>().accessToken;
+    final auth = context.read<AuthService>();
     final settings = context.read<SettingsService>();
     final library = context.read<LibraryService>();
     final messenger = ScaffoldMessenger.of(context);
+    final token = await auth.ensureTraktAccessToken();
     if (token == null) return;
     messenger.showSnackBar(
       const SnackBar(content: Text('Syncing with Trakt…')),

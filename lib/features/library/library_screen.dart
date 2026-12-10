@@ -42,14 +42,18 @@ class _LibraryScreenState extends State<LibraryScreen>
     super.initState();
     _tabController = TabController(length: _LibTab.values.length, vsync: this);
     _tabController.addListener(() => setState(() {}));
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
       final auth = context.read<AuthService>();
       final settings = context.read<SettingsService>();
+      final library = context.read<LibraryService>();
+      final token = await auth.ensureTraktAccessToken();
+      if (!mounted) return;
       if (auth.isLoggedIn &&
-          auth.accessToken != null &&
+          token != null &&
           (settings.syncWatchHistory || settings.syncWatchlist)) {
-        context.read<LibraryService>().syncFromTrakt(
-              auth.accessToken!,
+        library.syncFromTrakt(
+              token,
               history: settings.syncWatchHistory,
               watchlist: settings.syncWatchlist,
             );

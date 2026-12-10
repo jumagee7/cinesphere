@@ -153,6 +153,26 @@ class TraktService {
     throw Exception('Token poll failed: ${res.statusCode}');
   }
 
+  /// Exchanges a refresh token for a new access token. Trakt access tokens
+  /// expire after ~24h; refresh tokens are single-use, so the response carries
+  /// a NEW refresh_token that must replace the stored one.
+  static Future<Map<String, dynamic>> refreshAccessToken(
+      String refreshToken) async {
+    final res = await http.post(
+      Uri.parse(_tokenUrl),
+      headers: _headers,
+      body: jsonEncode({
+        'grant_type': 'refresh_token',
+        'refresh_token': refreshToken,
+        'client_id': clientId,
+      }),
+    );
+    if (res.statusCode == 200) {
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    }
+    throw Exception('Trakt token refresh failed: ${res.statusCode} ${res.body}');
+  }
+
   /// Revoke an access token on sign-out. Client-ID only — no secret.
   static Future<void> revokeToken(String token) async {
     await http.post(

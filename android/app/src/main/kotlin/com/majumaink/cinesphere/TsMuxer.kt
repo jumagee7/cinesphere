@@ -240,6 +240,7 @@ object TsMuxer {
             val info = MediaCodec.BufferInfo()
 
             var videoSamples = 0
+            var videoSegsWritten = 0
             var videoOffsetUs = 0L
             var videoLastPts = -1L
             var videoFirstBase: Long? = null
@@ -263,6 +264,7 @@ object TsMuxer {
                         initialFrameStepUs = videoStepUs
                     )
                     videoSamples += res.samples
+                    if (res.samples > 0) videoSegsWritten++
                     videoOffsetUs = res.offsetUs
                     videoLastPts = res.lastPtsUs
                     videoFirstBase = res.firstRawPtsUs
@@ -273,6 +275,17 @@ object TsMuxer {
                 } finally {
                     list.forEach { try { it.release() } catch (_: Exception) {} }
                 }
+            }
+
+            // Reject silently truncated output: if too many segments failed to
+            // yield video samples the MP4 would be missing chunks even when the
+            // duration check still passes.
+            if (videoSegsWritten * 10 < videoSegments.size * 9) {
+                Log.w(
+                    TAG,
+                    "muxSegmentLists coverage too low ($videoSegsWritten/${videoSegments.size} segments)"
+                )
+                return false
             }
 
             val maxAudioPtsUs = if (videoLastPts > 0) videoLastPts + 2_000_000L else null

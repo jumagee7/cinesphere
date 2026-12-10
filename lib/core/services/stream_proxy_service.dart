@@ -582,16 +582,63 @@ class StreamProxyService {
     }
 
     if (lower.endsWith('.ts')) {
-      final rawBytes = Uint8List.fromList(await targetFile.readAsBytes());
-      final cleanBytes = _localEncryptedTsPaths
+      // Stream from disk instead of buffering the whole segment: ExoPlayer
+      // prefetches several segments at once and readAsBytes() per request
+      // spikes memory enough to stall the UI on low-end devices. Only the
+      // small head is read to locate the MPEG-TS sync offset.
+      final stripOffset = _localEncryptedTsPaths
               .contains(targetFile.absolute.path.toLowerCase())
-          ? rawBytes
-          : DownloadEngine.stripLeadingNonTsSync(rawBytes);
-      await _serveBytesWithRange(req, cleanBytes, 'video/mp2t');
+          ? 0
+          : await _localTsStripOffset(targetFile);
+      await _serveFileWithRange(req, targetFile, 'video/mp2t',
+          startOffset: stripOffset);
       return;
     }
 
     await _serveFileWithRange(req, targetFile, _localMimeType(lower));
+  }
+
+  /// Byte offset where the MPEG-TS stream effectively starts — mirrors
+  /// [DownloadEngine.stripLeadingNonTsSync] but reads only the head of the
+  /// file. Scans at most 64 KiB + one TS packet, matching the strip window.
+  Future<int> _localTsStripOffset(File file) async {
+    final length = await file.length();
+    if (length < 8) return 0;
+    const headSize = 65536 + 188 + 8;
+    final want = length < headSize ? length : headSize;
+    final raf = await file.open();
+    try {
+      final head = BytesBuilder(copy: false);
+      var read = 0;
+      while (read < want) {
+        final chunk = await raf.read(want - read);
+        if (chunk.isEmpty) break;
+        head.add(chunk);
+        read += chunk.length;
+      }
+      final bytes = head.takeBytes();
+      final available = bytes.length;
+      if (available < 8 || bytes[0] == 0x47) return 0;
+      // Preserve ISO BMFF (fMP4) boxes such as ftyp / styp / moof / sidx
+      final box = String.fromCharCodes(bytes.sublist(4, 8));
+      if (box == 'ftyp' || box == 'styp' || box == 'moof' || box == 'sidx') {
+        return 0;
+      }
+      // Only trust the scan window when the whole file fit in the head read;
+      // otherwise bound it the same way stripLeadingNonTsSync does.
+      final scanEnd = available < length
+          ? 65536
+          : (available - 1 < 65536 ? available - 1 : 65536);
+      for (var i = 1; i < scanEnd; i++) {
+        if (bytes[i] == 0x47 &&
+            (i + 188 >= available || bytes[i + 188] == 0x47)) {
+          return i;
+        }
+      }
+      return 0;
+    } finally {
+      await raf.close();
+    }
   }
 
   Future<Set<String>> _encryptedLocalTsPaths(Directory root) async {
@@ -708,59 +755,26 @@ class StreamProxyService {
     return (start: start, end: end);
   }
 
-  Future<void> _serveBytesWithRange(
-    HttpRequest req,
-    Uint8List bytes,
-    String mimeType,
-  ) async {
-    final total = bytes.length;
-    final rangeHeader = req.headers.value('range');
-    req.response.headers
-      ..set('access-control-allow-origin', '*')
-      ..set('accept-ranges', 'bytes')
-      ..set('content-type', mimeType);
-
-    if (rangeHeader != null && total > 0) {
-      final range = _parseRange(rangeHeader, total);
-      if (range == null) {
-        req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        req.response.headers.set('content-range', 'bytes */$total');
-        await req.response.close();
-        return;
-      }
-      final slice = bytes.sublist(range.start, range.end + 1);
-      req.response.statusCode = HttpStatus.partialContent;
-      req.response.headers
-        ..set('content-range', 'bytes ${range.start}-${range.end}/$total')
-        ..set('content-length', slice.length.toString());
-      if (req.method != 'HEAD') {
-        req.response.add(slice);
-      }
-      await req.response.close();
-      return;
-    }
-
-    req.response.statusCode = HttpStatus.ok;
-    req.response.headers.set('content-length', total.toString());
-    if (req.method != 'HEAD') {
-      req.response.add(bytes);
-    }
-    await req.response.close();
-  }
-
   Future<void> _serveFileWithRange(
     HttpRequest req,
     File file,
-    String mimeType,
-  ) async {
-    final total = await file.length();
+    String mimeType, {
+    int startOffset = 0,
+  }) async {
+    final fileLength = await file.length();
+    final total = fileLength - startOffset;
+    if (total <= 0) {
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+      return;
+    }
     final rangeHeader = req.headers.value('range');
     req.response.headers
       ..set('access-control-allow-origin', '*')
       ..set('accept-ranges', 'bytes')
       ..set('content-type', mimeType);
 
-    if (rangeHeader != null && total > 0) {
+    if (rangeHeader != null) {
       final range = _parseRange(rangeHeader, total);
       if (range == null) {
         req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
@@ -774,7 +788,10 @@ class StreamProxyService {
         ..set('content-range', 'bytes ${range.start}-${range.end}/$total')
         ..set('content-length', len.toString());
       if (req.method != 'HEAD') {
-        await req.response.addStream(file.openRead(range.start, range.end + 1));
+        await req.response.addStream(file.openRead(
+          startOffset + range.start,
+          startOffset + range.end + 1,
+        ));
       }
       await req.response.close();
       return;
@@ -783,7 +800,7 @@ class StreamProxyService {
     req.response.statusCode = HttpStatus.ok;
     req.response.headers.set('content-length', total.toString());
     if (req.method != 'HEAD') {
-      await req.response.addStream(file.openRead());
+      await req.response.addStream(file.openRead(startOffset));
     }
     await req.response.close();
   }

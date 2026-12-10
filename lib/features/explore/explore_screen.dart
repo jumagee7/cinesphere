@@ -584,7 +584,13 @@ class _ExploreScreenState extends State<ExploreScreen>
                         (_) => _maybeLoadMore(),
                       );
                     }
-                    return _SearchResultCard(movie: movies[i]);
+                    return _SearchResultCard(
+                      movie: movies[i],
+                      onOpen: () {
+                        final q = _query.trim();
+                        if (q.isNotEmpty) unawaited(_rememberSearch(q));
+                      },
+                    );
                   },
                   childCount: movies.length,
                 ),
@@ -875,12 +881,14 @@ class _GenreCard extends StatelessWidget {
 
 class _SearchResultCard extends StatelessWidget {
   final Movie movie;
-  const _SearchResultCard({required this.movie});
+  final VoidCallback? onOpen;
+  const _SearchResultCard({required this.movie, this.onOpen});
 
   @override
   Widget build(BuildContext context) {
     void open() {
       HapticFeedback.selectionClick();
+      onOpen?.call();
       context.read<LibraryService>().addToHistory(movie);
       Navigator.push(
         context,
