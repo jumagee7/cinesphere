@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../core/theme/app_colors.dart';
 
@@ -32,15 +33,15 @@ class CineSpinner extends StatefulWidget {
   State<CineSpinner> createState() => _CineSpinnerState();
 }
 
-class _CineSpinnerState extends State<CineSpinner>
-    with SingleTickerProviderStateMixin {
+class _CineSpinnerState extends State<CineSpinner> {
   late final AnimationController _controller;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
-      vsync: this,
+      // A loading indicator must keep animating when a host mutes tickers.
+      vsync: const _AlwaysActiveTickerProvider(),
       duration: widget.duration,
     )..repeat();
   }
@@ -158,4 +159,11 @@ class _ArcPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ArcPainter oldDelegate) =>
       color != oldDelegate.color || strokeWidth != oldDelegate.strokeWidth;
+}
+
+class _AlwaysActiveTickerProvider implements TickerProvider {
+  const _AlwaysActiveTickerProvider();
+
+  @override
+  Ticker createTicker(TickerCallback onTick) => Ticker(onTick);
 }

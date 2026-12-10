@@ -217,6 +217,20 @@ void main() {
 
       expect(find.text('Loading video…'), findsOneWidget);
       expect(find.byType(CineSpinner), findsOneWidget);
+      final spinnerRotation = find.descendant(
+        of: find.byType(CineSpinner),
+        matching: find.byType(RotationTransition),
+      );
+      final initialTurns = tester
+          .widget<RotationTransition>(spinnerRotation)
+          .turns
+          .value;
+      await tester.pump(const Duration(milliseconds: 300));
+      final loadingTurns = tester
+          .widget<RotationTransition>(spinnerRotation)
+          .turns
+          .value;
+      expect(loadingTurns, isNot(initialTurns));
 
       await settle(tester);
       expect(find.text('Loading video…'), findsNothing);

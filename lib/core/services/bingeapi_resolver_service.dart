@@ -235,6 +235,49 @@ class BingeApiResolverService {
     return match == null ? null : validHeight(int.tryParse(match.group(1)!));
   }
 
+  @visibleForTesting
+  static Future<ResolvedStream?> firstUsableInPriorityOrder(
+    List<Future<ResolvedStream?> Function()> probes, {
+    void Function()? onWinner,
+  }) {
+    if (probes.isEmpty) return Future.value(null);
+
+    final completer = Completer<ResolvedStream?>();
+    final results = List<ResolvedStream?>.filled(probes.length, null);
+    final completed = List<bool>.filled(probes.length, false);
+
+    void completeFirstAvailable() {
+      for (var i = 0; i < probes.length; i++) {
+        if (!completed[i]) return;
+        final stream = results[i];
+        if (stream != null) {
+          if (!completer.isCompleted) {
+            onWinner?.call();
+            completer.complete(stream);
+          }
+          return;
+        }
+      }
+      if (!completer.isCompleted) completer.complete(null);
+    }
+
+    for (var i = 0; i < probes.length; i++) {
+      Future<ResolvedStream?>.sync(probes[i]).then(
+        (stream) {
+          results[i] = stream;
+          completed[i] = true;
+          completeFirstAvailable();
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          _log('Server probe failed: $error', level: LogLevel.warning);
+          completed[i] = true;
+          completeFirstAvailable();
+        },
+      );
+    }
+    return completer.future;
+  }
+
   /// Resolves a playable HLS stream from BingeAPI for [tmdbId].
   static Future<ResolvedStream?> resolve({
     required int tmdbId,
@@ -555,6 +598,11 @@ class BingeApiResolverService {
         ResolvedStream? stream;
         if (!forDownload && quality == VideoQuality.auto) {
           stream = await probeFirstAvailable(wave);
+        } else if (!forDownload) {
+          stream = await firstUsableInPriorityOrder(
+            wave.map((server) => () => probeServer(server)).toList(),
+            onWinner: () => closingAfterWinner = true,
+          );
         } else {
           final results = await Future.wait(wave.map(probeServer));
           for (final result in results) {

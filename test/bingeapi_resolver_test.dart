@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -145,6 +146,38 @@ void main() {
       '720p server',
       'unknown server',
     ]);
+  });
+
+  test('fixed-quality playback returns the first usable server by priority',
+      () async {
+    final highestPriority = Completer<ResolvedStream?>();
+    final lowerPriority = Completer<ResolvedStream?>();
+    const lowerStream = ResolvedStream(url: 'https://media.example/lower.m3u8');
+
+    final result = BingeApiResolverService.firstUsableInPriorityOrder([
+      () => highestPriority.future,
+      () => lowerPriority.future,
+    ]);
+
+    lowerPriority.complete(lowerStream);
+    await Future<void>.delayed(Duration.zero);
+    highestPriority.complete(null);
+    expect(await result, same(lowerStream));
+  });
+
+  test('fixed-quality playback does not wait for lower-priority probes',
+      () async {
+    final lowerPriority = Completer<ResolvedStream?>();
+    const preferredStream =
+        ResolvedStream(url: 'https://media.example/preferred.m3u8');
+
+    final result = BingeApiResolverService.firstUsableInPriorityOrder([
+      () async => preferredStream,
+      () => lowerPriority.future,
+    ]);
+
+    expect(await result, same(preferredStream));
+    lowerPriority.complete(null);
   });
 
   test('camera-copy detection uses explicit release metadata, not resolution',
