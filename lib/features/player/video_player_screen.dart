@@ -28,6 +28,7 @@ import '../../core/services/trakt_service.dart';
 import '../../core/services/video_service.dart';
 import '../../core/services/stream_proxy_service.dart';
 import '../../core/services/diagnostic_service.dart';
+import '../../core/services/intro_times_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/tv_focus.dart';
@@ -333,6 +334,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _showSkipIntro = false;
   final ValueNotifier<bool> _skipIntroVisibilityNotifier = ValueNotifier(false);
   bool _skipIntroDismissed = false;
+  EpisodeSegments? _introSegments;
+  String? _introSegmentsKey;
   bool _autoIntroSkipped = false;
   bool _showNextEpisode = false;
   int _nextEpisodeCountdown = _kNextEpisodeCountdownSeconds;
@@ -1619,6 +1622,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } catch (_) {}
 
     _setupInitialSubtitles();
+    _ensureIntroSegments();
 
     _bindDeviceVolume();
     _initController();
@@ -2231,18 +2235,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final posMs = pos.inMilliseconds;
       final durMs = dur.inMilliseconds;
 
-      // ── Skip Intro (first 90 s of TV episode content) ─────────────────────
-      // The switch auto-skips once per episode; the button stays available
-      // when it is off (or when the seek already happened).
+      // ── Skip Intro ──────────────────────────────────────────────────────
+      // Prefers crowdsourced IntroDB timestamps; falls back to the first
+      // 90 s of TV episode content when no data exists for the episode.
       final isTvShow = widget.movie.isTV || widget.season != null;
       if (isTvShow && !widget.isTrailer) {
-        final inIntroWindow = posMs >= 5000 && posMs < 90000 && durMs > 180000;
+        final intro = _introSegments?.intro;
+        final introUsable = intro != null &&
+            intro.endMs > intro.startMs &&
+            intro.endMs <= durMs;
+        final inIntroWindow = introUsable
+            ? posMs >= intro.startMs - 1500 && posMs < intro.endMs
+            : posMs >= 5000 && posMs < 90000 && durMs > 180000;
+        final introPassed = introUsable ? posMs >= intro.startMs : true;
         if (inIntroWindow &&
             settings.skipIntro &&
             !_autoIntroSkipped &&
-            !_skipIntroDismissed) {
+            !_skipIntroDismissed &&
+            introPassed) {
           _autoIntroSkipped = true;
-          c.seekTo(const Duration(seconds: 90));
+          c.seekTo(Duration(
+              milliseconds: introUsable ? intro.endMs : 90000));
         }
         final showButton =
             inIntroWindow && !_skipIntroDismissed && !_autoIntroSkipped;
@@ -2251,10 +2264,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _setSkipIntroVisible(false);
       }
 
-      // ── Auto-next episode countdown (ending detection: last 35 s or credits) ───────────
+      // ── Auto-next episode countdown ─────────────────────────────────────
+      // With IntroDB data the popup appears just before the outro/credits;
+      // otherwise fall back to the last 35 s (or final 1.5% of long videos).
       final remainingMs = durMs - posMs;
-      final isEnding = (remainingMs <= 35000 && remainingMs > 0) ||
-          (durMs > 600000 && posMs >= (durMs * 0.985));
+      final outroStartMs = _introSegments?.outro?.startMs;
+      final outroUsable =
+          outroStartMs != null && outroStartMs > 0 && outroStartMs < durMs;
+      final isEnding = outroUsable
+          ? (posMs >= outroStartMs - 4000 || remainingMs <= 10000)
+          : (remainingMs <= 35000 && remainingMs > 0) ||
+              (durMs > 600000 && posMs >= (durMs * 0.985));
 
       // ── Background Preload & Auto-Download Next Episode at 60% mark ─────────
       if (!widget.downloadPlayback &&
@@ -2725,9 +2745,47 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _showControls();
   }
 
+  /// Loads crowdsourced intro/outro timestamps (IntroDB) for the episode
+  /// currently loaded. Keyed on imdbId + season + episode so a source swap to
+  /// a different episode refetches while same-episode quality switches reuse
+  /// the cache. Falls back to the built-in heuristics when unavailable.
+  void _ensureIntroSegments() {
+    final isTv = widget.movie.isTV || widget.season != null;
+    if (!isTv || widget.isTrailer) {
+      _introSegmentsKey = null;
+      _introSegments = null;
+      return;
+    }
+    final imdbId = widget.movie.imdbId;
+    final season = _seasonNumber;
+    final episode = _episodeNumber;
+    final key = (imdbId == null || season == null || episode == null)
+        ? null
+        : '$imdbId|$season|$episode';
+    if (key == _introSegmentsKey) return;
+    _introSegmentsKey = key;
+    _introSegments = null;
+    if (key == null) return;
+    unawaited(IntroTimesService.segmentsFor(
+      imdbId: imdbId,
+      season: season,
+      episode: episode,
+    ).then((segments) {
+      if (!mounted || _introSegmentsKey != key) return;
+      _introSegments = segments;
+    }));
+  }
+
   void _skipIntro() {
     HapticFeedback.selectionClick();
-    _controller?.seekTo(const Duration(seconds: 90));
+    final introEnd = _introSegments?.intro?.endMs;
+    final durationMs = _controller?.value.duration.inMilliseconds ?? 0;
+    final safeEnd = introEnd != null && introEnd <= durationMs
+        ? introEnd
+        : null;
+    _controller?.seekTo(safeEnd != null
+        ? Duration(milliseconds: safeEnd)
+        : const Duration(seconds: 90));
     _setSkipIntroVisible(false);
     _skipIntroDismissed = true;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -4102,6 +4160,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _setSkipIntroVisible(false);
     _skipIntroDismissed = false;
     _autoIntroSkipped = false;
+    _ensureIntroSegments();
     _setNextEpisodeVisible(false);
     _nextEpisodeCountdown = _kNextEpisodeCountdownSeconds;
     _nextEpisodeCountdownNotifier.value = _nextEpisodeCountdown;
