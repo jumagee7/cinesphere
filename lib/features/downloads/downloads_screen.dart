@@ -610,10 +610,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               item.status == DownloadStatus.pending
           ? () => delivery.pause(item.id)
           : null,
-      onResume: item.status == DownloadStatus.paused ||
-              item.status == DownloadStatus.failed
+      onResume: item.status == DownloadStatus.paused
           ? () => delivery.resume(item.id)
-          : null,
+          : item.status == DownloadStatus.failed
+              ? () => delivery.retry(item.id)
+              : null,
       onCancel: () => _confirmDelete(delivery, item),
     );
   }
@@ -1227,7 +1228,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '${delivery.segmentedDownloadCount} download(s) saved as segments',
+                            '${delivery.segmentedDownloadCount} download(s) kept as HLS segments',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: AppTheme.metadata.copyWith(
@@ -1236,7 +1237,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                             ),
                           ),
                           Text(
-                            'HLS is kept for in-app playback. Export MP4 per item when needed.',
+                            'These couldn\u2019t be remuxed to MP4 on this device, so they play offline in-app as-is.',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: AppTheme.metadata.copyWith(
@@ -1498,6 +1499,7 @@ class _DownloadItemCard extends StatelessWidget {
     final isPending = item.status == DownloadStatus.pending;
     final isPaused = item.status == DownloadStatus.paused;
     final isFailed = item.status == DownloadStatus.failed;
+    final isConverting = item.status == DownloadStatus.converting;
     final isComplete = item.isComplete;
     final isWatched = isComplete &&
         watchProgress != null &&
@@ -1606,7 +1608,28 @@ class _DownloadItemCard extends StatelessWidget {
                               style: AppTheme.metadata.copyWith(fontSize: 11),
                             ),
                             const SizedBox(height: 6),
-                            if (isDownloading || isPending || isPaused) ...[
+                            if (isConverting) ...[
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(4),
+                                child: const LinearProgressIndicator(
+                                  minHeight: 4,
+                                  backgroundColor:
+                                      AppColors.surfaceContainerHighest,
+                                  valueColor: AlwaysStoppedAnimation(
+                                      AppColors.secondary),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Converting to MP4…',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTheme.metadata.copyWith(
+                                  fontSize: 10,
+                                  color: AppColors.primaryLight,
+                                ),
+                              ),
+                            ] else if (isDownloading || isPending || isPaused) ...[
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(4),
                                 child: LinearProgressIndicator(
@@ -1780,6 +1803,26 @@ class _DownloadItemCard extends StatelessWidget {
                     onPressed: onDelete,
                     tooltip: 'Delete download',
                   ),
+              ] else if (isConverting) ...[
+                _action(
+                  icon: const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor:
+                          AlwaysStoppedAnimation(AppColors.primaryLight),
+                    ),
+                  ),
+                  onPressed: null,
+                  tooltip: 'Converting to MP4…',
+                ),
+                _action(
+                  icon: const Icon(Icons.close_rounded,
+                      color: AppColors.onSurfaceVariant, size: 20),
+                  onPressed: onCancel,
+                  tooltip: 'Cancel conversion',
+                ),
               ] else if (isPaused || isFailed) ...[
                 _action(
                   icon: const Icon(Icons.play_arrow_rounded,
@@ -1816,7 +1859,7 @@ class _DownloadItemCard extends StatelessWidget {
 
   /// An action button wearing the card focus ring.
   Widget _action({
-    required Icon icon,
+    required Widget icon,
     required VoidCallback? onPressed,
     required String tooltip,
   }) =>

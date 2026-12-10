@@ -57,7 +57,16 @@ class PlayableSource {
 }
 
 /// Lifecycle status of an offline download.
-enum DownloadStatus { pending, downloading, paused, completed, failed }
+enum DownloadStatus {
+  pending,
+  downloading,
+  paused,
+  completed,
+  failed,
+  // Folding the staged HLS segments into a single MP4 after the bytes are
+  // fully downloaded. Appended last so persisted status indices stay stable.
+  converting,
+}
 
 /// Represents an item in the offline download queue.
 class DownloadItem {
@@ -544,7 +553,7 @@ class MediaDeliveryService extends ChangeNotifier {
 
       var sourceDeleted = false;
       if (deleteAfterExport) {
-        sourceDeleted = await _deleteFromDisk(id);
+        sourceDeleted = await _deleteFromDisk(id, item);
         if (sourceDeleted) {
           _downloads.removeWhere((download) => download.id == id);
           await _save();
@@ -974,10 +983,42 @@ class MediaDeliveryService extends ChangeNotifier {
       showNotification: _settings.notifyDownloads,
     );
     if (savedPath.isNotEmpty) {
-      await _persistDownloadPath(id, savedPath);
+      // Fold the staged HLS folder into a single MP4 so the download is one
+      // smaller, directly playable file. Falls back to the staged playlist
+      // when folding isn't supported (non-Android) or fails.
+      var finalPath = savedPath;
+      if (savedPath.toLowerCase().endsWith('.m3u8')) {
+        // Surface the (potentially slow) remux as its own status so the UI can
+        // show "Converting…" instead of a frozen 100% download.
+        final beforeFold = _byId(id);
+        if (beforeFold != null && beforeFold.status != DownloadStatus.paused) {
+          _updateItem(
+            id,
+            beforeFold.copyWith(
+              status: DownloadStatus.converting,
+              progress: 1.0,
+              speed: null,
+            ),
+          );
+        }
+        final folded = await DownloadEngine.convertSegmentedDownloadToMp4(
+          playlistPath: savedPath,
+          id: id,
+          title: item.title,
+          seriesName: item.seriesName,
+          season: item.season,
+          episode: item.episode,
+          episodeTitle: item.episodeTitle,
+          storageTarget: _storageTarget,
+        );
+        if (folded != null && folded.isNotEmpty) {
+          finalPath = folded;
+        }
+      }
+      await _persistDownloadPath(id, finalPath);
       // The transfer reports bytes pulled, but the file on disk is what the
       // user sees; a folded MP4 also drops the segment overhead.
-      final bytes = await DownloadEngine.savedMediaBytes(savedPath);
+      final bytes = await DownloadEngine.savedMediaBytes(finalPath);
       final current = _byId(id);
       if (current != null && bytes > 0) {
         _updateItem(
@@ -1037,17 +1078,21 @@ class MediaDeliveryService extends ChangeNotifier {
   }
 
   void delete(String id) {
+    final item = _byId(id);
     cancel(id);
-    unawaited(_deleteFromDisk(id).then<void>((_) {}));
+    unawaited(_deleteFromDisk(id, item).then<void>((_) {}));
   }
 
-  Future<bool> _deleteFromDisk(String id) async {
+  /// Removes a download's bytes from disk. The recorded path is deleted when
+  /// one exists; [item] additionally lets a cancelled in-flight transfer purge
+  /// its staging folder and partial files, which never had a path persisted.
+  Future<bool> _deleteFromDisk(String id, [DownloadItem? item]) async {
     final savedPath = _prefs?.getString('dl_path_$id');
-    if (savedPath == null || savedPath.isEmpty) return true;
+    var ok = true;
     try {
-      if (!kIsWeb) {
+      if (!kIsWeb && savedPath != null && savedPath.isNotEmpty) {
         if (savedPath.startsWith('content://')) {
-          if (!await PlatformMediaChannel.deleteSafUri(savedPath)) return false;
+          if (!await PlatformMediaChannel.deleteSafUri(savedPath)) ok = false;
         } else {
           final f = io.File(savedPath);
           if (f.existsSync()) {
@@ -1065,8 +1110,29 @@ class MediaDeliveryService extends ChangeNotifier {
           }
         }
       }
+      // A transfer cancelled mid-flight never persisted a path, so its staging
+      // folder and partial files would otherwise be orphaned; purge them
+      // deterministically. Best-effort: never fails the delete itself.
+      if (!kIsWeb &&
+          item != null &&
+          (savedPath == null || savedPath.isEmpty)) {
+        try {
+          final purged = await DownloadEngine.purgeDownloadArtifacts(
+            id: id,
+            title: item.title,
+            seriesName: item.seriesName,
+            season: item.season,
+            episode: item.episode,
+            episodeTitle: item.episodeTitle,
+            storageTarget: _storageTarget,
+          );
+          ok = ok && purged;
+        } catch (e) {
+          _dlog('Could not purge download artifacts for "$id": $e');
+        }
+      }
       await _prefs?.remove('dl_path_$id');
-      return true;
+      return ok;
     } catch (e) {
       _dlog('Could not delete downloaded file "$savedPath": $e');
       return false;
@@ -1079,7 +1145,7 @@ class MediaDeliveryService extends ChangeNotifier {
     for (final item in cleared) {
       // The dialog promises freed storage; dropping only the list row would
       // leave every file behind.
-      unawaited(_deleteFromDisk(item.id).then<void>((_) {}));
+      unawaited(_deleteFromDisk(item.id, item).then<void>((_) {}));
     }
     _save();
     notifyListeners();
@@ -1235,8 +1301,10 @@ class MediaDeliveryService extends ChangeNotifier {
         var item = DownloadItem.fromJson(e as Map<String, dynamic>);
         // A transfer that was mid-flight when the process died comes back as
         // pending so the queue picks it up again on this launch. Without this
-        // it would sit in `downloading` forever, with nothing driving it.
-        if (item.status == DownloadStatus.downloading) {
+        // it would sit in `downloading`/`converting` forever, with nothing
+        // driving it.
+        if (item.status == DownloadStatus.downloading ||
+            item.status == DownloadStatus.converting) {
           item = item.copyWith(status: DownloadStatus.pending);
         }
         _downloads.add(item);

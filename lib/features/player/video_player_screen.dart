@@ -146,6 +146,7 @@ class VideoPlayerScreen extends StatefulWidget {
   /// Offline playlist playback (downloads): prev/next stay inside the caller's
   /// list and never fall back to resolving a network stream.
   final bool downloadPlayback;
+
   final VoidCallback? onPlayNext;
   final VoidCallback? onPlayPrevious;
 
@@ -1638,7 +1639,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _showCameraCopyWarning();
       // Log watch history on device for real movie/show objects
       final target = _progressTarget ?? widget.movie;
-      if (target.id.isNotEmpty && target.id != '__standalone__') {
+      if (target.id.isNotEmpty &&
+          target.id != '__standalone__') {
         _libraryService?.addToHistory(target);
       }
     });

@@ -1508,6 +1508,72 @@ class DownloadEngine {
     } catch (_) {}
   }
 
+  /// Deletes every on-disk artifact a download may have produced for [id].
+  ///
+  /// A transfer cancelled or removed mid-flight never had a final path
+  /// persisted, so [savedPath] alone is not enough: the deterministic staging
+  /// folder, the folded `.mp4` and any `.part` leftovers are removed too.
+  /// Paths are per-item (movie title / episode `SxxExx`), so sibling episodes
+  /// and other downloads are never touched.
+  static Future<bool> purgeDownloadArtifacts({
+    required String id,
+    String? title,
+    String? seriesName,
+    int? season,
+    int? episode,
+    String? episodeTitle,
+    String? savedPath,
+    DownloadStorageTarget storageTarget = const DownloadStorageTarget(),
+  }) async {
+    if (kIsWeb) return true;
+    var ok = true;
+    final resolved = await resolveStorageTarget(storageTarget);
+    final targets = <String>{
+      if (savedPath != null && savedPath.isNotEmpty) savedPath,
+      hlsStagingDirIn(
+        resolved.baseDir,
+        id: id,
+        title: title,
+        seriesName: seriesName,
+        season: season,
+        episode: episode,
+        episodeTitle: episodeTitle,
+      ),
+      downloadPathIn(
+        resolved.baseDir,
+        id: id,
+        title: title,
+        seriesName: seriesName,
+        season: season,
+        episode: episode,
+        episodeTitle: episodeTitle,
+      ),
+    };
+
+    for (final path in targets) {
+      if (path.startsWith('content://')) {
+        try {
+          if (!await PlatformMediaChannel.deleteSafUri(path)) ok = false;
+        } catch (_) {
+          ok = false;
+        }
+        continue;
+      }
+      try {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+        final part = File('$path.part');
+        if (await part.exists()) await part.delete();
+        final dir = Directory(path);
+        if (await dir.exists()) await dir.delete(recursive: true);
+      } catch (e) {
+        _dlog('Could not purge download artifact "$path": $e');
+        ok = false;
+      }
+    }
+    return ok;
+  }
+
   /// One dropped request on a CDN edge should cost a few seconds of retry,
   /// not the whole download.
   static const int _segmentAttempts = 3;

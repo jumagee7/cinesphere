@@ -227,8 +227,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Private app storage'), findsOneWidget);
-    expect(find.text('1 download(s) saved as segments'), findsOneWidget);
-    expect(find.textContaining('Export MP4 per item'), findsOneWidget);
+    expect(find.text('1 download(s) kept as HLS segments'), findsOneWidget);
+    expect(find.textContaining('play offline in-app'), findsOneWidget);
     expect(settings.downloadStorageMode, DownloadStorageMode.appFolder);
 
     await tester.tap(find.text('Movies'));
