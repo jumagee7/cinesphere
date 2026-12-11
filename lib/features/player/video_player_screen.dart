@@ -364,6 +364,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   // ── Episodes side panel ─────────────────────────────────────────────────
   bool _showEpisodesPanel = false;
+  bool _isOffline = false;
+  final ScrollController _episodesScrollController = ScrollController();
   final FocusNode _episodesCloseFocusNode =
       FocusNode(debugLabel: 'CinePlayerEpisodesClose');
   final Map<int, FocusNode> _episodeCardFocusNodes = {};
@@ -828,6 +830,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _onConnectivityChanged(List<ConnectivityResult> results) {
     if (!mounted) return;
+    final offline = results.isEmpty ||
+        results.every((r) => r == ConnectivityResult.none);
+    if (offline != _isOffline) {
+      _isOffline = offline;
+      setState(() {});
+    }
     VideoQuality linkQuality;
     if (results.contains(ConnectivityResult.wifi) ||
         results.contains(ConnectivityResult.ethernet)) {
@@ -4487,7 +4495,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted || !_showEpisodesPanel) return;
       if (episodes.isNotEmpty) _probeEpisodeCamFlags(_seasonNumber ?? 1);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focusEpisodesPanel();
+        if (!mounted) return;
+        _focusEpisodesPanel();
+        final visible = _visibleEpisodes();
+        if (visible != null) _scrollEpisodesToCurrent(visible);
       });
     });
   }
@@ -4530,6 +4541,60 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _episodeCardFocusNodes.clear();
     }
     return _seasonEpisodesFuture ??= _fetchSeasonEpisodes();
+  }
+
+  /// Episode card width: quarter of the screen, clamped to the panel's inner
+  /// width (panel is quarter-screen + 48px clamped to 280–420, minus the
+  /// list's 24px padding).
+  double _episodeCardWidth() {
+    final screenW = MediaQuery.sizeOf(context).width;
+    final panelW = (screenW * 0.25 + 48).clamp(280.0, 420.0);
+    return (screenW * 0.25).clamp(0.0, panelW - 24).toDouble();
+  }
+
+  /// Fixed item height for the episode ListView (16:9 card + 10px gap).
+  double get _episodeItemExtent => _episodeCardWidth() * 9 / 16 + 10;
+
+  /// Episode numbers of this season that exist as completed downloads.
+  Set<int> _downloadedEpisodeNumbers(int season) {
+    final delivery = context.read<MediaDeliveryService>();
+    final movieIds = {widget.movie.id, '${widget.movie.tmdbId}'};
+    return {
+      for (final d in delivery.downloads)
+        if (d.isComplete &&
+            d.season == season &&
+            d.episode != null &&
+            movieIds.contains(d.movieId))
+          d.episode!,
+    };
+  }
+
+  /// Episodes to display. While watching a download offline, only episodes
+  /// that exist on disk are offered — anything else would need the network.
+  List<EpisodeItem>? _visibleEpisodes() {
+    final episodes = _seasonEpisodes;
+    if (episodes == null) return null;
+    if (!widget.downloadPlayback || !_isOffline) return episodes;
+    final season = _episodesSeason ?? _seasonNumber ?? 1;
+    final downloaded = _downloadedEpisodeNumbers(season);
+    return episodes
+        .where((e) => downloaded.contains(e.episodeNumber))
+        .toList();
+  }
+
+  void _scrollEpisodesToCurrent(List<EpisodeItem> episodes) {
+    final current = _episodeNumber;
+    if (current == null) return;
+    final index = episodes.indexWhere((e) => e.episodeNumber == current);
+    if (index < 0) return;
+    final controller = _episodesScrollController;
+    if (!controller.hasClients) return;
+    final target = index * _episodeItemExtent;
+    controller.animateTo(
+      target.clamp(0.0, controller.position.maxScrollExtent).toDouble(),
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOut,
+    );
   }
 
   /// TMDB id for episode metadata. Stream movies can arrive without one
@@ -4753,6 +4818,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _nextUpFocusNode.dispose();
     _skipIntroFocusNode.dispose();
     _episodesCloseFocusNode.dispose();
+    _episodesScrollController.dispose();
     for (final node in _episodeCardFocusNodes.values) {
       node.dispose();
     }
@@ -4920,7 +4986,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         },
                       ),
                     if (_error == null && !_inPip) _buildControlsOverlay(),
-                    if (_error == null && !_inPip && _showEpisodesPanel)
+                    if (_error == null && !_inPip && _canBrowseEpisodes)
                       _buildEpisodesPanel(),
                   ],
                 ),
@@ -5991,54 +6057,78 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   // ── Episodes side panel ─────────────────────────────────────────────────
 
-  /// A right-docked panel of square episode cards, opened from the bottom bar.
+  /// A right-docked panel of episode cards, opened from the bottom bar.
+  /// Always mounted (translated off-screen + transparent when closed) so the
+  /// slide/fade runs in both directions; IgnorePointer keeps it inert shut.
   Widget _buildEpisodesPanel() {
     final season = _seasonNumber ?? 1;
+    final open = _showEpisodesPanel;
     return Positioned.fill(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final panelWidth = (constraints.maxWidth * 0.46).clamp(280.0, 420.0);
-          return Stack(
-            children: [
-              // Tap-anywhere-else to dismiss.
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _closeEpisodesPanel,
-                  child:
-                      ColoredBox(color: Colors.black.withValues(alpha: 0.5)),
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: SizedBox(
-                    width: panelWidth,
-                    height: double.infinity,
-                    child: SafeArea(
-                      left: false,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _buildEpisodesPanelHeader(season),
-                          Divider(
-                            height: 1,
-                            thickness: 1,
-                            color: Colors.white.withValues(alpha: 0.08),
-                          ),
-                          Expanded(
-                            child: _buildEpisodesPanelBody(_seasonEpisodes),
-                          ),
-                        ],
+      child: IgnorePointer(
+        ignoring: !open,
+        child: ExcludeSemantics(
+          excluding: !open,
+          child: AnimatedSlide(
+            offset: open ? Offset.zero : const Offset(1.0, 0),
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            child: AnimatedOpacity(
+              opacity: open ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 220),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // Sized to the episode cards: quarter-screen card width plus
+                  // the list padding and a little breathing room.
+                  final panelWidth =
+                      (constraints.maxWidth * 0.25 + 48).clamp(280.0, 420.0);
+                  return Stack(
+                    children: [
+                      // Tap-anywhere-else to dismiss.
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _closeEpisodesPanel,
+                          child: ColoredBox(
+                              color: Colors.black.withValues(alpha: 0.5)),
+                        ),
                       ),
-                    ),
-                  ),
-                ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: SizedBox(
+                            width: panelWidth,
+                            height: double.infinity,
+                            child: SafeArea(
+                              left: false,
+                              child: Column(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.stretch,
+                                children: [
+                                  _buildEpisodesPanelHeader(season),
+                                  Divider(
+                                    height: 1,
+                                    thickness: 1,
+                                    color:
+                                        Colors.white.withValues(alpha: 0.08),
+                                  ),
+                                  Expanded(
+                                    child: _buildEpisodesPanelBody(
+                                        _visibleEpisodes()),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
-            ],
-          );
-        },
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -6098,7 +6188,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Text(
-            'No episodes found for this season.',
+            widget.downloadPlayback && _isOffline
+                ? 'No downloaded episodes for this season.'
+                : 'No episodes found for this season.',
             textAlign: TextAlign.center,
             style: AppTheme.metadata.copyWith(color: Colors.white70),
           ),
@@ -6110,26 +6202,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       children: [
         Expanded(
           child: ListView.builder(
+            controller: _episodesScrollController,
+            itemExtent: _episodeItemExtent,
             padding: const EdgeInsets.all(12),
             itemCount: episodes.length,
             itemBuilder: (context, i) {
-              // Quarter of the screen wide, but never wider than the panel
-              // itself (panel is 46% of screen clamped to 280–420px, minus
-              // the list's 24px padding).
-              final screenW = MediaQuery.sizeOf(context).width;
-              final panelW = (screenW * 0.46).clamp(280.0, 420.0);
-              final cardW =
-                  (screenW * 0.25).clamp(0.0, panelW - 24).toDouble();
+              final cardW = _episodeCardWidth();
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: SizedBox(
                     width: cardW,
-                    child: AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: _buildEpisodeCard(episodes[i]),
-                    ),
+                    height: cardW * 9 / 16,
+                    child: _buildEpisodeCard(episodes[i]),
                   ),
                 ),
               );
