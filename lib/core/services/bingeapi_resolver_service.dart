@@ -278,6 +278,50 @@ class BingeApiResolverService {
     return completer.future;
   }
 
+  /// GETs [uri] with a bounded retry.
+  ///
+  /// Every playback attempt starts with these two calls, yet they used to be
+  /// single-shot: one cold-start DNS timeout, TLS reset, or 5xx blip on flaky
+  /// TV networking failed the whole BingeAPI tier (and, for a title only it
+  /// carries, the whole resolution). A 4xx is a definitive answer — retrying it
+  /// just wastes the user's time — so only transport failures and 5xx retry.
+  static Future<http.Response> _getWithRetry(
+    http.Client client,
+    Uri uri, {
+    required Map<String, String> headers,
+    Duration timeout = const Duration(seconds: 10),
+    int attempts = 2,
+  }) async {
+    http.Response? lastResponse;
+    Object? lastError;
+    StackTrace? lastStack;
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        final res = await client.get(uri, headers: headers).timeout(timeout);
+        if (res.statusCode < 500) return res;
+        lastResponse = res;
+        if (attempt < attempts) {
+          _log(
+            'GET ${uri.path} returned HTTP ${res.statusCode} (attempt $attempt/$attempts) — retrying',
+            level: LogLevel.warning,
+          );
+        }
+      } catch (error, stack) {
+        lastError = error;
+        lastStack = stack;
+        if (attempt < attempts) {
+          _log('GET ${uri.path} failed (attempt $attempt/$attempts): $error',
+              level: LogLevel.warning);
+        }
+      }
+      if (attempt < attempts) {
+        await Future<void>.delayed(Duration(milliseconds: 350 * attempt));
+      }
+    }
+    if (lastResponse != null) return lastResponse;
+    Error.throwWithStackTrace(lastError!, lastStack!);
+  }
+
   /// Resolves a playable HLS stream from BingeAPI for [tmdbId].
   static Future<ResolvedStream?> resolve({
     required int tmdbId,
@@ -299,14 +343,15 @@ class BingeApiResolverService {
 
       _log('Resolving BingeAPI: $embedUrl');
 
-      final embedRes = await client.get(
+      final embedRes = await _getWithRetry(
+        client,
         Uri.parse(embedUrl),
         headers: const {
           'User-Agent': _userAgent,
           'Accept': 'text/html,application/xhtml+xml,*/*',
           'Referer': '$_baseUrl/',
         },
-      ).timeout(const Duration(seconds: 10));
+      );
 
       if (embedRes.statusCode != 200) {
         _log('Embed page returned HTTP ${embedRes.statusCode}',
@@ -361,9 +406,8 @@ class BingeApiResolverService {
       };
 
       final sourcesUri = Uri.parse(_baseUrl).resolve(sourcesPath);
-      final sourcesRes = await client
-          .get(sourcesUri, headers: apiHeaders)
-          .timeout(const Duration(seconds: 10));
+      final sourcesRes =
+          await _getWithRetry(client, sourcesUri, headers: apiHeaders);
 
       if (sourcesRes.statusCode != 200) {
         _log('Sources endpoint returned HTTP ${sourcesRes.statusCode}',

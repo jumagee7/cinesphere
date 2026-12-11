@@ -307,6 +307,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onChanged: s.setAutoNextEpisode,
         ),
         _SwitchTile(
+          icon: Icons.download_for_offline_rounded,
+          title: 'Preload Next Episode',
+          subtitle: 'Buffer the next episode ahead of time for a seamless start',
+          value: s.preloadNextEpisode,
+          onChanged: s.setPreloadNextEpisode,
+        ),
+        _SwitchTile(
           icon: Icons.fast_forward_rounded,
           title: 'Skip Intro',
           subtitle: 'Automatically skip show intros',

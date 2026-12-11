@@ -823,13 +823,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           child: TvFocusable(
             onSelect: () => Navigator.of(context).pop(),
             semanticLabel: 'Back',
-            // A pushed route inherits no focus, so the new screen would open
-            // with the ring still on the card behind it — invisible, and the
-            // remote looks dead until a press happens to land here. The back
-            // button is the one stop that is always on screen at the top, so
-            // asking for it can't drag content out of view the way focusing a
-            // mid-page card would.
-            autofocus: context.select((SettingsService s) => s.useTvLayout),
+            // No autofocus here on TV: the hero play control now claims the
+            // initial ring (it is the primary action and always on screen). Up
+            // from it still reaches this button, so Back stays one press away.
             scale: 1.1,
             borderRadius: 18,
             child: GestureDetector(
@@ -871,6 +867,11 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               child: TvFocusable(
                 semanticLabel: 'Play',
                 borderRadius: 32,
+                // Start the 10-foot ring on the hero play control: it is the
+                // primary action and sits above the fold, so the viewer never
+                // has to scroll past the synopsis to find how to start the film.
+                autofocus: context.select((SettingsService s) => s.useTvLayout),
+                scale: 1.12,
                 onSelect: () {
                   if (movie.isTV && _episodes.isNotEmpty) {
                     _playEpisode(movie, _episodes.first);

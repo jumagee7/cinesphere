@@ -6,9 +6,12 @@ on:
   push:
     branches:
       - apk-build
+    tags:
+      - 'v*'
 
+# Publishing the release needs write access to the repo's contents.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -37,14 +40,43 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build release APK
-        run: flutter build apk --release
+      # The in-app updater compares the app's version against the release tag,
+      # so the release must be tagged with the exact version in pubspec.yaml.
+      - name: Read version from pubspec.yaml
+        id: version
+        run: |
+          version=$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | cut -d'+' -f1)
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          echo "Detected version: $version"
 
-      - name: Upload APK
+      - name: Build split-ABI release APKs
+        run: flutter build apk --release --split-per-abi
+
+      # The updater picks the arm64 asset, so name each APK with its ABI.
+      - name: Prepare release assets
+        run: |
+          dir=build/app/outputs/flutter-apk
+          v=${{ steps.version.outputs.value }}
+          mv "$dir/app-arm64-v8a-release.apk"   "$dir/Vyro-$v-arm64-v8a.apk"
+          mv "$dir/app-armeabi-v7a-release.apk" "$dir/Vyro-$v-armeabi-v7a.apk"
+          mv "$dir/app-x86_64-release.apk"      "$dir/Vyro-$v-x86_64.apk"
+          ls -l "$dir"/Vyro-*.apk
+
+      - name: Upload APKs (workflow artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: cinesphere-android-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: cinesphere-android-apks
+          path: build/app/outputs/flutter-apk/Vyro-*.apk
           if-no-files-found: error
           retention-days: 14
-          
+
+      # A GitHub Release with the APKs attached is what the app's launch-time
+      # updater downloads and installs, so publish one for every build.
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.value }}
+          name: Vyro v${{ steps.version.outputs.value }}
+          files: build/app/outputs/flutter-apk/Vyro-*.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true

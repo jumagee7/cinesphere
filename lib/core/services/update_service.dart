@@ -166,15 +166,26 @@ class UpdateService {
 
       String url = (json['html_url'] as String? ?? _releasesPage);
       final assets = (json['assets'] as List?) ?? const [];
+      // Releases ship split-ABI APKs, so pick the one this device can install.
+      // arm64-v8a covers every modern phone; fall back to a universal build,
+      // then 32-bit, then whatever APK is attached.
+      String? arm64, universal, armeabi, anyApk;
       for (final asset in assets) {
         final name = (asset['name'] as String? ?? '').toLowerCase();
         final download = asset['browser_download_url'] as String?;
-        if (name.endsWith('.apk') && download != null && download.isNotEmpty) {
-          url = download;
-          // Prefer the universal / arm64 build when several are attached.
-          if (name.contains('universal') || name.contains('arm64')) break;
+        if (!name.endsWith('.apk') || download == null || download.isEmpty) {
+          continue;
+        }
+        anyApk ??= download;
+        if (name.contains('arm64')) {
+          arm64 ??= download;
+        } else if (name.contains('universal')) {
+          universal ??= download;
+        } else if (name.contains('armeabi') || name.contains('v7a')) {
+          armeabi ??= download;
         }
       }
+      url = arm64 ?? universal ?? armeabi ?? anyApk ?? url;
 
       final notes = (json['body'] as String? ?? '').trim();
       return (_cleanVersion(tag), notes, url);

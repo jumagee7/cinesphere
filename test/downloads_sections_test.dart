@@ -132,6 +132,12 @@ void main() {
     expect(find.text('Series'), findsOneWidget);
     expect(find.text('Heat'), findsNothing);
     expect(find.text('Carrie • S1 E1: Pilot'), findsNothing);
+    // The in-app-only filter is present and on by default.
+    expect(find.text('Only in-app downloads'), findsOneWidget);
+    expect(
+      tester.widget<Switch>(find.byType(Switch)).value,
+      isTrue,
+    );
 
     // Series → show folders.
     await tester.tap(find.text('Series'));

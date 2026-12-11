@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../core/theme/app_colors.dart';
-
 /// Arrow-key bindings for TV layout, passed to `MaterialApp.shortcuts`.
 ///
 /// Flutter's *web* defaults route the arrow keys to [ScrollIntent] so the page
@@ -33,6 +31,33 @@ final Map<ShortcutActivator, Intent> tvShortcuts = <ShortcutActivator, Intent>{
   const SingleActivator(LogicalKeyboardKey.escape): const DismissIntent(),
   const SingleActivator(LogicalKeyboardKey.goBack): const DismissIntent(),
 };
+
+/// Overrides focus-ring visibility for a subtree.
+///
+/// Full-screen media chrome reads better without an outline scribbled over the
+/// artwork: the player controls already scale up on focus, so wrapping them in
+/// this scope with [showRing] `false` swaps the ring for the grow.
+class TvFocusRingScope extends InheritedWidget {
+  const TvFocusRingScope({
+    super.key,
+    required this.showRing,
+    required super.child,
+  });
+
+  final bool showRing;
+
+  /// Whether focus rings should be drawn for the nearest enclosing scope.
+  /// Defaults to true when no scope is present.
+  static bool showRingFor(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<TvFocusRingScope>()
+          ?.showRing ??
+      true;
+
+  @override
+  bool updateShouldNotify(TvFocusRingScope oldWidget) =>
+      showRing != oldWidget.showRing;
+}
 
 /// A focus-driven activation wrapper for remote / keyboard (10-foot) use.
 ///
@@ -210,6 +235,7 @@ class _TvFocusableState extends State<TvFocusable>
 
   @override
   Widget build(BuildContext context) {
+    final showRing = TvFocusRingScope.showRingFor(context);
     Widget core = Focus(
       focusNode: _node,
       autofocus: widget.autofocus,
@@ -234,7 +260,7 @@ class _TvFocusableState extends State<TvFocusable>
               fit: StackFit.passthrough,
               children: [
                 widget.child,
-                if (_showFocus) _buildRing(),
+                if (_showFocus && showRing) _buildRing(),
               ],
             ),
           ),
@@ -276,6 +302,7 @@ class TvButton extends StatelessWidget {
     this.borderRadius = 999,
     this.order,
     this.enabled = true,
+    this.focusNode,
   });
 
   final VoidCallback? onSelect;
@@ -286,8 +313,13 @@ class TvButton extends StatelessWidget {
   final double? order;
   final bool enabled;
 
+  /// Caller-owned node, so an overlay that appears and disappears can drive the
+  /// ring onto the button (see the player's skip-intro HUD).
+  final FocusNode? focusNode;
+
   @override
   Widget build(BuildContext context) => TvFocusable(
+        focusNode: focusNode,
         autofocus: autofocus,
         onSelect: onSelect,
         semanticLabel: semanticLabel,

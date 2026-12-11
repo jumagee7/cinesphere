@@ -240,7 +240,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final privateItems = delivery.downloads
         .where((item) => _deviceUriForItem(item, delivery) == null)
         .toList();
-    final items = [...privateItems, ..._deviceItems];
+    // Device-scanned files are hidden unless the user opts in, so the list
+    // shows only what the app itself downloaded by default.
+    final items = [
+      ...privateItems,
+      if (!settings.showOnlyInAppDownloads) ..._deviceItems,
+    ];
     final isEmpty = items.isEmpty;
     final lib = _libraryFor(items);
 
@@ -863,11 +868,13 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   /// a movie, or the show's episodes in season/episode order for an episode.
   List<DownloadItem> _queueFor(DownloadItem item) {
     final delivery = context.read<MediaDeliveryService>();
+    final settings = context.read<SettingsService>();
     final items = [
       ...delivery.downloads.where(
         (download) => _deviceUriForItem(download, delivery) == null,
       ),
-      ..._deviceItems,
+      // Match the visible list: only queue device files the user opted into.
+      if (!settings.showOnlyInAppDownloads) ..._deviceItems,
     ];
     final lib = _libraryFor(items);
     if (item.season == null) return lib.movies;
@@ -1205,6 +1212,31 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   ),
                 ],
               ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Icon(Icons.phone_iphone_rounded,
+                    size: 16, color: AppColors.primaryLight),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Only in-app downloads',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTheme.metadata.copyWith(
+                      fontSize: 11.5,
+                      color: AppColors.onSurface,
+                    ),
+                  ),
+                ),
+                Switch(
+                  value: settings.showOnlyInAppDownloads,
+                  activeThumbColor: AppColors.primary,
+                  activeTrackColor: AppColors.primary.withValues(alpha: 0.3),
+                  onChanged: settings.setShowOnlyInAppDownloads,
+                ),
+              ],
             ),
             if (delivery.segmentedDownloadCount > 0) ...[
               const SizedBox(height: 8),

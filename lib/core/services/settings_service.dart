@@ -122,13 +122,14 @@ class SettingsService extends ChangeNotifier {
   VideoQuality _streamQuality = VideoQuality.auto;
   DownloadQuality _downloadQuality = DownloadQuality.ask;
   bool _autoPlay = true;
-  bool _skipIntro = true;
+  bool _skipIntro = false;
   bool _autoNextEpisode = true;
   bool _useExternalPlayer = false;
   double _playbackSpeed = 1.0;
   bool _quickPlay = true;
-  int _parallelSourceCount = 2;
-  bool _enablePip = true;
+  int _parallelSourceCount = 1;
+  bool _enablePip = false;
+  bool _preloadNextEpisode = true;
 
   // ── Subtitles ────────────────────────────────────────────────────────────
   bool _subtitlesEnabled = false;
@@ -142,6 +143,7 @@ class SettingsService extends ChangeNotifier {
   bool _downloadOnWifiOnly = true;
   bool _autoDownloadNextEpisode = false;
   bool _sequentialDownloads = false;
+  bool _showOnlyInAppDownloads = true;
   int _maxStorageGB = 8;
   DownloadStorageMode _downloadStorageMode = DownloadStorageMode.appFolder;
   String _customDownloadPath = '';
@@ -198,6 +200,7 @@ class SettingsService extends ChangeNotifier {
   bool get quickPlay => _quickPlay;
   int get parallelSourceCount => _parallelSourceCount;
   bool get enablePip => _enablePip;
+  bool get preloadNextEpisode => _preloadNextEpisode;
   bool get subtitlesEnabled => _subtitlesEnabled;
   String get subtitleLanguage => _subtitleLanguage;
   SubtitleSize get subtitleSize => _subtitleSize;
@@ -205,6 +208,7 @@ class SettingsService extends ChangeNotifier {
   bool get downloadOnWifiOnly => _downloadOnWifiOnly;
   bool get autoDownloadNextEpisode => _autoDownloadNextEpisode;
   bool get sequentialDownloads => _sequentialDownloads;
+  bool get showOnlyInAppDownloads => _showOnlyInAppDownloads;
   int get maxStorageGB => _maxStorageGB;
   DownloadStorageMode get downloadStorageMode => _downloadStorageMode;
   String get customDownloadPath => _customDownloadPath;
@@ -297,13 +301,14 @@ class SettingsService extends ChangeNotifier {
     _streamQuality = VideoQuality.values[p.getInt('streamQuality') ?? 0];
     _downloadQuality = _readDownloadQuality(p);
     _autoPlay = p.getBool('autoPlay') ?? true;
-    _skipIntro = p.getBool('skipIntro') ?? true;
+    _skipIntro = p.getBool('skipIntro') ?? false;
     _autoNextEpisode = p.getBool('autoNextEpisode') ?? true;
     _useExternalPlayer = p.getBool('useExternalPlayer') ?? false;
     _playbackSpeed = _readDouble(p, 'playbackSpeed', 1.0);
     _quickPlay = p.getBool('quickPlay') ?? true;
-    _parallelSourceCount = p.getInt('parallelSourceCount') ?? 2;
-    _enablePip = p.getBool('enablePip') ?? true;
+    _parallelSourceCount = p.getInt('parallelSourceCount') ?? 1;
+    _enablePip = p.getBool('enablePip') ?? false;
+    _preloadNextEpisode = p.getBool('preloadNextEpisode') ?? true;
     _subtitlesEnabled = p.getBool('subtitlesEnabled') ?? false;
     _subtitleLanguage = p.getString('subtitleLanguage') ?? 'English';
     _subtitleSize = SubtitleSize.values[p.getInt('subtitleSize') ?? 1];
@@ -311,6 +316,7 @@ class SettingsService extends ChangeNotifier {
     _downloadOnWifiOnly = p.getBool('downloadOnWifiOnly') ?? true;
     _autoDownloadNextEpisode = p.getBool('autoDownloadNextEpisode') ?? false;
     _sequentialDownloads = p.getBool('sequentialDownloads') ?? false;
+    _showOnlyInAppDownloads = p.getBool('showOnlyInAppDownloads') ?? true;
     _maxStorageGB = p.getInt('maxStorageGB') ?? 8;
     final storageModeIdx = p.getInt('downloadStorageMode');
     if (storageModeIdx != null &&
@@ -445,6 +451,11 @@ class SettingsService extends ChangeNotifier {
     _persistBool('enablePip', v);
   }
 
+  void setPreloadNextEpisode(bool v) {
+    _preloadNextEpisode = v;
+    _persistBool('preloadNextEpisode', v);
+  }
+
   void setSubtitlesEnabled(bool v) {
     _subtitlesEnabled = v;
     _persistBool('subtitlesEnabled', v);
@@ -478,6 +489,11 @@ class SettingsService extends ChangeNotifier {
   void setSequentialDownloads(bool v) {
     _sequentialDownloads = v;
     _persistBool('sequentialDownloads', v);
+  }
+
+  void setShowOnlyInAppDownloads(bool v) {
+    _showOnlyInAppDownloads = v;
+    _persistBool('showOnlyInAppDownloads', v);
   }
 
   void setMaxStorageGB(int v) {

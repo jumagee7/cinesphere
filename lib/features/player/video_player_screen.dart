@@ -283,6 +283,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// starting point when the chrome comes back.
   final FocusNode _playFocusNode = FocusNode(debugLabel: 'CinePlayerPlay');
 
+  /// "Play next" on the auto-next HUD. That overlay is added to the tree without
+  /// owning the ring, so a remote with the chrome hidden had nothing to press
+  /// and the focus went dead the moment the episode ended.
+  final FocusNode _nextUpFocusNode = FocusNode(debugLabel: 'CinePlayerNextUp');
+
   /// Retry on the error card; the surface has no traversal candidates, so a
   /// remote needs the ring parked here when playback fails.
   final FocusNode _errorRetryFocusNode =
@@ -351,6 +356,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   int? _seasonEpisodeMax;
   Future<int?>? _seasonEpisodeMaxFuture;
   final Map<int, String> _seasonEpisodeTitles = {};
+
+  /// Ring target for the Skip Intro HUD, which is added to the tree without
+  /// owning focus — mirrors [_nextUpFocusNode] so a remote can press it.
+  final FocusNode _skipIntroFocusNode =
+      FocusNode(debugLabel: 'CinePlayerSkipIntro');
+
+  // ── Episodes side panel ─────────────────────────────────────────────────
+  bool _showEpisodesPanel = false;
+  final FocusNode _episodesCloseFocusNode =
+      FocusNode(debugLabel: 'CinePlayerEpisodesClose');
+  final Map<int, FocusNode> _episodeCardFocusNodes = {};
+  List<EpisodeItem>? _seasonEpisodes;
+  Future<List<EpisodeItem>>? _seasonEpisodesFuture;
+
+  /// Bumped whenever the panel opens/closes so an in-flight camera-copy probe
+  /// stops touching state for a panel that is no longer on screen.
+  int _episodeProbeSeq = 0;
+
+  /// Per-episode camera-copy status, learned by probing each episode's source.
+  /// Only episodes confirmed to be camera recordings get a badge.
+  final Map<int, bool> _episodeCamFlags = {};
 
   // ── In-place source switching ───────────────────────────────────────────
   // The source and episode currently loaded. Starting from the widget values,
@@ -1639,8 +1665,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _showCameraCopyWarning();
       // Log watch history on device for real movie/show objects
       final target = _progressTarget ?? widget.movie;
-      if (target.id.isNotEmpty &&
-          target.id != '__standalone__') {
+      if (target.id.isNotEmpty && target.id != '__standalone__') {
         _libraryService?.addToHistory(target);
       }
     });
@@ -2175,16 +2200,72 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _setSkipIntroVisible(bool visible) {
+    // Read before the rebuild: once the notifier flips, the HUD's node is torn
+    // out of the focus tree and [hasFocus] is already false again.
+    final hadHudFocus = _skipIntroFocusNode.hasFocus;
     _showSkipIntro = visible;
     if (_skipIntroVisibilityNotifier.value != visible) {
       _skipIntroVisibilityNotifier.value = visible;
     }
+    // The Skip Intro pill is a transient overlay, so its button comes and goes
+    // from the focus tree. A remote with the chrome hidden has nothing to press
+    // while the intro plays, so hand the ring to it when it lands and hand it
+    // back when it leaves — same contract as the auto-next HUD.
+    if (!_tvLayout) {
+      if (!visible) _scheduleHide();
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_showSkipIntro) {
+        _skipIntroFocusNode.requestFocus();
+      } else if (hadHudFocus) {
+        _restorePlayerFocus();
+      }
+    });
+    if (!visible) _scheduleHide();
   }
 
   void _setNextEpisodeVisible(bool visible) {
+    // Read before the rebuild: once the notifier flips, the HUD's node is torn
+    // out of the focus tree and [hasFocus] is already false again.
+    final hadHudFocus = _nextUpFocusNode.hasFocus;
     _showNextEpisode = visible;
     if (_nextEpisodeVisibilityNotifier.value != visible) {
       _nextEpisodeVisibilityNotifier.value = visible;
+    }
+    // The HUD is a transient overlay, so its buttons come and go from the focus
+    // tree. A remote with the chrome hidden has nothing to press once it does —
+    // hand the ring to "Play next" when it lands and hand it back when it
+    // leaves, otherwise the D-pad goes dead at the end of an episode.
+    if (!_tvLayout) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_showNextEpisode) {
+        _nextUpFocusNode.requestFocus();
+      } else if (hadHudFocus) {
+        _restorePlayerFocus();
+      }
+    });
+  }
+
+  /// Puts the ring on whichever player control is actually on screen.
+  ///
+  /// Focus is only ever parked on a node that is still mounted, so a remote
+  /// never ends up with the ring on a widget that was removed (a dismissed HUD,
+  /// a cleared error card, folded chrome).
+  void _restorePlayerFocus() {
+    if (!_tvLayout) return;
+    if (_showNextEpisode) {
+      _nextUpFocusNode.requestFocus();
+    } else if (_error != null) {
+      _errorRetryFocusNode.requestFocus();
+    } else if (_showSkipIntro) {
+      _skipIntroFocusNode.requestFocus();
+    } else if (_controlsVisible) {
+      _playFocusNode.requestFocus();
+    } else {
+      _playerFocusNode.requestFocus();
     }
   }
 
@@ -2256,8 +2337,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             !_skipIntroDismissed &&
             introPassed) {
           _autoIntroSkipped = true;
-          c.seekTo(Duration(
-              milliseconds: introUsable ? intro.endMs : 90000));
+          c.seekTo(Duration(milliseconds: introUsable ? intro.endMs : 90000));
         }
         final showButton =
             inIntroWindow && !_skipIntroDismissed && !_autoIntroSkipped;
@@ -2279,7 +2359,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               (durMs > 600000 && posMs >= (durMs * 0.985));
 
       // ── Background Preload & Auto-Download Next Episode at 60% mark ─────────
-      if (!widget.downloadPlayback &&
+      if (settings.preloadNextEpisode &&
+          !widget.downloadPlayback &&
           isTvShow &&
           !widget.isTrailer &&
           !_preloadedNextEpisode &&
@@ -2620,6 +2701,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _scheduleHide() {
     _hideTimer?.cancel();
+    // The Skip Intro pill and the episodes panel own the ring while they are
+    // up: folding the chrome away here would yank focus off them onto the
+    // surface, which is exactly the dead-remote problem they exist to fix.
+    if (_showSkipIntro || _showEpisodesPanel) return;
     if (_controller?.value.isPlaying != true) return;
     _hideTimer = Timer(_theme.controlsAutoHide, () {
       if (!mounted ||
@@ -2645,6 +2730,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// an invisible ring around. A select press on the surface toggles playback.
   KeyEventResult _onPlayerKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    // The episodes panel takes the ring and the keys while it is up: Escape /
+    // Back closes it, and every other key is left for the panel's own traversal
+    // so the surface's "bring the chrome back" shortcut doesn't fight it.
+    if (_showEpisodesPanel) {
+      if (event.logicalKey == LogicalKeyboardKey.escape ||
+          event.logicalKey == LogicalKeyboardKey.goBack) {
+        _closeEpisodesPanel();
+        return KeyEventResult.handled;
+      }
       return KeyEventResult.ignored;
     }
     if (_error != null) return KeyEventResult.ignored;
@@ -2686,6 +2782,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   void _showControls() {
     setState(() => _controlsVisible = true);
     _scheduleHide();
+    if (!_tvLayout) return;
+    // Wake the ring onto the play control when the chrome returns. Without this
+    // a programmatic show (after a source swap or a quality change) leaves the
+    // ring parked on the surface node, so the next D-pad press lands on nothing.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_controlsVisible) return;
+      if (FocusManager.instance.primaryFocus == _playerFocusNode) {
+        _playFocusNode.requestFocus();
+      }
+    });
   }
 
   void _toggleControls() {
@@ -2782,9 +2888,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     HapticFeedback.selectionClick();
     final introEnd = _introSegments?.intro?.endMs;
     final durationMs = _controller?.value.duration.inMilliseconds ?? 0;
-    final safeEnd = introEnd != null && introEnd <= durationMs
-        ? introEnd
-        : null;
+    final safeEnd =
+        introEnd != null && introEnd <= durationMs ? introEnd : null;
     _controller?.seekTo(safeEnd != null
         ? Duration(milliseconds: safeEnd)
         : const Duration(seconds: 90));
@@ -3723,8 +3828,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       settingsService.setStreamQuality(selectedQuality);
       _slowSamples = 0;
       _fastSamples = 0;
+      // On TV, Auto is a 720p cap serviced by a controller reload, not native
+      // ABR. Only ever step *down* into the cap: reloading up from a lower rung
+      // the player already settled on asks a TV decoder for a heavier variant
+      // than it was decoding, which can fail init and stop playback outright —
+      // exactly what users hit when picking Auto mid-stream. Staying put keeps
+      // the picture running and lets the throughput sampler climb later.
       final target = selectedQuality == VideoQuality.auto
-          ? (_tvLayout ? VideoQuality.hd720 : VideoQuality.auto)
+          ? (_tvLayout
+              ? (_rungOf(_servedQuality) > _rungOf(VideoQuality.hd720)
+                  ? VideoQuality.hd720
+                  : _servedQuality)
+              : VideoQuality.auto)
           : _preferredQuality;
       final sameFixed = target != VideoQuality.auto &&
           _servedQuality != VideoQuality.auto &&
@@ -4126,6 +4241,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _activeHeaders = source.headers;
     _activeCdn = source.cdn;
     _activeIsCameraCopy = source.isCameraCopy;
+    if (_isSeriesPlayback) _episodeCamFlags[episode] = source.isCameraCopy;
     _activeSubtitles = source.subtitles;
     _activeObfHosts = source.obfHosts;
     _pendingManifest = source.masterPlaylist;
@@ -4288,6 +4404,113 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool get _showEpisodeNav =>
       !widget.isTrailer && (_canGoPrevious || _canGoNext);
 
+  // ── Episodes side panel ─────────────────────────────────────────────────
+
+  /// Opens the side panel, fetching this season's episode list once.
+  void _openEpisodesPanel() {
+    if (!mounted || !_isSeriesPlayback || _swappingSource) return;
+    HapticFeedback.selectionClick();
+    _hideTimer?.cancel();
+    setState(() => _showEpisodesPanel = true);
+    // Anything from a previous open is stale now.
+    _episodeProbeSeq++;
+    _loadSeasonEpisodes().then((episodes) {
+      if (!mounted || !_showEpisodesPanel) return;
+      if (episodes.isNotEmpty) _probeEpisodeCamFlags(_seasonNumber ?? 1);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusEpisodesPanel();
+      });
+    });
+  }
+
+  void _closeEpisodesPanel() {
+    if (!_showEpisodesPanel) return;
+    // Invalidates any in-flight probe so it stops writing cards that are gone.
+    _episodeProbeSeq++;
+    setState(() => _showEpisodesPanel = false);
+    _showControls();
+  }
+
+  void _focusEpisodesPanel() {
+    if (!mounted || !_tvLayout || !_showEpisodesPanel) return;
+    final current = _episodeNumber;
+    final node = (current != null ? _episodeCardFocusNodes[current] : null) ??
+        (_episodeCardFocusNodes.isEmpty
+            ? _episodesCloseFocusNode
+            : _episodeCardFocusNodes.values.first);
+    node.requestFocus();
+  }
+
+  Future<List<EpisodeItem>> _loadSeasonEpisodes() {
+    final cached = _seasonEpisodes;
+    if (cached != null) return Future.value(cached);
+    return _seasonEpisodesFuture ??= _fetchSeasonEpisodes();
+  }
+
+  Future<List<EpisodeItem>> _fetchSeasonEpisodes() async {
+    final season = _seasonNumber;
+    final tmdbId = widget.movie.tmdbId;
+    if (season == null || tmdbId <= 0) return const [];
+    try {
+      final data = await TmdbService.getTVSeason(tmdbId, season);
+      final episodes = <EpisodeItem>[];
+      for (final raw in (data?['episodes'] as List?) ?? const []) {
+        if (raw is! Map) continue;
+        final ep = EpisodeItem.fromTmdb(raw.cast<String, dynamic>());
+        if (ep.episodeNumber > 0) episodes.add(ep);
+      }
+      episodes.sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
+      if (mounted) setState(() => _seasonEpisodes = episodes);
+      return episodes;
+    } catch (_) {
+      return const [];
+    } finally {
+      if (_seasonEpisodes == null) _seasonEpisodesFuture = null;
+    }
+  }
+
+  /// Resolves each episode's source, one at a time, so the panel can badge the
+  /// camera recordings before the viewer commits to one. The resolver caches
+  /// its answers, so a later tap on a card is instant.
+  Future<void> _probeEpisodeCamFlags(int season) async {
+    final episodes = _seasonEpisodes;
+    if (episodes == null || episodes.isEmpty) return;
+    final movie = widget.movie;
+    final delivery = context.read<MediaDeliveryService>();
+    final seq = _episodeProbeSeq;
+    for (final ep in episodes) {
+      if (!mounted || seq != _episodeProbeSeq || !_showEpisodesPanel) return;
+      final number = ep.episodeNumber;
+      if (number == _episodeNumber) {
+        if (_activeIsCameraCopy && _episodeCamFlags[number] != true) {
+          setState(() => _episodeCamFlags[number] = true);
+        }
+        continue;
+      }
+      if (_episodeCamFlags.containsKey(number)) continue;
+      try {
+        final source = await delivery.resolveStream(
+          movie,
+          season: season,
+          episode: number,
+        );
+        if (!mounted || seq != _episodeProbeSeq) return;
+        setState(() => _episodeCamFlags[number] = source.isCameraCopy);
+      } catch (_) {
+        // Leave the card unflagged when the episode can't be resolved.
+      }
+    }
+  }
+
+  void _selectEpisodeFromPanel(EpisodeItem ep) {
+    final season = _seasonNumber ?? ep.seasonNumber;
+    final isCurrent =
+        ep.episodeNumber == _episodeNumber && season == _seasonNumber;
+    _closeEpisodesPanel();
+    if (isCurrent) return;
+    unawaited(_playEpisodeInPlace(season, ep.episodeNumber));
+  }
+
   /// Navigates to the previous episode, mirroring [_playNextEpisode].
   void _playPreviousEpisode() {
     if (!mounted || _swappingSource) return;
@@ -4417,6 +4640,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _playerFocusNode.dispose();
     _playFocusNode.dispose();
     _errorRetryFocusNode.dispose();
+    _nextUpFocusNode.dispose();
+    _skipIntroFocusNode.dispose();
+    _episodesCloseFocusNode.dispose();
+    for (final node in _episodeCardFocusNodes.values) {
+      node.dispose();
+    }
+    _episodeCardFocusNodes.clear();
+    // Stop any in-flight camera-copy probe from writing into a dead state.
+    _episodeProbeSeq++;
     _subtitleSheetVersion.dispose();
     _brightnessNotifier.dispose();
     _gestureHudNotifier.dispose();
@@ -4468,9 +4700,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   @override
   Widget build(BuildContext context) {
     return PopScope(
-        canPop: true,
+        canPop: !_showEpisodesPanel,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) return;
+          if (!didPop) {
+            // Back closes the side panel first, before leaving the player.
+            _closeEpisodesPanel();
+            return;
+          }
           _persistProgress(_controller,
               forceTrakt: true, refreshAfterTrakt: true);
           _controller?.pause();
@@ -4491,81 +4727,88 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               focusNode: _playerFocusNode,
               autofocus: _tvLayout,
               onKeyEvent: _onPlayerKey,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _buildVideoSurface(),
-                  // Software brightness dimmer overlay for uniform cross-platform dimming
-                  if (!_inPip)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: ValueListenableBuilder<double>(
-                          valueListenable: _brightnessNotifier,
-                          builder: (_, brightness, __) => Container(
-                            color: Colors.black.withValues(
-                              alpha: (1.0 - brightness).clamp(0.0, 0.85),
+              // The player's chrome scales up on focus instead of drawing an
+              // outline, so a remote's ring never covers the picture.
+              child: TvFocusRingScope(
+                showRing: false,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _buildVideoSurface(),
+                    // Software brightness dimmer overlay for uniform cross-platform dimming
+                    if (!_inPip)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _brightnessNotifier,
+                            builder: (_, brightness, __) => Container(
+                              color: Colors.black.withValues(
+                                alpha: (1.0 - brightness).clamp(0.0, 0.85),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  if (_rippleSide != null)
-                    _SkipRipple(
-                      key: ValueKey('ripple-$_rippleId'),
-                      side: _rippleSide!,
-                      seconds: _theme.skipStep.inSeconds,
-                      accent: _theme.accent,
-                    ),
-                  if (_boostActive) _buildBoostIndicator(),
-                  if (_error != null) _buildError(),
-                  if (_error == null)
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _theme.enableDoubleTapSkip
-                            ? _toggleControls
-                            : _debouncedToggleControls,
-                        onDoubleTapDown: _theme.enableDoubleTapSkip
-                            ? (d) => _onDoubleTapDown(d, screenWidth)
-                            : null,
-                        onLongPressStart: _theme.enableLongPressBoost
-                            ? (_) => _onLongPressStart()
-                            : null,
-                        onLongPressEnd: _theme.enableLongPressBoost
-                            ? (_) => _onLongPressEnd()
-                            : null,
-                        onLongPressCancel: _theme.enableLongPressBoost
-                            ? _onLongPressEnd
-                            : null,
-                        onVerticalDragStart: _tvLayout
-                            ? null
-                            : (d) => _onVerticalDragStart(
-                                d, screenWidth, screenHeight),
-                        onVerticalDragUpdate: _tvLayout
-                            ? null
-                            : (d) => _onVerticalDragUpdate(d, screenHeight),
-                        onVerticalDragEnd:
-                            _tvLayout ? null : _onVerticalDragEnd,
-                        onVerticalDragCancel: _tvLayout
-                            ? null
-                            : () => _onVerticalDragEnd(DragEndDetails()),
+                    if (_rippleSide != null)
+                      _SkipRipple(
+                        key: ValueKey('ripple-$_rippleId'),
+                        side: _rippleSide!,
+                        seconds: _theme.skipStep.inSeconds,
+                        accent: _theme.accent,
                       ),
-                    ),
-                  if (_error == null) _buildGestureHud(),
-                  if (_error == null)
-                    ValueListenableBuilder<bool>(
-                      valueListenable: _bufferingNotifier,
-                      builder: (_, isBuffering, __) {
-                        if (_isSwitchingStream ||
-                            _swappingSource ||
-                            !isBuffering) {
-                          return const SizedBox.shrink();
-                        }
-                        return _buildBufferingIndicator();
-                      },
-                    ),
-                  if (_error == null && !_inPip) _buildControlsOverlay(),
-                ],
+                    if (_boostActive) _buildBoostIndicator(),
+                    if (_error != null) _buildError(),
+                    if (_error == null)
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTap: _theme.enableDoubleTapSkip
+                              ? _toggleControls
+                              : _debouncedToggleControls,
+                          onDoubleTapDown: _theme.enableDoubleTapSkip
+                              ? (d) => _onDoubleTapDown(d, screenWidth)
+                              : null,
+                          onLongPressStart: _theme.enableLongPressBoost
+                              ? (_) => _onLongPressStart()
+                              : null,
+                          onLongPressEnd: _theme.enableLongPressBoost
+                              ? (_) => _onLongPressEnd()
+                              : null,
+                          onLongPressCancel: _theme.enableLongPressBoost
+                              ? _onLongPressEnd
+                              : null,
+                          onVerticalDragStart: _tvLayout
+                              ? null
+                              : (d) => _onVerticalDragStart(
+                                  d, screenWidth, screenHeight),
+                          onVerticalDragUpdate: _tvLayout
+                              ? null
+                              : (d) => _onVerticalDragUpdate(d, screenHeight),
+                          onVerticalDragEnd:
+                              _tvLayout ? null : _onVerticalDragEnd,
+                          onVerticalDragCancel: _tvLayout
+                              ? null
+                              : () => _onVerticalDragEnd(DragEndDetails()),
+                        ),
+                      ),
+                    if (_error == null) _buildGestureHud(),
+                    if (_error == null)
+                      ValueListenableBuilder<bool>(
+                        valueListenable: _bufferingNotifier,
+                        builder: (_, isBuffering, __) {
+                          if (_isSwitchingStream ||
+                              _swappingSource ||
+                              !isBuffering) {
+                            return const SizedBox.shrink();
+                          }
+                          return _buildBufferingIndicator();
+                        },
+                      ),
+                    if (_error == null && !_inPip) _buildControlsOverlay(),
+                    if (_error == null && !_inPip && _showEpisodesPanel)
+                      _buildEpisodesPanel(),
+                  ],
+                ),
               ),
             );
           }),
@@ -5080,28 +5323,29 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 child: AnimatedOpacity(
                   opacity: 1.0,
                   duration: const Duration(milliseconds: 250),
-                  child: ExcludeFocusTraversal(
-                    excluding: !visible,
-                    child: TvButton(
-                      semanticLabel: 'Skip Intro',
-                      borderRadius: 999,
-                      onSelect: _skipIntro,
-                      child: OutlinedButton.icon(
-                        onPressed: _skipIntro,
-                        icon: const Icon(Icons.fast_forward_rounded, size: 16),
-                        label: const Text('Skip Intro'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          backgroundColor: Colors.black.withValues(alpha: 0.6),
-                          side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.6)),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 16, vertical: 10),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(999)),
-                          textStyle: const TextStyle(
-                              fontWeight: FontWeight.w600, fontSize: 13),
-                        ),
+                  // Stays in traversal (unlike the rest of the chrome) so a
+                  // remote can reach it even with the controls folded away, and
+                  // so [_setSkipIntroVisible] can hand it the ring.
+                  child: TvButton(
+                    focusNode: _skipIntroFocusNode,
+                    semanticLabel: 'Skip Intro',
+                    borderRadius: 999,
+                    onSelect: _skipIntro,
+                    child: OutlinedButton.icon(
+                      onPressed: _skipIntro,
+                      icon: const Icon(Icons.fast_forward_rounded, size: 16),
+                      label: const Text('Skip Intro'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        backgroundColor: Colors.black.withValues(alpha: 0.6),
+                        side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.6)),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 10),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999)),
+                        textStyle: const TextStyle(
+                            fontWeight: FontWeight.w600, fontSize: 13),
                       ),
                     ),
                   ),
@@ -5128,6 +5372,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     countdownSeconds: countdownSeconds,
                     maxCountdownSeconds: _kNextEpisodeCountdownSeconds,
                     accentColor: _theme.accent,
+                    playFocusNode: _nextUpFocusNode,
                     onDismiss: () {
                       _nextEpisodeDismissed = true;
                       _nextEpisodeTimer?.cancel();
@@ -5482,6 +5727,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             ];
 
             final utilities = <Widget>[
+              if (_isSeriesPlayback && !tiny) ...[
+                _CircleIconButton(
+                  icon: Icons.format_list_bulleted_rounded,
+                  size: _theme.iconSize - 6,
+                  color: _showEpisodesPanel
+                      ? _theme.accent
+                      : _theme.iconColor,
+                  semanticLabel: 'Episodes',
+                  onTap: _openEpisodesPanel,
+                ),
+                const SizedBox(width: 6),
+              ],
               if (_theme.showSubtitleButton && !tiny)
                 GestureDetector(
                   onLongPress:
@@ -5611,6 +5868,322 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
+  // ── Episodes side panel ─────────────────────────────────────────────────
+
+  /// A right-docked panel of square episode cards, opened from the bottom bar.
+  Widget _buildEpisodesPanel() {
+    final season = _seasonNumber ?? 1;
+    return Positioned.fill(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final panelWidth = (constraints.maxWidth * 0.46).clamp(280.0, 420.0);
+          return Stack(
+            children: [
+              // Tap-anywhere-else to dismiss.
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _closeEpisodesPanel,
+                  child:
+                      ColoredBox(color: Colors.black.withValues(alpha: 0.5)),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Material(
+                  color: AppColors.surfaceContainerHigh,
+                  child: SizedBox(
+                    width: panelWidth,
+                    height: double.infinity,
+                    child: SafeArea(
+                      left: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildEpisodesPanelHeader(season),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: Colors.white.withValues(alpha: 0.08),
+                          ),
+                          Expanded(
+                            child: _buildEpisodesPanelBody(_seasonEpisodes),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildEpisodesPanelHeader(int season) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Episodes',
+                  style: AppTheme.cardTitle.copyWith(color: Colors.white),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Season $season',
+                  style: AppTheme.metadata.copyWith(
+                    color: Colors.white.withValues(alpha: 0.6),
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TvButton(
+            focusNode: _episodesCloseFocusNode,
+            semanticLabel: 'Close episodes',
+            borderRadius: 18,
+            onSelect: _closeEpisodesPanel,
+            child: IconButton(
+              icon: const Icon(Icons.close_rounded,
+                  color: Colors.white, size: 20),
+              onPressed: _closeEpisodesPanel,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEpisodesPanelBody(List<EpisodeItem>? episodes) {
+    if (episodes == null) {
+      return const Center(
+        child:
+            CineSpinner(size: 32, strokeWidth: 3, color: AppColors.secondary),
+      );
+    }
+    if (episodes.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            'No episodes found for this season.',
+            textAlign: TextAlign.center,
+            style: AppTheme.metadata.copyWith(color: Colors.white70),
+          ),
+        ),
+      );
+    }
+    final hasCam = _episodeCamFlags.values.any((v) => v);
+    return Column(
+      children: [
+        Expanded(
+          child: GridView.builder(
+            padding: const EdgeInsets.all(12),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: 10,
+              mainAxisSpacing: 10,
+              childAspectRatio: 1,
+            ),
+            itemCount: episodes.length,
+            itemBuilder: (context, i) => _buildEpisodeCard(episodes[i]),
+          ),
+        ),
+        if (hasCam)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            child: Row(
+              children: [
+                const Icon(Icons.videocam_off_rounded,
+                    size: 13, color: Colors.orangeAccent),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'CAM = camera recording · picture and audio may be poor',
+                    style: AppTheme.metadata.copyWith(
+                      fontSize: 10.5,
+                      color: Colors.white.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildEpisodeCard(EpisodeItem ep) {
+    final isCurrent = ep.episodeNumber == _episodeNumber;
+    final isCam = _episodeCamFlags[ep.episodeNumber] == true;
+    final node = _episodeCardFocusNodes.putIfAbsent(
+      ep.episodeNumber,
+      () => FocusNode(debugLabel: 'CinePlayerEpisode${ep.episodeNumber}'),
+    );
+    final title = ep.name.trim().isEmpty
+        ? 'Episode ${ep.episodeNumber}'
+        : ep.name.trim();
+    return TvFocusable(
+      focusNode: node,
+      borderRadius: 12,
+      scale: 1.05,
+      semanticLabel: 'Episode ${ep.episodeNumber}'
+          '${isCam ? ', camera recording' : ''}: $title',
+      onSelect: () => _selectEpisodeFromPanel(ep),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _selectEpisodeFromPanel(ep),
+        child: Container(
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: AppColors.surfaceContainer,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isCurrent
+                  ? AppColors.secondary
+                  : Colors.white.withValues(alpha: 0.08),
+              width: isCurrent ? 2 : 1,
+            ),
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (ep.stillUrl.isNotEmpty)
+                CachedNetworkImage(
+                  imageUrl: ep.stillUrl,
+                  fit: BoxFit.cover,
+                  placeholder: (_, __) =>
+                      const ColoredBox(color: AppColors.surfaceContainer),
+                  errorWidget: (_, __, ___) => _episodeStillFallback(ep),
+                )
+              else
+                _episodeStillFallback(ep),
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, Colors.black87],
+                    stops: [0.42, 1.0],
+                  ),
+                ),
+              ),
+              if (isCam)
+                Positioned(
+                  top: 6,
+                  left: 6,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(
+                        color: Colors.orangeAccent.withValues(alpha: 0.7),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.videocam_off_rounded,
+                            size: 10, color: Colors.orangeAccent),
+                        SizedBox(width: 3),
+                        Text(
+                          'CAM',
+                          style: TextStyle(
+                            color: Colors.orangeAccent,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (isCurrent)
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.secondary,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Text(
+                      'NOW',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              Positioned(
+                left: 8,
+                right: 8,
+                bottom: 6,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'E${ep.episodeNumber}',
+                      style: const TextStyle(
+                        color: AppColors.secondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        height: 1.2,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _episodeStillFallback(EpisodeItem ep) {
+    return Container(
+      color: AppColors.surfaceContainer,
+      alignment: Alignment.center,
+      child: Text(
+        'E${ep.episodeNumber}',
+        style: TextStyle(
+          color: Colors.white.withValues(alpha: 0.25),
+          fontSize: 34,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+
   static const _timeStyle = TextStyle(
     color: Colors.white,
     fontSize: 12,
@@ -5642,6 +6215,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     StreamProxyService.instance.stop();
     setState(() => _error = null);
     _initController();
+    // The Retry button that owned the ring is gone with the error card; put the
+    // ring back on the player chrome instead of leaving the remote dead.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _restorePlayerFocus();
+    });
   }
 
   Widget _buildError() {
@@ -6115,6 +6693,10 @@ class NextEpisodeHud extends StatelessWidget {
   final VoidCallback onPlayNow;
   final VoidCallback onDismiss;
 
+  /// Focus node for the primary "Play" CTA so the player can drive the ring
+  /// onto the HUD when it appears on a 10-foot screen.
+  final FocusNode? playFocusNode;
+
   const NextEpisodeHud({
     super.key,
     required this.season,
@@ -6125,6 +6707,7 @@ class NextEpisodeHud extends StatelessWidget {
     this.accentColor = AppColors.secondary,
     required this.onPlayNow,
     required this.onDismiss,
+    this.playFocusNode,
   });
 
   @override
@@ -6227,6 +6810,7 @@ class NextEpisodeHud extends StatelessWidget {
                           TvFocusable(
                             semanticLabel: 'Play next episode now',
                             borderRadius: 10,
+                            focusNode: playFocusNode,
                             onSelect: onPlayNow,
                             child: GestureDetector(
                               onTap: onPlayNow,
