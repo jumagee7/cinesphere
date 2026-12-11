@@ -6112,13 +6112,28 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           child: ListView.builder(
             padding: const EdgeInsets.all(12),
             itemCount: episodes.length,
-            itemBuilder: (context, i) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: _buildEpisodeCard(episodes[i]),
-              ),
-            ),
+            itemBuilder: (context, i) {
+              // Quarter of the screen wide, but never wider than the panel
+              // itself (panel is 46% of screen clamped to 280–420px, minus
+              // the list's 24px padding).
+              final screenW = MediaQuery.sizeOf(context).width;
+              final panelW = (screenW * 0.46).clamp(280.0, 420.0);
+              final cardW =
+                  (screenW * 0.25).clamp(0.0, panelW - 24).toDouble();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SizedBox(
+                    width: cardW,
+                    child: AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: _buildEpisodeCard(episodes[i]),
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
         if (hasCam)
