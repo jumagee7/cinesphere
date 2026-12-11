@@ -90,3 +90,36 @@ jobs:
           files: build/app/outputs/flutter-apk/Vyro-*.apk
           generate_release_notes: true
           fail_on_unmatched_files: true
+
+      # The marketing site reads docs/latest.json (same-origin, no GitHub API
+      # rate limits) to wire its download buttons. Asset URLs are deterministic
+      # (releases/download/<tag>/<asset>), so the manifest can be written
+      # without an API call and committed straight back to main.
+      - name: Update site download manifest
+        run: |
+          v=${{ steps.version.outputs.value }}
+          tag="v$v"
+          manifest=$(cat <<EOF
+          {
+            "tag": "$tag",
+            "url": "https://github.com/jumagee7/cinesphere/releases/tag/$tag",
+            "assets": {
+              "arm64-v8a": "https://github.com/jumagee7/cinesphere/releases/download/$tag/Vyro-$v-arm64-v8a.apk",
+              "armeabi-v7a": "https://github.com/jumagee7/cinesphere/releases/download/$tag/Vyro-$v-armeabi-v7a.apk"
+            }
+          }
+          EOF
+          )
+          echo "$manifest" > docs/latest.json
+          echo "$manifest" > vyro-web/latest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/latest.json vyro-web/latest.json
+          if git diff --cached --quiet; then
+            echo "Manifest already up to date."
+          else
+            git commit -m "Update latest.json to $tag"
+            git fetch origin main
+            git rebase origin/main
+            git push origin HEAD:main
+          fi
