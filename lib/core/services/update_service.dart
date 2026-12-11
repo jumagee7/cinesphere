@@ -47,7 +47,7 @@ class UpdateService {
     final current = await _currentVersion();
     if (current == null) return null;
 
-    final release = await _latestRelease(timeout);
+    final release = await _latestRelease(timeout, await deviceAbis());
     if (release != null) {
       if (!isNewer(release.$1, current)) return null;
       return AppUpdate(
@@ -98,6 +98,27 @@ class UpdateService {
       ),
     );
     return file.path;
+  }
+
+  /// The device's ABIs, best first — `["arm64-v8a", "armeabi-v7a", …]` on a
+  /// modern phone, `["armeabi-v7a"]` on a 32-bit one. Used to pick the release
+  /// split that will actually install. Empty on non-Android, where there is no
+  /// split to match.
+  static Future<List<String>> deviceAbis() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return const [];
+    }
+    try {
+      final list =
+          await _installChannel.invokeMethod<List<Object?>>('deviceAbis');
+      return (list ?? const <Object?>[])
+          .whereType<String>()
+          .map((a) => a.trim().toLowerCase())
+          .where((a) => a.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// Returns true when the user has already granted the install-unknown-sources
@@ -154,6 +175,7 @@ class UpdateService {
   /// install, so offering them would only bounce the user to the website.
   static Future<(String, String, String)?> _latestRelease(
     Duration timeout,
+    List<String> abis,
   ) async {
     try {
       final res = await http.get(
@@ -170,7 +192,7 @@ class UpdateService {
         if (entry is! Map) continue;
         if (entry['draft'] == true || entry['prerelease'] == true) continue;
 
-        final apk = _bestApkUrl(entry['assets'] as List?);
+        final apk = _bestApkUrl(entry['assets'] as List?, abis);
         if (apk == null) continue;
 
         final tag = (entry['tag_name'] as String? ?? '').trim();
@@ -188,11 +210,29 @@ class UpdateService {
     }
   }
 
-  /// The APK asset to hand the installer: arm64-v8a first (covers every modern
-  /// phone), then a universal build, then 32-bit, then any APK attached.
-  static String? _bestApkUrl(List? assets) {
+  /// Whether a release asset [name] (already lowercased) targets [abi].
+  static bool _assetMatchesAbi(String name, String abi) {
+    // `x86` is a prefix of `x86_64`, so the 32-bit match must exclude it.
+    if (abi == 'x86') return name.contains('x86') && !name.contains('x86_64');
+    if (abi == 'arm64-v8a') return name.contains('arm64');
+    if (abi == 'armeabi-v7a' || abi == 'armeabi') return name.contains('armeabi');
+    return name.contains(abi);
+  }
+
+  /// The APK asset to hand the installer for this device.
+  ///
+  /// The device's own ABI wins — a 32-bit (armeabi-v7a) phone must never be
+  /// handed the arm64 build, which Android rejects with
+  /// `INSTALL_FAILED_NO_MATCHING_ABIS`. [deviceAbis] is best-first, so the
+  /// device gets the fastest ABI it supports. A universal build covers any
+  /// device, and only a release with nothing else attached falls back to a
+  /// plain APK.
+  static String? _bestApkUrl(List? assets, List<String> deviceAbis) {
     if (assets == null) return null;
-    String? arm64, universal, armeabi, anyApk;
+
+    final apks = <String, String>{}; // lowercased asset name -> download url
+    String? universal;
+    String? anyApk;
     for (final asset in assets) {
       if (asset is! Map) continue;
       final name = (asset['name'] as String? ?? '').toLowerCase();
@@ -200,16 +240,23 @@ class UpdateService {
       if (!name.endsWith('.apk') || download == null || download.isEmpty) {
         continue;
       }
+      apks[name] = download;
       anyApk ??= download;
-      if (name.contains('arm64')) {
-        arm64 ??= download;
-      } else if (name.contains('universal')) {
-        universal ??= download;
-      } else if (name.contains('armeabi') || name.contains('v7a')) {
-        armeabi ??= download;
+      if (name.contains('universal')) universal ??= download;
+    }
+
+    for (final abi in deviceAbis) {
+      for (final entry in apks.entries) {
+        if (_assetMatchesAbi(entry.key, abi)) return entry.value;
       }
     }
-    return arm64 ?? universal ?? armeabi ?? anyApk;
+    // Nothing reported (non-Android, or the channel failed): a universal APK is
+    // still correct everywhere, and arm64 is the widest single-ABI guess.
+    if (universal != null) return universal;
+    for (final entry in apks.entries) {
+      if (entry.key.contains('arm64')) return entry.value;
+    }
+    return anyApk;
   }
 
   static Future<String?> _mainVersion(Duration timeout) async {

@@ -431,6 +431,19 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("INSTALL_FAILED", e.message, null)
                     }
                 }
+                "deviceAbis" -> {
+                    // Device ABI preference, best first, used to pick the right
+                    // release split. SUPPORTED_ABIS already leads with the best
+                    // ABI the device can run, so a 32-bit phone reports
+                    // armeabi-v7a and is never handed the arm64 build (which
+                    // Android would reject with NO_MATCHING_ABIS).
+                    val abis = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        Build.SUPPORTED_ABIS.toList()
+                    } else {
+                        emptyList<String>()
+                    }
+                    result.success(abis)
+                }
                 else -> result.notImplemented()
             }
         }
