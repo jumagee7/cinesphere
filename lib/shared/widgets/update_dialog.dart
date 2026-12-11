@@ -257,7 +257,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
         ],
         if (_state == _UpdateState.downloaded) ...[
           const SizedBox(height: 16),
-          _StatusRow(
+          const _StatusRow(
             icon: Icons.check_circle_rounded,
             color: AppColors.primary,
             text: 'Download complete — ready to install.',
@@ -265,9 +265,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
         ],
         if (_state == _UpdateState.permissionNeeded) ...[
           const SizedBox(height: 16),
-          _StatusRow(
+          const _StatusRow(
             icon: Icons.lock_open_rounded,
-            color: const Color(0xFFFFB300),
+            color: Color(0xFFFFB300),
             text: 'Allow Vyro to install apps from unknown sources in '
                 'Settings, then come back here.',
           ),

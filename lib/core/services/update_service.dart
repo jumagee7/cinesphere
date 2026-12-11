@@ -33,8 +33,8 @@ class UpdateService {
   UpdateService._();
 
   static const String repo = 'jumagee7/cinesphere';
-  static const String _releasesLatest =
-      'https://api.github.com/repos/$repo/releases/latest';
+  static const String _releasesList =
+      'https://api.github.com/repos/$repo/releases?per_page=20';
   static const String _releasesPage = 'https://github.com/$repo/releases';
   static const String _mainPubspec =
       'https://raw.githubusercontent.com/$repo/main/pubspec.yaml';
@@ -148,50 +148,68 @@ class UpdateService {
     }
   }
 
-  /// `(version, notes, url)` for the latest published release.
+  /// `(version, notes, url)` for the newest published release that carries an
+  /// installable APK, so the dialog can download and install in place. Releases
+  /// without an APK (source-only tags) are skipped: they have nothing to
+  /// install, so offering them would only bounce the user to the website.
   static Future<(String, String, String)?> _latestRelease(
     Duration timeout,
   ) async {
     try {
       final res = await http.get(
-        Uri.parse(_releasesLatest),
+        Uri.parse(_releasesList),
         headers: const {'Accept': 'application/vnd.github+json'},
       ).timeout(timeout);
       if (res.statusCode != 200) return null;
-      final json = jsonDecode(res.body) as Map<String, dynamic>;
-      if (json['draft'] == true || json['prerelease'] == true) return null;
+      final list = jsonDecode(res.body);
+      if (list is! List) return null;
 
-      final tag = (json['tag_name'] as String? ?? '').trim();
-      if (tag.isEmpty) return null;
+      (String, String, String)? best;
+      var bestVersion = '';
+      for (final entry in list) {
+        if (entry is! Map) continue;
+        if (entry['draft'] == true || entry['prerelease'] == true) continue;
 
-      String url = (json['html_url'] as String? ?? _releasesPage);
-      final assets = (json['assets'] as List?) ?? const [];
-      // Releases ship split-ABI APKs, so pick the one this device can install.
-      // arm64-v8a covers every modern phone; fall back to a universal build,
-      // then 32-bit, then whatever APK is attached.
-      String? arm64, universal, armeabi, anyApk;
-      for (final asset in assets) {
-        final name = (asset['name'] as String? ?? '').toLowerCase();
-        final download = asset['browser_download_url'] as String?;
-        if (!name.endsWith('.apk') || download == null || download.isEmpty) {
-          continue;
-        }
-        anyApk ??= download;
-        if (name.contains('arm64')) {
-          arm64 ??= download;
-        } else if (name.contains('universal')) {
-          universal ??= download;
-        } else if (name.contains('armeabi') || name.contains('v7a')) {
-          armeabi ??= download;
+        final apk = _bestApkUrl(entry['assets'] as List?);
+        if (apk == null) continue;
+
+        final tag = (entry['tag_name'] as String? ?? '').trim();
+        if (tag.isEmpty) continue;
+
+        final version = _cleanVersion(tag);
+        if (best == null || isNewer(version, bestVersion)) {
+          best = (version, (entry['body'] as String? ?? '').trim(), apk);
+          bestVersion = version;
         }
       }
-      url = arm64 ?? universal ?? armeabi ?? anyApk ?? url;
-
-      final notes = (json['body'] as String? ?? '').trim();
-      return (_cleanVersion(tag), notes, url);
+      return best;
     } catch (_) {
       return null;
     }
+  }
+
+  /// The APK asset to hand the installer: arm64-v8a first (covers every modern
+  /// phone), then a universal build, then 32-bit, then any APK attached.
+  static String? _bestApkUrl(List? assets) {
+    if (assets == null) return null;
+    String? arm64, universal, armeabi, anyApk;
+    for (final asset in assets) {
+      if (asset is! Map) continue;
+      final name = (asset['name'] as String? ?? '').toLowerCase();
+      final download = asset['browser_download_url'] as String?;
+      if (!name.endsWith('.apk') || download == null || download.isEmpty) {
+        continue;
+      }
+      anyApk ??= download;
+      if (name.contains('arm64')) {
+        arm64 ??= download;
+      } else if (name.contains('universal')) {
+        universal ??= download;
+      } else if (name.contains('armeabi') || name.contains('v7a')) {
+        armeabi ??= download;
+      }
+    }
+    return arm64 ?? universal ?? armeabi ?? anyApk;
   }
 
   static Future<String?> _mainVersion(Duration timeout) async {
