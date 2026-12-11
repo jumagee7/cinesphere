@@ -4501,10 +4501,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<List<EpisodeItem>> _fetchSeasonEpisodes() async {
-    final season = _seasonNumber;
+    // Streams can arrive as a plain Movie with isTV=true and no season on the
+    // widget — the panel header already defaults to Season 1, so the fetch
+    // must match or the list comes back empty.
+    final season = _seasonNumber ?? 1;
     final tmdbId = widget.movie.tmdbId;
     final episodes = <EpisodeItem>[];
-    if (season != null && tmdbId > 0) {
+    if (tmdbId > 0) {
       try {
         final data = await TmdbService.getTVSeason(tmdbId, season);
         for (final raw in (data?['episodes'] as List?) ?? const []) {
@@ -5960,7 +5963,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               Align(
                 alignment: Alignment.centerRight,
                 child: Material(
-                  color: AppColors.surfaceContainerHigh,
+                  type: MaterialType.transparency,
                   child: SizedBox(
                     width: panelWidth,
                     height: double.infinity,
@@ -6057,16 +6060,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return Column(
       children: [
         Expanded(
-          child: GridView.builder(
+          child: ListView.builder(
             padding: const EdgeInsets.all(12),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
-              childAspectRatio: 1,
-            ),
             itemCount: episodes.length,
-            itemBuilder: (context, i) => _buildEpisodeCard(episodes[i]),
+            itemBuilder: (context, i) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: _buildEpisodeCard(episodes[i]),
+              ),
+            ),
           ),
         ),
         if (hasCam)
