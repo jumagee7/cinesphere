@@ -4789,13 +4789,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               focusNode: _playerFocusNode,
               autofocus: _tvLayout,
               onKeyEvent: _onPlayerKey,
-              // The player's chrome scales up on focus AND wears a subtle
-              // green glow ring (scoped to this route only) so a remote's
-              // focused control is easy to spot from the couch without
-              // covering the picture.
+              // The player's chrome has no focus ring — it grows on focus and
+              // darkens its surface instead, so the cue is visible from the
+              // couch without drawing an outline over the artwork.
               child: TvFocusRingScope(
-                showRing: true,
-                ringColor: AppColors.secondary,
+                showRing: false,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -5395,6 +5393,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     focusNode: _skipIntroFocusNode,
                     semanticLabel: 'Skip Intro',
                     borderRadius: 999,
+                    scale: 1.2,
+                    focusOverlayColor: Colors.black.withValues(alpha: 0.30),
                     onSelect: _skipIntro,
                     child: OutlinedButton.icon(
                       onPressed: _skipIntro,
@@ -5669,8 +5669,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             focusNode: _playFocusNode,
             onSelect: _togglePlay,
             semanticLabel: playing ? 'Pause' : 'Play',
-            scale: 1.16,
+            scale: 1.25,
             borderRadius: 36,
+            focusOverlayColor: Colors.black.withValues(alpha: 0.25),
             child: GestureDetector(
               onTap: _togglePlay,
               child: Container(
@@ -6019,6 +6020,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             focusNode: _episodesCloseFocusNode,
             semanticLabel: 'Close episodes',
             borderRadius: 18,
+            scale: 1.3,
+            focusOverlayColor: Colors.black.withValues(alpha: 0.30),
             onSelect: _closeEpisodesPanel,
             child: IconButton(
               icon: const Icon(Icons.close_rounded,
@@ -6103,7 +6106,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return TvFocusable(
       focusNode: node,
       borderRadius: 12,
-      scale: 1.05,
+      scale: 1.1,
+      focusOverlayColor: Colors.black.withValues(alpha: 0.20),
       semanticLabel: 'Episode ${ep.episodeNumber}'
           '${isCam ? ', camera recording' : ''}: $title',
       onSelect: () => _selectEpisodeFromPanel(ep),
@@ -6316,6 +6320,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 TvFocusable(
                   onSelect: () => Navigator.of(context).pop(),
                   borderRadius: 999,
+                  scale: 1.12,
+                  focusOverlayColor: Colors.black.withValues(alpha: 0.28),
                   child: TextButton.icon(
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.arrow_back_rounded),
@@ -6328,6 +6334,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   autofocus: true,
                   onSelect: _retryPlayback,
                   borderRadius: 999,
+                  scale: 1.12,
+                  focusOverlayColor: Colors.black.withValues(alpha: 0.28),
                   child: FilledButton.icon(
                     onPressed: _retryPlayback,
                     icon: const Icon(Icons.refresh_rounded),
@@ -6349,6 +6357,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     );
                   },
                   borderRadius: 999,
+                  scale: 1.12,
+                  focusOverlayColor: Colors.black.withValues(alpha: 0.28),
                   child: OutlinedButton.icon(
                     onPressed: () {
                       Navigator.of(context).push(
@@ -6549,8 +6559,9 @@ class _SeekBarState extends State<_SeekBar> {
       final width = constraints.maxWidth;
       return TvFocusable(
         semanticLabel: 'Seek',
-        scale: 1.02,
+        scale: 1.08,
         borderRadius: 8,
+        focusOverlayColor: Colors.black.withValues(alpha: 0.22),
         onSelect: widget.onTogglePlay,
         // Arrows are otherwise global DirectionalFocusIntent shortcuts; the
         // focused node sees the key first, so the bar can scrub instead of
@@ -6686,11 +6697,11 @@ class _CircleIconButton extends StatelessWidget {
     return TvFocusable(
       onSelect: onTap,
       semanticLabel: semanticLabel,
-      // The player's chrome grows instead of drawing a ring, so the grow has to
-      // carry the whole focus cue on its own — 1.12 read as "did something
-      // move?" on a 42px circle. A third again the size is unmistakable.
-      scale: 1.3,
+      // No focus ring in the player: the circle grows by a third and its
+      // surface darkens — unmistakable from the couch without an outline.
+      scale: 1.4,
       borderRadius: (size + 16) / 2,
+      focusOverlayColor: Colors.black.withValues(alpha: 0.30),
       child: GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
@@ -6726,10 +6737,10 @@ class _PillButton extends StatelessWidget {
     return TvFocusable(
       onSelect: onTap,
       semanticLabel: label,
-      // Same reasoning as _CircleIconButton: the pill is small, so the grow is
-      // the only focus cue it gets.
-      scale: 1.22,
+      // Same approach as _CircleIconButton: grow + darken, no ring.
+      scale: 1.3,
       borderRadius: 999,
+      focusOverlayColor: Colors.black.withValues(alpha: 0.30),
       child: GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
@@ -6883,6 +6894,9 @@ class NextEpisodeHud extends StatelessWidget {
                           TvFocusable(
                             semanticLabel: 'Play next episode now',
                             borderRadius: 10,
+                            scale: 1.15,
+                            focusOverlayColor:
+                                Colors.black.withValues(alpha: 0.25),
                             focusNode: playFocusNode,
                             onSelect: onPlayNow,
                             child: GestureDetector(
@@ -6923,6 +6937,9 @@ class NextEpisodeHud extends StatelessWidget {
                           TvFocusable(
                             semanticLabel: 'Dismiss next episode',
                             borderRadius: 999,
+                            scale: 1.3,
+                            focusOverlayColor:
+                                Colors.black.withValues(alpha: 0.30),
                             onSelect: onDismiss,
                             child: GestureDetector(
                               onTap: onDismiss,

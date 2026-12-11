@@ -99,6 +99,7 @@ class TvFocusable extends StatefulWidget {
     this.enabled = true,
     this.onKeyEvent,
     this.ringOnlyWhenPrimary = false,
+    this.focusOverlayColor,
   });
 
   final Widget child;
@@ -141,6 +142,13 @@ class TvFocusable extends StatefulWidget {
   /// its nested controls is. Rows that carry their own action buttons need
   /// this so the card outline doesn't stack with the button's ring.
   final bool ringOnlyWhenPrimary;
+
+  /// Optional overlay color painted over the child while focused.
+  ///
+  /// Used by controls that hide the focus ring and rely on scale + a subtle
+  /// darkening of the button surface to signal focus (e.g. the video player's
+  /// circular and pill buttons). Null draws no overlay.
+  final Color? focusOverlayColor;
 
   @override
   State<TvFocusable> createState() => _TvFocusableState();
@@ -295,6 +303,18 @@ class _TvFocusableState extends State<TvFocusable>
               fit: StackFit.passthrough,
               children: [
                 widget.child,
+                if (_showFocus && widget.focusOverlayColor != null)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: widget.focusOverlayColor,
+                          borderRadius:
+                              BorderRadius.circular(widget.borderRadius),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (_showFocus && showRing) _buildRing(),
               ],
             ),
@@ -338,6 +358,8 @@ class TvButton extends StatelessWidget {
     this.order,
     this.enabled = true,
     this.focusNode,
+    this.scale = 1.02,
+    this.focusOverlayColor,
   });
 
   final VoidCallback? onSelect;
@@ -352,16 +374,24 @@ class TvButton extends StatelessWidget {
   /// ring onto the button (see the player's skip-intro HUD).
   final FocusNode? focusNode;
 
+  /// Focus scale forwarded to the inner [TvFocusable].
+  final double scale;
+
+  /// Optional overlay color while focused, forwarded to the inner
+  /// [TvFocusable] (null draws no overlay).
+  final Color? focusOverlayColor;
+
   @override
   Widget build(BuildContext context) => TvFocusable(
         focusNode: focusNode,
         autofocus: autofocus,
         onSelect: onSelect,
         semanticLabel: semanticLabel,
-        scale: 1.02,
+        scale: scale,
         borderRadius: borderRadius,
         order: order,
         enabled: enabled,
+        focusOverlayColor: focusOverlayColor,
         // ExcludeFocusTraversal removes ONLY traversal, not the node itself —
         // ink / ripple still work, but the D-pad's stop is the outer ring.
         child: ExcludeFocusTraversal(excluding: true, child: child),
