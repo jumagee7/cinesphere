@@ -43,8 +43,9 @@ ws.onmessage = (e) => {
 
 await send('Page.enable');
 await send('Runtime.enable');
+const W = parseInt(process.argv[4] || '390', 10);
 await send('Emulation.setDeviceMetricsOverride', {
-  width: 390, height: 844, deviceScaleFactor: 2, mobile: true,
+  width: W, height: 844, deviceScaleFactor: 2, mobile: true,
 });
 await send('Page.navigate', { url: URL_ });
 await sleep(3000);
