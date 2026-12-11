@@ -47,7 +47,14 @@ await send('Emulation.setDeviceMetricsOverride', {
   width: 390, height: 844, deviceScaleFactor: 2, mobile: true,
 });
 await send('Page.navigate', { url: URL_ });
-await sleep(4000);
+await sleep(3000);
+// scroll through the whole page so lazy images load, then measure
+await evaluate(`(async () => {
+  const h = document.documentElement.scrollHeight;
+  for (let y = 0; y <= h; y += 400) { window.scrollTo(0, y); await new Promise(r => setTimeout(r, 120)); }
+  window.scrollTo(0, 0);
+})()`);
+await sleep(1500);
 
 const report = await evaluate(`(() => {
   const de = document.documentElement;
