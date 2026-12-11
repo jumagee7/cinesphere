@@ -369,6 +369,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   final Map<int, FocusNode> _episodeCardFocusNodes = {};
   List<EpisodeItem>? _seasonEpisodes;
   Future<List<EpisodeItem>>? _seasonEpisodesFuture;
+  int? _episodesSeason;
 
   /// Bumped whenever the panel opens/closes so an in-flight camera-copy probe
   /// stops touching state for a panel that is no longer on screen.
@@ -4335,6 +4336,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _nextEpisodeDismissed = false;
     }
     _preloadedNextSource = null;
+    if (season != previousSeason) {
+      // Episode metadata is season-scoped: drop cached episode lists, the
+      // season max/titles and camera flags so the next open refetches.
+      _seasonEpisodes = null;
+      _seasonEpisodesFuture = null;
+      _episodesSeason = null;
+      _seasonEpisodeMax = null;
+      _seasonEpisodeMaxFuture = null;
+      _seasonEpisodeTitles.clear();
+      _episodeCamFlags.clear();
+      for (final node in _episodeCardFocusNodes.values) {
+        node.dispose();
+      }
+      _episodeCardFocusNodes.clear();
+    }
     _traktStopSent = false;
     _lastTraktScrobbleAt = null;
     _lastTraktScrobbleProgress = -1;
@@ -4419,9 +4435,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<int?> _fetchSeasonEpisodeMax() async {
-    final season = _seasonNumber;
-    final tmdbId = widget.movie.tmdbId;
-    if (season == null || tmdbId <= 0) return null;
+    final season = _seasonNumber ?? 1;
+    final tmdbId = await _episodesTmdbId();
+    if (tmdbId <= 0) return null;
     try {
       final data = await TmdbService.getTVSeason(tmdbId, season);
       var max = 0;
@@ -4495,9 +4511,42 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<List<EpisodeItem>> _loadSeasonEpisodes() {
+    final season = _seasonNumber ?? 1;
     final cached = _seasonEpisodes;
-    if (cached != null) return Future.value(cached);
+    if (cached != null && _episodesSeason == season) {
+      return Future.value(cached);
+    }
+    if (_episodesSeason != season) {
+      // Season changed (in-place episode swap or first open): the cached list,
+      // in-flight future, cam flags and card focus nodes all belong to the old
+      // season's episode numbering.
+      _episodesSeason = season;
+      _seasonEpisodes = null;
+      _seasonEpisodesFuture = null;
+      _episodeCamFlags.clear();
+      for (final node in _episodeCardFocusNodes.values) {
+        node.dispose();
+      }
+      _episodeCardFocusNodes.clear();
+    }
     return _seasonEpisodesFuture ??= _fetchSeasonEpisodes();
+  }
+
+  /// TMDB id for episode metadata. Stream movies can arrive without one
+  /// (Trakt/BingeAPI entries), so fall back to a title search restricted to
+  /// TV results.
+  Future<int> _episodesTmdbId() async {
+    final id = widget.movie.tmdbId;
+    if (id > 0) return id;
+    try {
+      final results = await TmdbService.searchMulti(widget.movie.title);
+      for (final raw in results) {
+        if (raw is! Map || raw['media_type'] != 'tv') continue;
+        final candidate = (raw['id'] as num?)?.toInt() ?? 0;
+        if (candidate > 0) return candidate;
+      }
+    } catch (_) {}
+    return 0;
   }
 
   Future<List<EpisodeItem>> _fetchSeasonEpisodes() async {
@@ -4505,7 +4554,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // widget — the panel header already defaults to Season 1, so the fetch
     // must match or the list comes back empty.
     final season = _seasonNumber ?? 1;
-    final tmdbId = widget.movie.tmdbId;
+    final tmdbId = await _episodesTmdbId();
     final episodes = <EpisodeItem>[];
     if (tmdbId > 0) {
       try {
