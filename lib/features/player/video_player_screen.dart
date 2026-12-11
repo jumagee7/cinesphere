@@ -4503,23 +4503,28 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<List<EpisodeItem>> _fetchSeasonEpisodes() async {
     final season = _seasonNumber;
     final tmdbId = widget.movie.tmdbId;
-    if (season == null || tmdbId <= 0) return const [];
-    try {
-      final data = await TmdbService.getTVSeason(tmdbId, season);
-      final episodes = <EpisodeItem>[];
-      for (final raw in (data?['episodes'] as List?) ?? const []) {
-        if (raw is! Map) continue;
-        final ep = EpisodeItem.fromTmdb(raw.cast<String, dynamic>());
-        if (ep.episodeNumber > 0) episodes.add(ep);
+    final episodes = <EpisodeItem>[];
+    if (season != null && tmdbId > 0) {
+      try {
+        final data = await TmdbService.getTVSeason(tmdbId, season);
+        for (final raw in (data?['episodes'] as List?) ?? const []) {
+          if (raw is! Map) continue;
+          final ep = EpisodeItem.fromTmdb(raw.cast<String, dynamic>());
+          if (ep.episodeNumber > 0) episodes.add(ep);
+        }
+        episodes.sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
+      } catch (_) {
+        // Fall through with an empty list so the spinner stops instead of
+        // spinning forever on a failed TMDB call.
       }
-      episodes.sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
-      if (mounted) setState(() => _seasonEpisodes = episodes);
-      return episodes;
-    } catch (_) {
-      return const [];
-    } finally {
-      if (_seasonEpisodes == null) _seasonEpisodesFuture = null;
     }
+    final result = List<EpisodeItem>.unmodifiable(episodes);
+    // Always publish the result — even an empty one — so the panel body stops
+    // showing the loading spinner. Previously early-return paths (missing season,
+    // invalid tmdb id, network error) left _seasonEpisodes null and the UI
+    // got stuck on the spinner.
+    if (mounted) setState(() => _seasonEpisodes = result);
+    return result;
   }
 
   /// Resolves each episode's source, one at a time, so the panel can badge the
@@ -4784,10 +4789,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               focusNode: _playerFocusNode,
               autofocus: _tvLayout,
               onKeyEvent: _onPlayerKey,
-              // The player's chrome scales up on focus instead of drawing an
-              // outline, so a remote's ring never covers the picture.
+              // The player's chrome scales up on focus AND wears a subtle
+              // green glow ring, so a remote's focused control is easy to
+              // spot from the couch without covering the picture.
               child: TvFocusRingScope(
-                showRing: false,
+                showRing: true,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [

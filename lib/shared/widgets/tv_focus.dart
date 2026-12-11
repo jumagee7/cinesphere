@@ -1,3 +1,4 @@
+import 'package:cinesphere/core/theme/app_colors.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -218,20 +219,43 @@ class _TvFocusableState extends State<TvFocusable>
     return KeyEventResult.handled;
   }
 
-  Widget _buildRing() => Positioned(
-        left: 0,
-        right: 0,
-        top: 0,
-        bottom: widget.ringBottomInset,
-        child: IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(widget.borderRadius),
-              border: Border.all(color: Colors.white, width: 3),
+  /// A subtle green-themed focus ring that glows outwards.
+  ///
+  /// A crisp emerald border gives the focused edge, while two layered soft
+  /// shadows fade the glow outward so the element is easy to spot from the
+  /// couch without overwhelming the artwork underneath.
+  Widget _buildRing() {
+    const Color ringColor = AppColors.secondary;
+    return Positioned(
+      left: 0,
+      right: 0,
+      top: 0,
+      bottom: widget.ringBottomInset,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(widget.borderRadius),
+            border: Border.all(
+              color: ringColor.withValues(alpha: 0.9),
+              width: 2,
             ),
+            boxShadow: [
+              BoxShadow(
+                color: ringColor.withValues(alpha: 0.45),
+                blurRadius: 12,
+                spreadRadius: 1,
+              ),
+              BoxShadow(
+                color: ringColor.withValues(alpha: 0.20),
+                blurRadius: 26,
+                spreadRadius: 4,
+              ),
+            ],
           ),
         ),
-      );
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
