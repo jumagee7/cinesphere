@@ -1,8 +1,9 @@
-/* Vyro download links — always point at the newest GitHub release.
+/* Vyro download links.
  *
- * Asset names embed the version (Vyro-X.Y.Z-arm64-v8a.apk), so we can't use
- * the static /releases/latest/download/<name> shortcut. Instead we query the
- * latest release once and wire each button to the matching asset.
+ * Primary source: ./latest.json — a same-origin file updated on every
+ * release, so no CORS or GitHub API rate limits. Fallback: the GitHub API
+ * (asset names embed the version, so /releases/latest/download/ can't be
+ * used directly).
  */
 (function () {
   'use strict';
@@ -19,7 +20,9 @@
 
   function assetFor(assets, needle) {
     for (var i = 0; i < assets.length; i++) {
-      if (assets[i].name.indexOf(needle) !== -1) return assets[i].browser_download_url;
+      if (assets[i].name.indexOf(needle) !== -1) {
+        return assets[i].browser_download_url;
+      }
     }
     return null;
   }
@@ -49,30 +52,51 @@
     return anyMissing;
   }
 
-  fetch(API, { headers: { Accept: 'application/vnd.github+json' } })
+  function showVersion(text) {
+    if (versionNote && !markUnavailable()) {
+      versionNote.textContent = text;
+    }
+  }
+
+  function applyManifest(manifest) {
+    var assets = manifest.assets || {};
+    wire(links.tvArm64, assets['arm64-v8a']);
+    wire(links.mobileArm64, assets['arm64-v8a']);
+    wire(links.tvV7a, assets['armeabi-v7a']);
+    wire(links.mobileV7a, assets['armeabi-v7a']);
+    showVersion('Latest release: ' + (manifest.tag || 'latest'));
+  }
+
+  function applyRelease(release) {
+    var assets = release.assets || [];
+    wire(links.tvArm64, assetFor(assets, 'arm64-v8a'));
+    wire(links.mobileArm64, assetFor(assets, 'arm64-v8a'));
+    wire(links.tvV7a, assetFor(assets, 'armeabi-v7a'));
+    wire(links.mobileV7a, assetFor(assets, 'armeabi-v7a'));
+    showVersion('Latest release: ' + release.tag_name);
+  }
+
+  function fail() {
+    markUnavailable();
+    if (versionNote) {
+      versionNote.textContent =
+        'Could not reach GitHub — grab the APK from the releases page instead.';
+    }
+  }
+
+  fetch('latest.json', { cache: 'no-store' })
     .then(function (res) {
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) throw new Error('no manifest');
       return res.json();
     })
-    .then(function (release) {
-      var assets = release.assets || [];
-      var arm64 = assetFor(assets, 'arm64-v8a');
-      var v7a = assetFor(assets, 'armeabi-v7a');
-
-      wire(links.tvArm64, arm64);
-      wire(links.mobileArm64, arm64);
-      wire(links.tvV7a, v7a);
-      wire(links.mobileV7a, v7a);
-
-      if (!markUnavailable() && versionNote) {
-        versionNote.textContent = 'Latest release: ' + release.tag_name;
-      }
-    })
+    .then(applyManifest)
     .catch(function () {
-      markUnavailable();
-      if (versionNote) {
-        versionNote.textContent =
-          'Could not reach GitHub — grab the APK from the releases page instead.';
-      }
+      fetch(API, { headers: { Accept: 'application/vnd.github+json' } })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(applyRelease)
+        .catch(fail);
     });
 })();
