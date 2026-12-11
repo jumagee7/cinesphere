@@ -4790,10 +4790,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               autofocus: _tvLayout,
               onKeyEvent: _onPlayerKey,
               // The player's chrome scales up on focus AND wears a subtle
-              // green glow ring, so a remote's focused control is easy to
-              // spot from the couch without covering the picture.
+              // green glow ring (scoped to this route only) so a remote's
+              // focused control is easy to spot from the couch without
+              // covering the picture.
               child: TvFocusRingScope(
                 showRing: true,
+                ringColor: AppColors.secondary,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [

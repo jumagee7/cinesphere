@@ -1,4 +1,3 @@
-import 'package:cinesphere/core/theme/app_colors.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -38,14 +37,22 @@ final Map<ShortcutActivator, Intent> tvShortcuts = <ShortcutActivator, Intent>{
 /// Full-screen media chrome reads better without an outline scribbled over the
 /// artwork: the player controls already scale up on focus, so wrapping them in
 /// this scope with [showRing] `false` swaps the ring for the grow.
+///
+/// [ringColor] optionally tints the ring for the subtree and, when set, adds a
+/// soft outward glow. Leave it null to keep the default solid white border.
 class TvFocusRingScope extends InheritedWidget {
   const TvFocusRingScope({
     super.key,
     required this.showRing,
+    this.ringColor,
     required super.child,
   });
 
   final bool showRing;
+
+  /// Optional ring color for the subtree. When non-null the border is drawn in
+  /// this color with a soft glow; null keeps the default white border.
+  final Color? ringColor;
 
   /// Whether focus rings should be drawn for the nearest enclosing scope.
   /// Defaults to true when no scope is present.
@@ -55,9 +62,13 @@ class TvFocusRingScope extends InheritedWidget {
           ?.showRing ??
       true;
 
+  /// The ring color for the nearest enclosing scope, or null when none is set.
+  static Color? ringColorFor(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<TvFocusRingScope>()?.ringColor;
+
   @override
   bool updateShouldNotify(TvFocusRingScope oldWidget) =>
-      showRing != oldWidget.showRing;
+      showRing != oldWidget.showRing || ringColor != oldWidget.ringColor;
 }
 
 /// A focus-driven activation wrapper for remote / keyboard (10-foot) use.
@@ -219,41 +230,41 @@ class _TvFocusableState extends State<TvFocusable>
     return KeyEventResult.handled;
   }
 
-  /// A subtle green-themed focus ring that glows outwards.
-  ///
-  /// A crisp emerald border gives the focused edge, while two layered soft
-  /// shadows fade the glow outward so the element is easy to spot from the
-  /// couch without overwhelming the artwork underneath.
   Widget _buildRing() {
-    const Color ringColor = AppColors.secondary;
+    final color = TvFocusRingScope.ringColorFor(context);
+    final BoxDecoration decoration;
+    if (color != null) {
+      // A themed ring with a soft outward glow — used by the video player so
+      // focused controls read clearly from the couch.
+      decoration = BoxDecoration(
+        borderRadius: BorderRadius.circular(widget.borderRadius),
+        border: Border.all(color: color.withValues(alpha: 0.9), width: 2),
+        boxShadow: [
+          BoxShadow(
+            color: color.withValues(alpha: 0.45),
+            blurRadius: 12,
+            spreadRadius: 1,
+          ),
+          BoxShadow(
+            color: color.withValues(alpha: 0.20),
+            blurRadius: 26,
+            spreadRadius: 4,
+          ),
+        ],
+      );
+    } else {
+      // Default solid white border used everywhere else.
+      decoration = BoxDecoration(
+        borderRadius: BorderRadius.circular(widget.borderRadius),
+        border: Border.all(color: Colors.white, width: 3),
+      );
+    }
     return Positioned(
       left: 0,
       right: 0,
       top: 0,
       bottom: widget.ringBottomInset,
-      child: IgnorePointer(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(widget.borderRadius),
-            border: Border.all(
-              color: ringColor.withValues(alpha: 0.9),
-              width: 2,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: ringColor.withValues(alpha: 0.45),
-                blurRadius: 12,
-                spreadRadius: 1,
-              ),
-              BoxShadow(
-                color: ringColor.withValues(alpha: 0.20),
-                blurRadius: 26,
-                spreadRadius: 4,
-              ),
-            ],
-          ),
-        ),
-      ),
+      child: IgnorePointer(child: DecoratedBox(decoration: decoration)),
     );
   }
 
