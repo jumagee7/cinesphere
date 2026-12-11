@@ -285,6 +285,14 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   }
 
   List<Widget> _buildActions() {
+    // Every action grows while it holds focus, the same cue the player's chrome
+    // uses — a Material focus overlay is invisible on a 10-foot screen.
+    return _actionButtons()
+        .map<Widget>((button) => _FocusScale(child: button))
+        .toList();
+  }
+
+  List<Widget> _actionButtons() {
     switch (_state) {
       case _UpdateState.idle:
         return [
@@ -385,6 +393,46 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 }
 
 // ─── Helper widgets ───────────────────────────────────────────────────────────
+
+/// Grows its child while the child (or anything inside it) holds focus.
+///
+/// The dialog's actions are plain Material buttons, which only paint a faint
+/// overlay on focus — easy to miss from a couch. A non-focusable [Focus]
+/// wrapper reports focus for its whole subtree (a [FocusNode] is "focused"
+/// whenever a descendant is), so one wrapper per button is all the plumbing
+/// that's needed to scale the one that is active.
+class _FocusScale extends StatefulWidget {
+  const _FocusScale({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_FocusScale> createState() => _FocusScaleState();
+}
+
+class _FocusScaleState extends State<_FocusScale> {
+  /// A dialog's action row is tight, so the grow stays modest — enough to read
+  /// as "this one", not enough to push the buttons into each other.
+  static const double _scale = 1.12;
+
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: (focused) {
+        if (focused != _focused) setState(() => _focused = focused);
+      },
+      child: AnimatedScale(
+        scale: _focused ? _scale : 1,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        child: widget.child,
+      ),
+    );
+  }
+}
 
 class _DownloadProgress extends StatelessWidget {
   final double progress;

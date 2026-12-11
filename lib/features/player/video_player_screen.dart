@@ -2725,6 +2725,47 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
   }
 
+  /// Whether Back has something on screen to peel away before it is allowed to
+  /// leave the player: the episodes panel, a transient HUD, or the chrome. The
+  /// error card is excluded — Back should still escape a dead player.
+  bool get _hasDismissibleOverlay =>
+      _error == null &&
+      (_showEpisodesPanel ||
+          _showNextEpisode ||
+          _showSkipIntro ||
+          _controlsVisible);
+
+  /// Peels the top-most visible overlay, in the order a viewer expects them to
+  /// stack: episodes panel, next-episode HUD, skip-intro pill, then the chrome.
+  /// Returns true when the press was consumed, so the caller can stop it from
+  /// popping the route.
+  bool _dismissTopOverlay() {
+    if (_showEpisodesPanel) {
+      _closeEpisodesPanel();
+      return true;
+    }
+    if (_showNextEpisode) {
+      _nextEpisodeDismissed = true;
+      _nextEpisodeTimer?.cancel();
+      _setNextEpisodeVisible(false);
+      return true;
+    }
+    if (_showSkipIntro) {
+      // Mark it dismissed so the next playback tick doesn't immediately put the
+      // pill back — same latch the skip action sets.
+      _skipIntroDismissed = true;
+      _setSkipIntroVisible(false);
+      return true;
+    }
+    if (_controlsVisible) {
+      _hideTimer?.cancel();
+      setState(() => _controlsVisible = false);
+      if (_tvLayout) _playerFocusNode.requestFocus();
+      return true;
+    }
+    return false;
+  }
+
   /// With the chrome hidden the surface owns the remote: the first D-pad press
   /// brings the controls back (and puts the ring on play), instead of moving
   /// an invisible ring around. A select press on the surface toggles playback.
@@ -2732,15 +2773,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    // The episodes panel takes the ring and the keys while it is up: Escape /
-    // Back closes it, and every other key is left for the panel's own traversal
-    // so the surface's "bring the chrome back" shortcut doesn't fight it.
-    if (_showEpisodesPanel) {
-      if (event.logicalKey == LogicalKeyboardKey.escape ||
-          event.logicalKey == LogicalKeyboardKey.goBack) {
-        _closeEpisodesPanel();
+    // Back / Escape first peels whatever GUI is up — the episodes panel, a HUD,
+    // or the chrome — and only falls through to the route pop once nothing is
+    // showing. Returning `ignored` hands the press to the DismissIntent
+    // shortcut (see tvShortcuts), which is what leaves the player.
+    if (event.logicalKey == LogicalKeyboardKey.escape ||
+        event.logicalKey == LogicalKeyboardKey.goBack) {
+      if (_error == null && _dismissTopOverlay()) {
         return KeyEventResult.handled;
       }
+      return KeyEventResult.ignored;
+    }
+    // The episodes panel takes the ring and the keys while it is up: every
+    // other key is left for the panel's own traversal so the surface's "bring
+    // the chrome back" shortcut doesn't fight it.
+    if (_showEpisodesPanel) {
       return KeyEventResult.ignored;
     }
     if (_error != null) return KeyEventResult.ignored;
@@ -4348,6 +4395,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool get _isSeriesPlayback =>
       !widget.isTrailer && widget.movie.isTV && _episodeNumber != null;
 
+  /// Whether the Episodes picker applies at all. Looser than
+  /// [_isSeriesPlayback] on purpose: the picker is worth showing for any TV
+  /// episode, even one whose exact episode number the caller did not pass, so
+  /// the viewer can always reach the rest of the season.
+  bool get _canBrowseEpisodes => !widget.isTrailer && widget.movie.isTV;
+
   bool get _hasPreviousEpisode => (_episodeNumber ?? 1) > 1;
 
   /// Whether a further episode exists in this season. Unknown until TMDB
@@ -4408,7 +4461,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   /// Opens the side panel, fetching this season's episode list once.
   void _openEpisodesPanel() {
-    if (!mounted || !_isSeriesPlayback || _swappingSource) return;
+    if (!mounted || !_canBrowseEpisodes || _swappingSource) return;
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
     setState(() => _showEpisodesPanel = true);
@@ -4700,11 +4753,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   @override
   Widget build(BuildContext context) {
     return PopScope(
-        canPop: !_showEpisodesPanel,
+        // Back on a remote arrives as a platform pop, not a key event, so the
+        // player has to keep the route alive while any GUI is on screen — the
+        // panel, a HUD, or the chrome — and peel it instead of leaving.
+        canPop: !_hasDismissibleOverlay,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) {
-            // Back closes the side panel first, before leaving the player.
-            _closeEpisodesPanel();
+            // Back closed the top-most overlay (panel, HUD, or controls); the
+            // next Back, with nothing left to peel, is allowed to leave.
+            _dismissTopOverlay();
             return;
           }
           _persistProgress(_controller,
@@ -5604,7 +5661,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             focusNode: _playFocusNode,
             onSelect: _togglePlay,
             semanticLabel: playing ? 'Pause' : 'Play',
-            scale: 1.08,
+            scale: 1.16,
             borderRadius: 36,
             child: GestureDetector(
               onTap: _togglePlay,
@@ -5727,7 +5784,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             ];
 
             final utilities = <Widget>[
-              if (_isSeriesPlayback && !tiny) ...[
+              // Deliberately not gated on `tiny`: the picker is the only way
+              // back to the rest of a season, so it stays on the bar at every
+              // width (the Wrap below folds it onto its own line when narrow).
+              if (_canBrowseEpisodes) ...[
                 _CircleIconButton(
                   icon: Icons.format_list_bulleted_rounded,
                   size: _theme.iconSize - 6,
@@ -6618,7 +6678,10 @@ class _CircleIconButton extends StatelessWidget {
     return TvFocusable(
       onSelect: onTap,
       semanticLabel: semanticLabel,
-      scale: 1.12,
+      // The player's chrome grows instead of drawing a ring, so the grow has to
+      // carry the whole focus cue on its own — 1.12 read as "did something
+      // move?" on a 42px circle. A third again the size is unmistakable.
+      scale: 1.3,
       borderRadius: (size + 16) / 2,
       child: GestureDetector(
         onTap: onTap,
@@ -6655,7 +6718,9 @@ class _PillButton extends StatelessWidget {
     return TvFocusable(
       onSelect: onTap,
       semanticLabel: label,
-      scale: 1.08,
+      // Same reasoning as _CircleIconButton: the pill is small, so the grow is
+      // the only focus cue it gets.
+      scale: 1.22,
       borderRadius: 999,
       child: GestureDetector(
         onTap: onTap,
