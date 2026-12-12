@@ -119,7 +119,7 @@ class SettingsService extends ChangeNotifier {
   SharedPreferences? _prefs;
 
   // ── Playback ─────────────────────────────────────────────────────────────
-  VideoQuality _streamQuality = VideoQuality.auto;
+  VideoQuality _streamQuality = VideoQuality.hd720;
   DownloadQuality _downloadQuality = DownloadQuality.ask;
   bool _autoPlay = true;
   bool _skipIntro = false;
