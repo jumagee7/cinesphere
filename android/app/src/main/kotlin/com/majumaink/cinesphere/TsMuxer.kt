@@ -31,25 +31,34 @@ object TsMuxer {
         outputPath: String,
         videoSegments: List<String>? = null,
         audioSegments: List<String>? = null,
-        expectedDurationMs: Long? = null
+        expectedDurationMs: Long? = null,
+        onProgress: ((Double) -> Unit)? = null
     ): Boolean {
         val multiSegmentTs = !videoSegments.isNullOrEmpty() && videoSegments.size > 1
-        if (multiSegmentTs) {
-            if (muxSegmentLists(videoSegments!!, audioSegments, outputPath, expectedDurationMs)) {
-                return true
+        val muxSuccess = if (multiSegmentTs) {
+            if (muxSegmentLists(videoSegments!!, audioSegments, outputPath, expectedDurationMs, onProgress)) {
+                true
+            } else {
+                Log.w(TAG, "Segment-by-segment remux failed; trying single-file mux")
+                muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)
             }
-            Log.w(TAG, "Segment-by-segment remux failed; trying single-file mux")
-            return muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)
+        } else {
+            if (muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)) {
+                true
+            } else if (!videoSegments.isNullOrEmpty()) {
+                Log.w(TAG, "Single-file mux failed; trying segment-by-segment remux (${videoSegments.size} segments)")
+                muxSegmentLists(videoSegments, audioSegments, outputPath, expectedDurationMs)
+            } else {
+                false
+            }
         }
-
-        if (muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)) {
-            return true
+        
+        // Fix MP4 metadata after successful muxing to correct duration issues
+        if (muxSuccess && File(outputPath).exists()) {
+            Mp4Faststart.optimize(outputPath)
         }
-        if (!videoSegments.isNullOrEmpty()) {
-            Log.w(TAG, "Single-file mux failed; trying segment-by-segment remux (${videoSegments.size} segments)")
-            return muxSegmentLists(videoSegments, audioSegments, outputPath, expectedDurationMs)
-        }
-        return false
+        
+        return muxSuccess
     }
 
     private fun muxSingleFiles(
@@ -172,7 +181,8 @@ object TsMuxer {
         videoSegments: List<String>,
         audioSegments: List<String>?,
         outputPath: String,
-        expectedDurationMs: Long?
+        expectedDurationMs: Long?,
+        onProgress: ((Double) -> Unit)? = null
     ): Boolean {
         val firstVideo = videoSegments.firstOrNull { File(it).exists() } ?: return false
         var muxer: MediaMuxer? = null
@@ -239,6 +249,11 @@ object TsMuxer {
             val bufferHolder = arrayOf(ByteBuffer.allocateDirect(INITIAL_BUFFER_SIZE))
             val info = MediaCodec.BufferInfo()
 
+            // Progress weights: video dominates; audio gets a small slice
+            // only when an audio track was actually found.
+            val videoProgressWeight = if (audioOut != -1) 0.85 else 1.0
+            val audioProgressWeight = if (audioOut != -1) 0.15 else 0.0
+
             var videoSamples = 0
             var videoSegsWritten = 0
             var videoOffsetUs = 0L
@@ -247,7 +262,8 @@ object TsMuxer {
             var videoLastRawPts: Long? = null
             var videoStepUs = videoStepDefaultUs
 
-            for (seg in videoSegments) {
+            for (vi in videoSegments.indices) {
+                val seg = videoSegments[vi]
                 val list = mutableListOf<MediaExtractor>()
                 try {
                     val opened = openTrack(seg, "video/", list) ?: continue
@@ -274,6 +290,9 @@ object TsMuxer {
                     Log.w(TAG, "Skipping corrupt video segment $seg: ${e.message}")
                 } finally {
                     list.forEach { try { it.release() } catch (_: Exception) {} }
+                    onProgress?.invoke(
+                        videoProgressWeight * (vi + 1).toDouble() / videoSegments.size
+                    )
                 }
             }
 
@@ -302,7 +321,8 @@ object TsMuxer {
                 var audioLastRawPts: Long? = null
                 var audioStepUs = audioStepDefaultUs
 
-                for (seg in aSegs) {
+                for (ai in aSegs.indices) {
+                    val seg = aSegs[ai]
                     val list = mutableListOf<MediaExtractor>()
                     try {
                         val opened = openTrack(seg, "audio/", list) ?: continue
@@ -328,6 +348,10 @@ object TsMuxer {
                         Log.w(TAG, "Skipping corrupt audio segment $seg: ${e.message}")
                     } finally {
                         list.forEach { try { it.release() } catch (_: Exception) {} }
+                        onProgress?.invoke(
+                            videoProgressWeight +
+                                audioProgressWeight * (ai + 1).toDouble() / aSegs.size
+                        )
                     }
                 }
             }

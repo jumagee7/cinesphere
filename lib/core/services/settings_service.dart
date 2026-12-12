@@ -130,6 +130,7 @@ class SettingsService extends ChangeNotifier {
   int _parallelSourceCount = 1;
   bool _enablePip = false;
   bool _preloadNextEpisode = true;
+  bool _fadePlayerTitleBar = true;
 
   // ── Subtitles ────────────────────────────────────────────────────────────
   bool _subtitlesEnabled = false;
@@ -201,6 +202,7 @@ class SettingsService extends ChangeNotifier {
   int get parallelSourceCount => _parallelSourceCount;
   bool get enablePip => _enablePip;
   bool get preloadNextEpisode => _preloadNextEpisode;
+  bool get fadePlayerTitleBar => _fadePlayerTitleBar;
   bool get subtitlesEnabled => _subtitlesEnabled;
   String get subtitleLanguage => _subtitleLanguage;
   SubtitleSize get subtitleSize => _subtitleSize;
@@ -309,6 +311,7 @@ class SettingsService extends ChangeNotifier {
     _parallelSourceCount = p.getInt('parallelSourceCount') ?? 1;
     _enablePip = p.getBool('enablePip') ?? false;
     _preloadNextEpisode = p.getBool('preloadNextEpisode') ?? true;
+    _fadePlayerTitleBar = p.getBool('fadePlayerTitleBar') ?? true;
     _subtitlesEnabled = p.getBool('subtitlesEnabled') ?? false;
     _subtitleLanguage = p.getString('subtitleLanguage') ?? 'English';
     _subtitleSize = SubtitleSize.values[p.getInt('subtitleSize') ?? 1];
@@ -454,6 +457,11 @@ class SettingsService extends ChangeNotifier {
   void setPreloadNextEpisode(bool v) {
     _preloadNextEpisode = v;
     _persistBool('preloadNextEpisode', v);
+  }
+
+  void setFadePlayerTitleBar(bool v) {
+    _fadePlayerTitleBar = v;
+    _persistBool('fadePlayerTitleBar', v);
   }
 
   void setSubtitlesEnabled(bool v) {

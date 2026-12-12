@@ -314,6 +314,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onChanged: s.setPreloadNextEpisode,
         ),
         _SwitchTile(
+          icon: Icons.title_rounded,
+          title: 'Fade Title Bar',
+          subtitle: 'Title bar fades away completely with player controls',
+          value: s.fadePlayerTitleBar,
+          onChanged: s.setFadePlayerTitleBar,
+        ),
+        _SwitchTile(
           icon: Icons.fast_forward_rounded,
           title: 'Skip Intro',
           subtitle: 'Automatically skip show intros',

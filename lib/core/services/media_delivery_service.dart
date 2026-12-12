@@ -495,6 +495,7 @@ class MediaDeliveryService extends ChangeNotifier {
     String id, {
     bool deleteAfterExport = false,
     List<String> subfolders = const [],
+    void Function(double progress)? onProgress,
   }) async {
     final item = _byId(id);
     if (item == null || !item.isComplete) {
@@ -525,6 +526,7 @@ class MediaDeliveryService extends ChangeNotifier {
           storageTarget: _storageTarget,
           outputPathOverride: temporaryMp4,
           preserveStaging: true,
+          onProgress: onProgress,
         );
         if (converted == null || converted.isEmpty) {
           throw StateError(
@@ -996,7 +998,7 @@ class MediaDeliveryService extends ChangeNotifier {
             id,
             beforeFold.copyWith(
               status: DownloadStatus.converting,
-              progress: 1.0,
+              progress: 0.0,
               speed: null,
             ),
           );
@@ -1010,6 +1012,12 @@ class MediaDeliveryService extends ChangeNotifier {
           episode: item.episode,
           episodeTitle: item.episodeTitle,
           storageTarget: _storageTarget,
+          onProgress: (p) {
+            final cur = _byId(id);
+            if (cur != null && cur.status == DownloadStatus.converting) {
+              _updateItem(id, cur.copyWith(progress: p.clamp(0.0, 1.0)));
+            }
+          },
         );
         if (folded != null && folded.isNotEmpty) {
           finalPath = folded;

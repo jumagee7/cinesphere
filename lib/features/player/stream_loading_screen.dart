@@ -1,6 +1,7 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -285,35 +286,12 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
     final movie = widget.movie;
     return Scaffold(
       backgroundColor: Colors.black,
+      // No backdrop here: the player shows the same artwork as its pre-init
+      // surface, and painting it on both screens made playback look like it
+      // loaded the artwork twice before the video started.
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Backdrop
-          if (movie.backdropUrl.isNotEmpty)
-            Positioned.fill(
-              child: CachedNetworkImage(
-                imageUrl: movie.backdropUrl,
-                fit: BoxFit.cover,
-                memCacheWidth: 1280,
-                maxWidthDiskCache: 1280,
-                errorWidget: (_, __, ___) => const SizedBox.shrink(),
-              ),
-            ),
-          // Scrim
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.black.withValues(alpha: 0.72),
-                    Colors.black.withValues(alpha: 0.96),
-                  ],
-                ),
-              ),
-            ),
-          ),
           // Back button
           SafeArea(
             child: Align(
@@ -392,126 +370,185 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
   }
 
   Widget _buildError() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.signal_wifi_statusbar_connected_no_internet_4_rounded,
-            color: AppColors.secondary, size: 56),
-        const SizedBox(height: 20),
-        Text(
-          'Playback Failed',
-          style: AppTheme.heroTitle.copyWith(fontSize: 22),
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 8),
-        Text(
-          _error != null && _error!.isNotEmpty
-              ? _error!
-              : 'Could not load a playable stream for this title.',
-          style: AppTheme.metadata.copyWith(
-            color: AppColors.onSurfaceVariant,
-            fontSize: 13,
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.5),
+                blurRadius: 28,
+                offset: const Offset(0, 10),
+              ),
+            ],
           ),
-          textAlign: TextAlign.center,
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 24),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            TvFocusable(
-              onSelect: () => Navigator.of(context).pop(),
-              borderRadius: 12,
-              child: OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.arrow_back_rounded),
-                label: const Text('Go Back'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: const BorderSide(color: Colors.white24),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(20),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0E1118).withValues(alpha: 0.86),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: AppColors.error.withValues(alpha: 0.22),
                   ),
                 ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            TvFocusable(
-              autofocus: true,
-              onSelect: () => _resolve(isManualRetry: true),
-              borderRadius: 12,
-              child: FilledButton.icon(
-                onPressed: () => _resolve(isManualRetry: true),
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Retry'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.secondary,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            TvFocusable(
-              onSelect: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => const DiagnosticsScreen(),
-                  ),
-                );
-              },
-              borderRadius: 8,
-              child: TextButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const DiagnosticsScreen(),
+                padding: const EdgeInsets.fromLTRB(28, 30, 28, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 64,
+                      height: 64,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: AppColors.error.withValues(alpha: 0.12),
+                        border: Border.all(
+                          color: AppColors.error.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.error_outline_rounded,
+                        color: AppColors.error,
+                        size: 32,
+                      ),
                     ),
-                  );
-                },
-                icon: const Icon(Icons.bug_report_rounded,
-                    size: 16, color: AppColors.secondary),
-                label: const Text(
-                  'View Diagnostic Logs',
-                  style: TextStyle(
-                    color: AppColors.secondary,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
+                    const SizedBox(height: 18),
+                    Text(
+                      'Playback failed',
+                      style: AppTheme.sectionTitle.copyWith(fontSize: 20),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _error != null && _error!.isNotEmpty
+                          ? _error!
+                          : 'Could not load a playable stream for this title.',
+                      style: AppTheme.metadata.copyWith(
+                        color: AppColors.onSurfaceVariant,
+                        fontSize: 13,
+                        height: 1.45,
+                      ),
+                      textAlign: TextAlign.center,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 26),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        TvFocusable(
+                          onSelect: () => Navigator.of(context).pop(),
+                          borderRadius: 999,
+                          scale: 1.12,
+                          focusOverlayColor:
+                              Colors.black.withValues(alpha: 0.28),
+                          child: TextButton.icon(
+                            onPressed: () => Navigator.of(context).pop(),
+                            icon: const Icon(Icons.arrow_back_rounded,
+                                size: 18),
+                            label: const Text('Back'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppColors.onSurfaceVariant,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 20, vertical: 12),
+                            ),
+                          ),
+                        ),
+                        TvFocusable(
+                          autofocus: true,
+                          onSelect: () => _resolve(isManualRetry: true),
+                          borderRadius: 999,
+                          scale: 1.12,
+                          focusOverlayColor:
+                              Colors.black.withValues(alpha: 0.28),
+                          child: FilledButton.icon(
+                            onPressed: () => _resolve(isManualRetry: true),
+                            icon: const Icon(Icons.refresh_rounded,
+                                size: 18),
+                            label: const Text('Retry'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.primary,
+                              foregroundColor: AppColors.onPrimary,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 24, vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(999)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        TvFocusable(
+                          onSelect: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const DiagnosticsScreen(),
+                              ),
+                            );
+                          },
+                          borderRadius: 8,
+                          scale: 1.08,
+                          child: TextButton.icon(
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const DiagnosticsScreen(),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.bug_report_rounded,
+                                size: 15, color: AppColors.onSurfaceMuted),
+                            label: const Text(
+                              'View diagnostic logs',
+                              style: TextStyle(
+                                color: AppColors.onSurfaceMuted,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        TvFocusable(
+                          onSelect: () => DiagnosticService.instance
+                              .copyReportToClipboard(context),
+                          borderRadius: 8,
+                          scale: 1.08,
+                          child: TextButton.icon(
+                            onPressed: () => DiagnosticService.instance
+                                .copyReportToClipboard(context),
+                            icon: const Icon(Icons.copy_rounded,
+                                size: 15, color: AppColors.onSurfaceMuted),
+                            label: const Text(
+                              'Copy logs',
+                              style: TextStyle(
+                                color: AppColors.onSurfaceMuted,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(width: 8),
-            TvFocusable(
-              onSelect: () =>
-                  DiagnosticService.instance.copyReportToClipboard(context),
-              borderRadius: 8,
-              child: TextButton.icon(
-                onPressed: () =>
-                    DiagnosticService.instance.copyReportToClipboard(context),
-                icon: const Icon(Icons.copy_rounded,
-                    size: 16, color: Colors.white70),
-                label: const Text(
-                  'Copy Logs',
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
-      ],
+      ),
     );
   }
 }

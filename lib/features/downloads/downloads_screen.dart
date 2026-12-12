@@ -40,6 +40,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   String? _showName;
   int? _seasonNumber;
   final Set<String> _exportingDownloads = {};
+  final Map<String, double> _exportProgress = {};
   bool _deviceScanAttempted = false;
   bool _isScanningDeviceDownloads = false;
   bool _devicePermissionPermanentlyDenied = false;
@@ -651,6 +652,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       watchProgress: watched ? 1.0 : rawProgress,
       isExporting:
           _exportingDownloads.contains(item.id) || item.exportAfterDownload,
+      exportProgress: _exportProgress[item.id],
       onExportMp4: isDeviceVideo ? null : () => _confirmExport(delivery, item),
       onPlay: () => _playDownload(item, playlist: playlist),
       onDelete: isDeviceVideo ? null : () => _confirmDelete(delivery, item),
@@ -724,6 +726,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         item.id,
         deleteAfterExport: deleteAfterExport,
         subfolders: _exportSubfoldersForItem(item),
+        onProgress: (p) {
+          if (mounted) setState(() => _exportProgress[item.id] = p);
+        },
       );
       if (!mounted) return;
       final message = deleteAfterExport
@@ -746,7 +751,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         ),
       );
     } finally {
-      if (mounted) setState(() => _exportingDownloads.remove(item.id));
+      if (mounted) {
+        setState(() {
+          _exportingDownloads.remove(item.id);
+          _exportProgress.remove(item.id);
+        });
+      }
     }
   }
 
@@ -822,6 +832,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         await delivery.exportDownloadAsMp4(
           item.id,
           subfolders: subfoldersForItem(item),
+          onProgress: (p) {
+            if (mounted) setState(() => _exportProgress[item.id] = p);
+          },
         );
         succeeded++;
       } catch (error) {
@@ -830,6 +843,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         if (mounted) {
           setState(() {
             _exportingDownloads.remove(item.id);
+            _exportProgress.remove(item.id);
             _folderExportedCount++;
           });
         }
@@ -1505,6 +1519,7 @@ class _DownloadItemCard extends StatelessWidget {
   final DownloadItem item;
   final double? watchProgress;
   final bool isExporting;
+  final double? exportProgress;
   final VoidCallback? onExportMp4;
   final VoidCallback? onPlay;
   final VoidCallback? onPause;
@@ -1517,6 +1532,7 @@ class _DownloadItemCard extends StatelessWidget {
     required this.item,
     this.watchProgress,
     this.isExporting = false,
+    this.exportProgress,
     this.onExportMp4,
     this.onPlay,
     this.onPause,
@@ -1643,17 +1659,22 @@ class _DownloadItemCard extends StatelessWidget {
                             if (isConverting) ...[
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(4),
-                                child: const LinearProgressIndicator(
+                                child: LinearProgressIndicator(
+                                  value: item.progress > 0
+                                      ? item.progress
+                                      : null,
                                   minHeight: 4,
                                   backgroundColor:
                                       AppColors.surfaceContainerHighest,
-                                  valueColor: AlwaysStoppedAnimation(
+                                  valueColor: const AlwaysStoppedAnimation(
                                       AppColors.secondary),
                                 ),
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'Converting to MP4…',
+                                item.progress > 0
+                                    ? 'Converting to MP4… ${(item.progress * 100).toStringAsFixed(0)}%'
+                                    : 'Converting to MP4…',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTheme.metadata.copyWith(
@@ -1727,6 +1748,30 @@ class _DownloadItemCard extends StatelessWidget {
                                   ),
                                 ],
                               ),
+                              if (exportProgress != null) ...[
+                                const SizedBox(height: 6),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(3),
+                                  child: LinearProgressIndicator(
+                                    value: exportProgress!.clamp(0.0, 1.0),
+                                    minHeight: 3,
+                                    backgroundColor:
+                                        AppColors.surfaceContainerHighest,
+                                    valueColor: const AlwaysStoppedAnimation(
+                                        AppColors.primaryLight),
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Exporting MP4… ${(exportProgress! * 100).toStringAsFixed(0)}%',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTheme.metadata.copyWith(
+                                    fontSize: 10,
+                                    color: AppColors.primaryLight,
+                                  ),
+                                ),
+                              ],
                               if (watchProgress != null &&
                                   watchProgress! > 0.01) ...[
                                 const SizedBox(height: 6),

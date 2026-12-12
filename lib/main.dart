@@ -13,6 +13,7 @@ import 'core/services/media_orchestrator_service.dart';
 import 'core/services/notification_service.dart';
 import 'core/services/os_notifications.dart';
 import 'core/services/stream_resolver_service.dart';
+import 'core/services/live_tv_service.dart';
 import 'core/services/diagnostic_service.dart';
 import 'core/providers/movie_provider.dart';
 
@@ -104,6 +105,8 @@ void main() async {
   await notificationService.initialize();
   deliveryService.addOnCompleteCallback(notificationService.onDownloadComplete);
 
+  final liveTvService = LiveTvService();
+
   final movieProvider = MovieProvider(orchestrator);
   notificationService.attach(
     provider: movieProvider,
@@ -124,6 +127,7 @@ void main() async {
         ChangeNotifierProvider.value(value: profileService),
         ChangeNotifierProvider.value(value: libraryService),
         ChangeNotifierProvider.value(value: deliveryService),
+        ChangeNotifierProvider.value(value: liveTvService),
         ChangeNotifierProvider.value(value: notificationService),
         Provider<MediaOrchestratorService>.value(value: orchestrator),
         ChangeNotifierProvider.value(value: movieProvider),

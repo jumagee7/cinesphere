@@ -149,6 +149,8 @@ class PlatformMediaChannel {
 
   static const MethodChannel _muxChannel =
       MethodChannel('cinesphere/media_mux');
+  static const EventChannel _muxProgressChannel =
+      EventChannel('cinesphere/media_mux_progress');
   static const MethodChannel _storageChannel =
       MethodChannel('cinesphere/storage');
 
@@ -191,9 +193,22 @@ class PlatformMediaChannel {
     List<String>? videoSegments,
     List<String>? audioSegments,
     int? expectedDurationMs,
+    void Function(double progress)? onProgress,
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       return false;
+    }
+    StreamSubscription<dynamic>? progressSub;
+    if (onProgress != null) {
+      try {
+        progressSub = _muxProgressChannel.receiveBroadcastStream().listen(
+          (event) {
+            if (event is num) {
+              onProgress(event.toDouble().clamp(0.0, 1.0));
+            }
+          },
+        );
+      } catch (_) {}
     }
     try {
       final res = await _muxChannel.invokeMethod<bool>('muxTsToMp4', {
@@ -210,6 +225,8 @@ class PlatformMediaChannel {
       return res ?? false;
     } catch (_) {
       return false;
+    } finally {
+      await progressSub?.cancel();
     }
   }
 

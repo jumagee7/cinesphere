@@ -26,6 +26,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -39,6 +40,7 @@ class MainActivity : FlutterFragmentActivity() {
     private val EXTERNAL_PLAYER_CHANNEL = "cinesphere/external_player"
     private val DOWNLOAD_CHANNEL = "cinesphere/downloads"
     private val MEDIA_MUX_CHANNEL = "cinesphere/media_mux"
+    private val MUX_PROGRESS_CHANNEL = "cinesphere/media_mux_progress"
     private val INSTALL_CHANNEL = "cinesphere/install"
     private val STORAGE_CHANNEL = "cinesphere/storage"
 
@@ -48,6 +50,11 @@ class MainActivity : FlutterFragmentActivity() {
     private var isPlaying = true
     private var enableAutoPip = false
     private lateinit var videoPreviewHandler: VideoPreviewHandler
+
+    @Volatile
+    private var muxProgressSink: EventChannel.EventSink? = null
+    @Volatile
+    private var lastMuxProgressAt = 0L
 
     // Network Stats
     private var lastRxBytes: Long = 0
@@ -238,6 +245,17 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
+        // 6b. Mux progress events (segment-by-segment remux fraction 0..1)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, MUX_PROGRESS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    muxProgressSink = events
+                }
+                override fun onCancel(arguments: Any?) {
+                    muxProgressSink = null
+                }
+            })
+
         // 7. HLS segment muxing (fold .ts segments into one MP4 file)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_MUX_CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "muxTsToMp4") {
@@ -261,7 +279,18 @@ class MainActivity : FlutterFragmentActivity() {
                             outputPath = outputPath,
                             videoSegments = videoSegments,
                             audioSegments = audioSegments,
-                            expectedDurationMs = expectedDurationMs
+                            expectedDurationMs = expectedDurationMs,
+                            onProgress = { fraction ->
+                                // EventSink must be touched on the platform
+                                // thread; throttle to ~10 updates/sec.
+                                val now = System.currentTimeMillis()
+                                if (fraction >= 1.0 || now - lastMuxProgressAt > 100) {
+                                    lastMuxProgressAt = now
+                                    runOnUiThread {
+                                        muxProgressSink?.success(fraction)
+                                    }
+                                }
+                            }
                         )
                     } catch (e: Exception) {
                         false

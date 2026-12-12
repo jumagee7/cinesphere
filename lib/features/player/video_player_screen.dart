@@ -27,6 +27,7 @@ import '../../core/services/tmdb_service.dart';
 import '../../core/services/trakt_service.dart';
 import '../../core/services/video_service.dart';
 import '../../core/services/stream_proxy_service.dart';
+import '../../core/services/playback_buffer_config.dart';
 import '../../core/services/diagnostic_service.dart';
 import '../../core/services/intro_times_service.dart';
 import '../../core/theme/app_colors.dart';
@@ -147,6 +148,10 @@ class VideoPlayerScreen extends StatefulWidget {
   /// list and never fall back to resolving a network stream.
   final bool downloadPlayback;
 
+  /// Linear live TV: no watch history, progress, scrobbling, intro detection
+  /// or episode navigation — the stream has no beginning or end to track.
+  final bool isLive;
+
   final VoidCallback? onPlayNext;
   final VoidCallback? onPlayPrevious;
 
@@ -167,6 +172,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.masterPlaylist,
     this.obfHosts = const [],
     this.downloadPlayback = false,
+    this.isLive = false,
     this.onPlayNext,
     this.onPlayPrevious,
   });
@@ -187,6 +193,7 @@ class VideoPlayerScreen extends StatefulWidget {
     List<AudioTrackOption> audioTracks = const [],
     String? masterPlaylist,
     bool downloadPlayback = false,
+    bool isLive = false,
     VoidCallback? onPlayNext,
     VoidCallback? onPlayPrevious,
   }) {
@@ -217,6 +224,7 @@ class VideoPlayerScreen extends StatefulWidget {
       audioTracks: audioTracks,
       masterPlaylist: masterPlaylist,
       downloadPlayback: downloadPlayback,
+      isLive: isLive,
       onPlayNext: onPlayNext,
       onPlayPrevious: onPlayPrevious,
     );
@@ -531,9 +539,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   /// True when HLS Auto mode can rely on ExoPlayer's native multi-variant ABR
   /// without tearing down and recreating [VideoPlayerController] mid-playback.
+  ///
+  /// Never true while playing through the local stream proxy: ExoPlayer's
+  /// bandwidth meter would measure loopback throughput instead of the real
+  /// upstream link and pin the top variant, causing endless rebuffering on
+  /// slower connections. Through the proxy our own ladder takes over — it
+  /// samples actual relayed upstream bytes (same path TV layout already uses).
   bool get _usesNativeAutoAbr =>
       _quality == VideoQuality.auto &&
       !_tvLayout &&
+      !_currentControllerUsesProxy &&
       !_isCurrentSourceOffline &&
       _supportsQualitySelection;
 
@@ -869,8 +884,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!_supportsQualitySelection) return;
     StreamProxyService.instance.takeRelayedBytes();
     _lastQualitySampleAt = null;
-    _qualitySampleTimer =
-        Timer.periodic(const Duration(seconds: 3), (_) => _sampleThroughput());
+    _qualitySampleTimer = Timer.periodic(
+        _bufferConfig.throughputSampleInterval,
+        (_) => _sampleThroughput());
   }
 
   /// Samples real media throughput and walks the quality ladder down when the
@@ -883,8 +899,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final now = DateTime.now();
     final since = _lastQualitySampleAt;
     _lastQualitySampleAt = now;
-    final elapsedSec =
-        since == null ? 3.0 : now.difference(since).inMilliseconds / 1000.0;
+    final elapsedSec = since == null
+        ? _bufferConfig.throughputSampleInterval.inMilliseconds / 1000.0
+        : now.difference(since).inMilliseconds / 1000.0;
     if (!mounted) return;
     if (_usesNativeAutoAbr) return;
     final c = _controller;
@@ -914,7 +931,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (bytesPerSec < bitrate * 0.6) {
       _fastSamples = 0;
       _slowSamples++;
-      if (_slowSamples >= 3 && rung > 0) {
+      if (_slowSamples >= _bufferConfig.slowSamplesToDowngrade && rung > 0) {
+        StreamProxyService.instance.warmLowQualityVariant();
         _setServedQuality(_qualityAtRung(rung - 1), note: 'Low network');
       }
     } else if (bytesPerSec >= bitrate * 1.8) {
@@ -946,15 +964,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return;
     }
     _bufferingSince ??= now;
-    if (now.difference(_bufferingSince!) < const Duration(milliseconds: 2500)) {
+    if (now.difference(_bufferingSince!) <
+        _bufferConfig.stallDowngradeThreshold) {
       return;
     }
     _bufferingSince = null;
-    if (now.difference(_lastQualitySwitch) < const Duration(seconds: 20)) {
+    if (now.difference(_lastQualitySwitch) <
+        _bufferConfig.stallQualityCooldown) {
       return;
     }
     final rung = _rungOf(_servedQuality);
     if (rung == 0) return;
+    StreamProxyService.instance.warmLowQualityVariant();
     _setServedQuality(_qualityAtRung(rung - 1), note: 'Slow network');
   }
 
@@ -975,7 +996,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _checkForStall() {
     if (!mounted) return;
-    if (_usesNativeAutoAbr) return;
+    // Note: no _usesNativeAutoAbr early-return here. Native ABR manages
+    // quality, but it cannot recover a permanently hung load — the pause/play
+    // nudge and manifest reload below are safe under native ABR too.
     if (_controllerReplacementInProgress ||
         _swappingSource ||
         _isSwitchingStream) {
@@ -1004,6 +1027,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     _lastStallProgressAt = now;
     _stallNudges++;
+    // The link may not sustain the current quality — warm the lowest variant
+    // around the playhead so a downgrade lands on cached segments.
+    StreamProxyService.instance.warmLowQualityVariant();
     if (_stallNudges.isOdd) {
       DiagnosticService.instance.warning(
         'VideoPlayer',
@@ -1674,7 +1700,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _showCameraCopyWarning();
       // Log watch history on device for real movie/show objects
       final target = _progressTarget ?? widget.movie;
-      if (target.id.isNotEmpty && target.id != '__standalone__') {
+      if (!widget.isLive &&
+          target.id.isNotEmpty &&
+          target.id != '__standalone__') {
         _libraryService?.addToHistory(target);
       }
     });
@@ -1709,7 +1737,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     };
   }
 
+  /// Live streams get tighter stall thresholds and faster sampling — the
+  /// live edge offers no seek-back cushion, so reacting quickly beats holding
+  /// a deep buffer. VOD gets the same treatment with slightly softer stall
+  /// thresholds and a deeper prefetch (see PlaybackBufferConfig.vod).
+  late final PlaybackBufferConfig _bufferConfig = widget.isLive
+      ? PlaybackBufferConfig.live
+      : PlaybackBufferConfig.vod;
+
   void _initController() {
+    // Shape the proxy's prefetch depth to this session's buffer policy before
+    // any manifest/segment traffic flows through it.
+    StreamProxyService.instance.configureBuffer(_bufferConfig);
     final requestId = ++_controllerInitRequestId;
     _currentControllerUsesProxy = false;
     setState(() => _error = null);
@@ -1996,7 +2035,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         });
       }
       _scheduleHide();
-      _startScrobbling();
+      if (!widget.isLive) _startScrobbling();
       if (_usesNativeVideoTrackSelection &&
           _servedQuality != VideoQuality.auto) {
         unawaited(_selectNativeVideoQuality(controller, _servedQuality));
@@ -2915,7 +2954,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// the cache. Falls back to the built-in heuristics when unavailable.
   void _ensureIntroSegments() {
     final isTv = widget.movie.isTV || widget.season != null;
-    if (!isTv || widget.isTrailer) {
+    if (widget.isLive || !isTv || widget.isTrailer) {
       _introSegmentsKey = null;
       _introSegments = null;
       return;
@@ -5390,7 +5429,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 // Phones keep the title bar ghosted so a tap target stays
                 // visible; on a TV a half-lit bar is just UI that never went
                 // away, so it fades out completely.
-                opacity: visible ? 1.0 : (_tvLayout ? 0.0 : 0.45),
+                opacity: visible ? 1.0 : (context.read<SettingsService>().fadePlayerTitleBar ? 0.0 : 0.45),
                 duration: const Duration(milliseconds: 200),
                 curve: Curves.easeOut,
                 // Fully transparent on TV, so it must not stay tappable or
@@ -6451,88 +6490,154 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.error_outline_rounded,
-                color: AppColors.error, size: 56),
-            const SizedBox(height: 16),
-            Text('Playback error', style: AppTheme.sectionTitle),
-            const SizedBox(height: 8),
-            Text(
-              _error ?? 'Unknown error',
-              style: AppTheme.metadata,
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              alignment: WrapAlignment.center,
-              children: [
-                TvFocusable(
-                  onSelect: () => Navigator.of(context).pop(),
-                  borderRadius: 999,
-                  scale: 1.12,
-                  focusOverlayColor: Colors.black.withValues(alpha: 0.28),
-                  child: TextButton.icon(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    label: const Text('Back'),
-                    style: TextButton.styleFrom(foregroundColor: Colors.white),
-                  ),
-                ),
-                TvFocusable(
-                  focusNode: _errorRetryFocusNode,
-                  autofocus: true,
-                  onSelect: _retryPlayback,
-                  borderRadius: 999,
-                  scale: 1.12,
-                  focusOverlayColor: Colors.black.withValues(alpha: 0.28),
-                  child: FilledButton.icon(
-                    onPressed: _retryPlayback,
-                    icon: const Icon(Icons.refresh_rounded),
-                    label: const Text('Retry'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(999)),
-                    ),
-                  ),
-                ),
-                TvFocusable(
-                  onSelect: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const DiagnosticsScreen(),
-                      ),
-                    );
-                  },
-                  borderRadius: 999,
-                  scale: 1.12,
-                  focusOverlayColor: Colors.black.withValues(alpha: 0.28),
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const DiagnosticsScreen(),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.bug_report_rounded, size: 18),
-                    label: const Text('View Logs'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white70,
-                      side: const BorderSide(color: Colors.white24),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(999)),
-                    ),
-                  ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 400),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.5),
+                  blurRadius: 28,
+                  offset: const Offset(0, 10),
                 ),
               ],
             ),
-          ],
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(20),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0E1118).withValues(alpha: 0.86),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: AppColors.error.withValues(alpha: 0.22),
+                    ),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(28, 30, 28, 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 64,
+                        height: 64,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AppColors.error.withValues(alpha: 0.12),
+                          border: Border.all(
+                            color: AppColors.error.withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.error_outline_rounded,
+                          color: AppColors.error,
+                          size: 32,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        'Playback failed',
+                        style: AppTheme.sectionTitle.copyWith(fontSize: 20),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _error ?? 'Unknown error',
+                        style: AppTheme.metadata.copyWith(
+                          color: AppColors.onSurfaceVariant,
+                          fontSize: 13,
+                          height: 1.45,
+                        ),
+                        textAlign: TextAlign.center,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 26),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          TvFocusable(
+                            onSelect: () => Navigator.of(context).pop(),
+                            borderRadius: 999,
+                            scale: 1.12,
+                            focusOverlayColor:
+                                Colors.black.withValues(alpha: 0.28),
+                            child: TextButton.icon(
+                              onPressed: () => Navigator.of(context).pop(),
+                              icon: const Icon(Icons.arrow_back_rounded,
+                                  size: 18),
+                              label: const Text('Back'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: AppColors.onSurfaceVariant,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 20, vertical: 12),
+                              ),
+                            ),
+                          ),
+                          TvFocusable(
+                            focusNode: _errorRetryFocusNode,
+                            autofocus: true,
+                            onSelect: _retryPlayback,
+                            borderRadius: 999,
+                            scale: 1.12,
+                            focusOverlayColor:
+                                Colors.black.withValues(alpha: 0.28),
+                            child: FilledButton.icon(
+                              onPressed: _retryPlayback,
+                              icon: const Icon(Icons.refresh_rounded,
+                                  size: 18),
+                              label: const Text('Retry'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: AppColors.onPrimary,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 24, vertical: 12),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(999)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      TvFocusable(
+                        onSelect: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const DiagnosticsScreen(),
+                            ),
+                          );
+                        },
+                        borderRadius: 8,
+                        scale: 1.08,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const DiagnosticsScreen(),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.bug_report_rounded,
+                              size: 15, color: AppColors.onSurfaceMuted),
+                          label: const Text(
+                            'View diagnostic logs',
+                            style: TextStyle(
+                              color: AppColors.onSurfaceMuted,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

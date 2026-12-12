@@ -11,6 +11,8 @@ import 'download_engine.dart';
 import 'settings_service.dart';
 import 'stream_resolver_service.dart';
 
+import 'playback_buffer_config.dart';
+
 class ProxyRequestStats {
   final int totalRequests;
   final int successfulRequests;
@@ -67,6 +69,35 @@ class StreamProxyService {
   int _maxRequestDurationMs = 0;
   bool _hasLoggedRequestSummary = false;
   Duration _slowRequestThreshold = const Duration(seconds: 2);
+
+  // ── Pre-buffering / throughput ──────────────────────────────────────────
+  int _prefetchDepth = 2;
+  int _prefetchCacheLimit = 32 * 1024 * 1024;
+  final Map<String, _CachedSegment> _prefetchCache = {};
+  int _prefetchCacheBytes = 0;
+  final Set<String> _prefetchInFlight = {};
+
+  /// playlistUrl -> ordered segment URLs, learned from media playlists the
+  /// proxy has rewritten. Used to know which segments follow the playhead.
+  final Map<String, List<String>> _playlistSegments = {};
+
+  /// Upstream media-playlist URLs confirmed VOD (have #EXT-X-ENDLIST) —
+  /// hi-res lookahead prefetch only runs for these.
+  final Set<String> _vodPlaylists = {};
+
+  /// Variant renditions from the last master playlist, sorted best-first.
+  /// Used by hi-res lookahead to know which playlist to warm.
+  List<_VariantEntry> _knownVariants = const [];
+
+  /// Variant playlists currently being fetched for hi-res lookahead.
+  final Set<String> _playlistFetchInFlight = {};
+
+  /// Last media segment URL relayed to the player — lets an external trigger
+  /// (e.g. stall recovery) warm the low-quality variant around the playhead.
+  String? _lastMediaSegmentUrl;
+
+  /// Rolling per-request throughput samples (bytes/sec), newest last.
+  final List<int> _throughputSamples = [];
   File? _localEntryFile;
   Directory? _localRootDir;
   Set<String> _localEncryptedTsPaths = const {};
@@ -92,6 +123,24 @@ class StreamProxyService {
       );
     }
     _slowRequestThreshold = threshold;
+  }
+
+  /// Applies a [PlaybackBufferConfig]: how far ahead the proxy prefetches
+  /// HLS segments and how much memory the prefetch cache may use.
+  void configureBuffer(PlaybackBufferConfig config) {
+    _prefetchDepth = config.prefetchSegments.clamp(0, 6);
+    _prefetchCacheLimit = config.prefetchCacheBytes;
+  }
+
+  /// Estimated upstream throughput in bytes/sec, averaged over the most
+  /// recent relayed requests. Zero until enough samples exist.
+  double get estimatedThroughputBytesPerSec {
+    if (_throughputSamples.isEmpty) return 0;
+    var sum = 0;
+    for (final s in _throughputSamples) {
+      sum += s;
+    }
+    return sum / _throughputSamples.length;
   }
 
   // ─── Public API ─────────────────────────────────────────────────────────────
@@ -240,6 +289,15 @@ class StreamProxyService {
     _localEncryptedTsPaths = const {};
     _initialManifest = null;
     _obfHosts = const [];
+    _prefetchCache.clear();
+    _prefetchCacheBytes = 0;
+    _prefetchInFlight.clear();
+    _playlistSegments.clear();
+    _vodPlaylists.clear();
+    _knownVariants = const [];
+    _playlistFetchInFlight.clear();
+    _lastMediaSegmentUrl = null;
+    _throughputSamples.clear();
     try {
       await s?.close(force: true);
     } catch (_) {}
@@ -286,6 +344,23 @@ class StreamProxyService {
     }
 
     final fetchUrl = _resolveUrl(req.uri, targetUrl);
+    var requestBytes = 0;
+
+    // Pre-buffering hit: a prefetched segment is served straight from memory,
+    // skipping the upstream round trip entirely.
+    final cachedSegment = _prefetchCache.remove(fetchUrl);
+    if (cachedSegment != null) {
+      _prefetchCacheBytes -= cachedSegment.bytes.length;
+      req.response
+        ..statusCode = HttpStatus.ok
+        ..headers.set('access-control-allow-origin', '*')
+        ..headers.set('content-type', cachedSegment.contentType)
+        ..headers.set('content-length', '${cachedSegment.bytes.length}');
+      req.response.add(cachedSegment.bytes);
+      await req.response.close();
+      return;
+    }
+
     final stopwatch = Stopwatch()..start();
     final requestKind = _requestKind(fetchUrl);
     var requestFailed = false;
@@ -323,8 +398,19 @@ class StreamProxyService {
         upstreamReq.headers['Range'] = rangeHeader;
       }
 
-      final streamed =
-          await _client.send(upstreamReq).timeout(const Duration(seconds: 30));
+      // Dead restream endpoints accept the connection then never answer —
+      // fail fast with a clean 504 so the player's retry path engages
+      // instead of hanging on a socket that will never produce bytes.
+      final http.StreamedResponse streamed;
+      try {
+        streamed = await _client
+            .send(upstreamReq)
+            .timeout(const Duration(seconds: 15));
+      } on TimeoutException {
+        req.response.statusCode = HttpStatus.gatewayTimeout;
+        await req.response.close();
+        return;
+      }
 
       final contentType = streamed.headers['content-type'] ?? '';
       final fetchUriPath =
@@ -355,7 +441,17 @@ class StreamProxyService {
               fetchUrl.endsWith('/stream.m3u8'));
 
       if (isM3u8) {
-        final rawBytes = await _collectBytes(streamed.stream);
+        final List<int> rawBytes;
+        try {
+          // The send timeout only covers response headers — the body can
+          // still stall forever on a half-dead endpoint, so bound it too.
+          rawBytes = await _collectBytes(streamed.stream)
+              .timeout(const Duration(seconds: 10));
+        } on TimeoutException {
+          req.response.statusCode = HttpStatus.gatewayTimeout;
+          await req.response.close();
+          return;
+        }
         final body = isObfManifest
             ? BingeApiResolverService.decodeObfuscatedManifestBytes(rawBytes)
             : utf8.decode(rawBytes, allowMalformed: true);
@@ -381,6 +477,11 @@ class StreamProxyService {
           ..headers.set('content-type', 'application/vnd.apple.mpegurl');
         req.response.write(_rewriteM3u8(body, fetchUrl));
         await req.response.close();
+        // Media playlists (not masters) reveal the upcoming segment list —
+        // remember it so segment requests can prefetch their successors.
+        if (!body.contains('#EXT-X-STREAM-INF')) {
+          _learnPlaylistSegments(fetchUrl, body);
+        }
         return;
       }
 
@@ -445,10 +546,17 @@ class StreamProxyService {
       // Stream bytes directly — avoids buffering large segments in memory.
       await req.response.addStream(relayStream.map((chunk) {
         _relayedBytes += chunk.length;
+        requestBytes += chunk.length;
         return chunk;
       }));
 
       await req.response.close();
+      // A completed media segment means the playhead advanced — warm the
+      // cache with the segments that come right after it.
+      if (requestKind == 'media' && requestBytes > 0) {
+        _lastMediaSegmentUrl = fetchUrl;
+        unawaited(_prefetchNeighbors(fetchUrl));
+      }
     } catch (_) {
       requestFailed = true;
       rethrow;
@@ -459,6 +567,7 @@ class StreamProxyService {
         durationMs: stopwatch.elapsedMilliseconds,
         statusCode: req.response.statusCode,
         failed: requestFailed,
+        bytes: requestBytes,
       );
     }
   }
@@ -491,9 +600,18 @@ class StreamProxyService {
     required int durationMs,
     required int statusCode,
     required bool failed,
+    int bytes = 0,
   }) {
     _requestCount++;
     _totalRequestDurationMs += durationMs;
+    // Rolling throughput estimate from bytes actually relayed per request —
+    // this is the same measurement the player's quality sampler consumes.
+    if (bytes > 0 && durationMs > 0) {
+      _throughputSamples.add((bytes * 1000) ~/ durationMs);
+      if (_throughputSamples.length > 20) {
+        _throughputSamples.removeAt(0);
+      }
+    }
     if (durationMs > _maxRequestDurationMs) {
       _maxRequestDurationMs = durationMs;
     }
@@ -1127,6 +1245,10 @@ class StreamProxyService {
           variants.add(_VariantEntry(
             tag: _rewriteTagUris(line, base),
             url: _proxyUrl(streamUrl, base),
+            sourceUrl: streamUrl.startsWith('http://') ||
+                    streamUrl.startsWith('https://')
+                ? streamUrl
+                : base.resolve(streamUrl).toString(),
             height: height,
             bandwidth: bandwidth,
           ));
@@ -1148,6 +1270,16 @@ class StreamProxyService {
     if (variants.isEmpty) {
       return m3u8;
     }
+
+    // Best-first copy for quality lookahead: bandwidth is the truest quality
+    // signal (RESOLUTION is often missing), height breaks ties.
+    _knownVariants = List<_VariantEntry>.of(variants)
+      ..sort((a, b) {
+        final byBandwidth = b.bandwidth.compareTo(a.bandwidth);
+        if (byBandwidth != 0) return byBandwidth;
+        return (b.height > 0 ? b.height : 0)
+            .compareTo(a.height > 0 ? a.height : 0);
+      });
 
     if (keepAllForAuto) {
       // Put a balanced 720p variant first so frame 1 starts quickly without
@@ -1246,18 +1378,240 @@ class StreamProxyService {
 
   static void _log(String msg, {LogLevel level = LogLevel.info}) =>
       DiagnosticService.instance.log('StreamProxy', msg, level: level);
+
+  // ─── Pre-buffering ────────────────────────────────────────────────────────
+
+  /// Remembers the segment list of a media playlist so a completed segment
+  /// request can locate its successors. Only non-master playlists qualify —
+  /// their URI lines are the media segments themselves.
+  void _learnPlaylistSegments(String playlistUrl, String body) {
+    final lines = body.split('\n');
+    final segments = <String>[];
+    final base = Uri.tryParse(playlistUrl);
+    if (base == null) return;
+    for (final raw in lines) {
+      final line = raw.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+      try {
+        segments.add(base.resolve(line).toString());
+      } catch (_) {}
+      if (segments.length > 20000) break;
+    }
+    if (segments.length < 2) return;
+    // Keep the map small — live playlists refresh constantly and old variant
+    // playlists are dead weight.
+    if (_playlistSegments.length >= 8) {
+      _playlistSegments.remove(_playlistSegments.keys.first);
+    }
+    _playlistSegments[playlistUrl] = segments;
+    if (body.contains('#EXT-X-ENDLIST')) {
+      _vodPlaylists.add(playlistUrl);
+    }
+  }
+
+  /// Locates [segmentUrl] in a learned playlist.
+  ({String key, List<String> segments, int index})? _locateSegment(
+      String segmentUrl) {
+    for (final entry in _playlistSegments.entries) {
+      final i = entry.value.indexOf(segmentUrl);
+      if (i >= 0) return (key: entry.key, segments: entry.value, index: i);
+    }
+    return null;
+  }
+
+  /// After a segment finishes relaying, find it in a known playlist and
+  /// prefetch the next [_prefetchDepth] segments into memory. When the player
+  /// asks for them moments later the proxy answers instantly instead of
+  /// waiting on the upstream CDN — this is the pre-buffering strategy.
+  ///
+  /// Also keeps quality lookahead warm: the top variant on fast links (so an
+  /// upgrade is instant) and the lowest variant always (so a downgrade never
+  /// rebuffers — its segments are small enough to get through degraded links).
+  Future<void> _prefetchNeighbors(String segmentUrl) async {
+    if (_prefetchDepth <= 0) return;
+    // On a measured-slow link, prefetching several segments at once steals
+    // bandwidth from the segment the player actually needs next — shrink the
+    // depth (or skip entirely) until throughput recovers.
+    final bps = estimatedThroughputBytesPerSec;
+    var depth = _prefetchDepth;
+    if (bps > 0 && bps < 400000) {
+      depth = 0;
+    } else if (bps > 0 && bps < 1500000) {
+      depth = depth.clamp(0, 1);
+    }
+    final loc = _locateSegment(segmentUrl);
+    if (loc == null) return;
+    if (depth > 0) {
+      for (var i = loc.index + 1;
+          i < loc.segments.length && i <= loc.index + depth;
+          i++) {
+        unawaited(_prefetchSegment(loc.segments[i]));
+      }
+    }
+    unawaited(_prefetchHiResLookahead(loc.key, loc.index));
+    unawaited(_prefetchLowResLookahead(loc.key, loc.index));
+  }
+
+  /// Warms the lowest-quality variant around the current playhead. Called by
+  /// the player when a stall suggests the link can't sustain the current
+  /// quality — the subsequent downgrade then lands on cached segments
+  /// instead of rebuffering. Safe to call repeatedly; the prefetch cache
+  /// dedupes.
+  void warmLowQualityVariant() {
+    final seg = _lastMediaSegmentUrl;
+    if (seg == null) return;
+    final loc = _locateSegment(seg);
+    if (loc == null) return;
+    unawaited(_prefetchLowResLookahead(loc.key, loc.index, ahead: 3));
+  }
+
+  /// Keeps the next [ahead] segments of the *lowest* quality variant warm.
+  /// Unlike hi-res lookahead this runs on every link — 480p segments are a
+  /// fraction of the size, so they still download when the connection is
+  /// too weak for the current quality.
+  Future<void> _prefetchLowResLookahead(String playlistKey, int index,
+      {int ahead = 2}) async {
+    if (_knownVariants.length < 2) return;
+    if (!_vodPlaylists.contains(playlistKey)) return;
+    final low = _knownVariants.last;
+    if (low.sourceUrl == playlistKey) return; // already on the lowest rung
+
+    var segments = _playlistSegments[low.sourceUrl];
+    if (segments == null) {
+      segments = await _fetchPlaylistSegments(low.sourceUrl);
+      if (segments == null || segments.isEmpty) return;
+    }
+    for (var i = index + 1;
+        i < segments.length && i <= index + ahead;
+        i++) {
+      unawaited(_prefetchSegment(segments[i]));
+    }
+  }
+
+  /// Netflix-style lookahead: when the measured link is fast enough, keep the
+  /// next couple of segments of the *top* quality variant warm in the prefetch
+  /// cache. If ABR/quality selection upgrades mid-movie those segments are
+  /// already local — the switch is instant instead of rebuffering.
+  Future<void> _prefetchHiResLookahead(String playlistKey, int index) async {
+    // Only meaningful when the player can actually switch variants.
+    if (_qualityTarget != VideoQuality.auto &&
+        _qualityTarget != VideoQuality.highest) {
+      return;
+    }
+    // VOD only — live windows shift and hi-res edge segments may not exist.
+    if (!_vodPlaylists.contains(playlistKey)) return;
+    // ~24 Mbps sustained: genuinely fast link, worth spending on lookahead.
+    final bps = estimatedThroughputBytesPerSec;
+    if (bps <= 0 || bps < 3000000) return;
+    if (_knownVariants.length < 2) return;
+
+    final top = _knownVariants.first;
+    if (top.sourceUrl == playlistKey) return; // already on the best variant
+
+    var segments = _playlistSegments[top.sourceUrl];
+    if (segments == null) {
+      segments = await _fetchPlaylistSegments(top.sourceUrl);
+      if (segments == null || segments.isEmpty) return;
+    }
+    // Variant playlists describe the same content in the same order, so the
+    // playhead index in the current playlist maps onto the top variant.
+    for (var i = index + 1;
+        i < segments.length && i <= index + 2;
+        i++) {
+      unawaited(_prefetchSegment(segments[i]));
+    }
+  }
+
+  /// Fetches a variant's media playlist upstream and learns its segment list.
+  /// Returns null on any failure — lookahead is best-effort.
+  Future<List<String>?> _fetchPlaylistSegments(String playlistUrl) async {
+    if (_playlistFetchInFlight.contains(playlistUrl)) return null;
+    _playlistFetchInFlight.add(playlistUrl);
+    try {
+      final req = http.Request('GET', Uri.parse(playlistUrl))
+        ..headers.addAll(_headers)
+        ..followRedirects = true
+        ..maxRedirects = 5;
+      final res = await _client.send(req).timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return null;
+      final bytes = await _collectBytes(res.stream)
+          .timeout(const Duration(seconds: 15));
+      final body = utf8.decode(bytes, allowMalformed: true);
+      if (!body.contains('#EXTM3U')) return null;
+      _learnPlaylistSegments(playlistUrl, body);
+      return _playlistSegments[playlistUrl];
+    } catch (_) {
+      return null;
+    } finally {
+      _playlistFetchInFlight.remove(playlistUrl);
+    }
+  }
+
+  Future<void> _prefetchSegment(String url) async {
+    if (_prefetchCache.containsKey(url) ||
+        _prefetchInFlight.contains(url)) {
+      return;
+    }
+    _prefetchInFlight.add(url);
+    try {
+      final req = http.Request('GET', Uri.parse(url))
+        ..headers.addAll(_headers)
+        ..followRedirects = true
+        ..maxRedirects = 5;
+      final res = await _client.send(req).timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) return;
+      final declared = int.tryParse(res.headers['content-length'] ?? '');
+      if (declared != null && declared > _prefetchCacheLimit ~/ 2) return;
+      final bytes = await _collectBytes(res.stream);
+      if (bytes.length > _prefetchCacheLimit ~/ 2) return;
+      _storePrefetched(
+        url,
+        bytes,
+        res.headers['content-type'] ?? 'video/mp2t',
+      );
+    } catch (_) {
+      // Prefetch is best-effort — the real request path is untouched.
+    } finally {
+      _prefetchInFlight.remove(url);
+    }
+  }
+
+  void _storePrefetched(String url, List<int> bytes, String contentType) {
+    if (_prefetchCache.containsKey(url)) return;
+    _prefetchCache[url] = _CachedSegment(bytes, contentType);
+    _prefetchCacheBytes += bytes.length;
+    // Evict oldest entries until back under the byte budget.
+    while (_prefetchCacheBytes > _prefetchCacheLimit &&
+        _prefetchCache.isNotEmpty) {
+      final oldest = _prefetchCache.keys.first;
+      _prefetchCacheBytes -= _prefetchCache[oldest]!.bytes.length;
+      _prefetchCache.remove(oldest);
+    }
+  }
 }
 
 class _VariantEntry {
   final String tag;
   final String url;
+
+  /// Upstream (non-proxy) media-playlist URL — used to match the variant the
+  /// player is actually on and to fetch sibling variant playlists for
+  /// hi-res lookahead prefetch.
+  final String sourceUrl;
   final int height;
   final int bandwidth;
 
   const _VariantEntry({
     required this.tag,
     required this.url,
+    required this.sourceUrl,
     required this.height,
     required this.bandwidth,
   });
+}
+
+class _CachedSegment {
+  final List<int> bytes;
+  final String contentType;
+  const _CachedSegment(this.bytes, this.contentType);
 }
