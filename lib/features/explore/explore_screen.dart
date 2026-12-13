@@ -39,6 +39,18 @@ class _ExploreScreenState extends State<ExploreScreen>
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   late final FocusNode _searchFocusNode;
+
+  /// Where the ring lands after a remote commits a search. Leaving it on the
+  /// field strands the D-pad: a focused text field swallows the arrows for
+  /// caret movement, so the results below are unreachable.
+  final FocusNode _firstResultNode = FocusNode(debugLabel: 'First result');
+
+  /// Waits for the first result card to mount after a remote search. The search
+  /// is debounced and then goes to the network, so the grid is never rebuilt
+  /// with the new results on the next frame — a single post-frame focus request
+  /// lands on the field and leaves the ring there instead of on the results.
+  Timer? _resultFocusWait;
+
   String _query = '';
   List<String> _recentSearches = const [];
   late String _activeCategory;
@@ -307,6 +319,7 @@ class _ExploreScreenState extends State<ExploreScreen>
   /// remote's keys land on the keyboard instead.
   void _openTvKeyboard() {
     if (_isEditing) return;
+    _cancelResultFocus();
     setState(() => _isEditing = true);
   }
 
@@ -314,6 +327,7 @@ class _ExploreScreenState extends State<ExploreScreen>
   /// ring back to the field so the next press reopens the keyboard.
   void _closeTvKeyboard() {
     if (!_isEditing) return;
+    _cancelResultFocus();
     setState(() => _isEditing = false);
     _searchFocusNode.requestFocus();
   }
@@ -324,7 +338,50 @@ class _ExploreScreenState extends State<ExploreScreen>
     setState(() => _isEditing = false);
     context.read<MovieProvider>().search(query);
     if (query.isNotEmpty) unawaited(_rememberSearch(query));
-    _searchFocusNode.requestFocus();
+    _focusFirstResult();
+  }
+
+  /// Hands the ring to the first result once the grid holds the new search.
+  ///
+  /// [MovieProvider.search] debounces (~400ms) and then hits the network, so the
+  /// results are not on screen the frame after the keyboard closes. Poll for
+  /// the first card to mount and take the ring then, with a deadline as the
+  /// backstop; if nothing arrives (an empty result set) the field keeps it so
+  /// the remote is never left with nothing focused.
+  void _focusFirstResult() {
+    _resultFocusWait?.cancel();
+    var waited = Duration.zero;
+    const step = Duration(milliseconds: 100);
+    const deadline = Duration(seconds: 3);
+    _resultFocusWait = Timer.periodic(step, (timer) {
+      waited += step;
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      // Only move the ring if it is still where the submit left it — on the
+      // field or nowhere. If the user already walked off, leave them alone.
+      final current = FocusManager.instance.primaryFocus;
+      final stillOurs = current == null ||
+          identical(current, _searchFocusNode) ||
+          identical(current, _firstResultNode);
+      if (_firstResultNode.context != null && stillOurs) {
+        timer.cancel();
+        _firstResultNode.requestFocus();
+        return;
+      }
+      if (waited >= deadline) {
+        timer.cancel();
+        if (stillOurs) _searchFocusNode.requestFocus();
+      }
+    });
+  }
+
+  /// Abandons a pending result-focus wait — the ring is being placed elsewhere
+  /// (the keyboard reopened, or the remote chose where to go).
+  void _cancelResultFocus() {
+    _resultFocusWait?.cancel();
+    _resultFocusWait = null;
   }
 
   /// Replaces the query and re-runs the search. The controller is driven by
@@ -422,13 +479,16 @@ class _ExploreScreenState extends State<ExploreScreen>
     };
     if (direction == null) return KeyEventResult.ignored;
 
-    // On TV the field is a plain stop on the ladder, exactly like a card, so
-    // the global DirectionalFocusIntent owns the arrows.
-    if (_remoteTextEntry) return KeyEventResult.ignored;
-
-    if (direction == TraversalDirection.left ||
-        direction == TraversalDirection.right) {
-      // Left/right stay with the caret while there is text to walk through.
+    // A focused text field swallows the arrows for caret movement: the
+    // framework's text-editing shortcuts sit closer to the field than the app's
+    // directional bindings, so the global DirectionalFocusIntent never sees the
+    // press and the ring is stranded on the field. On TV the field is a plain
+    // stop on the ladder exactly like a card, so drive the traversal ourselves.
+    if (!_remoteTextEntry &&
+        (direction == TraversalDirection.left ||
+            direction == TraversalDirection.right)) {
+      // Off a TV, left/right stay with the caret while there is text to walk
+      // through.
       final text = _searchController.text;
       final selection = _searchController.selection;
       final atEdge = text.isEmpty ||
@@ -499,7 +559,9 @@ class _ExploreScreenState extends State<ExploreScreen>
     WidgetsBinding.instance.removeObserver(this);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
+    _resultFocusWait?.cancel();
     _searchFocusNode.dispose();
+    _firstResultNode.dispose();
     _searchController.dispose();
     for (final node in _categoryNodes.values) {
       node.dispose();
@@ -590,166 +652,179 @@ class _ExploreScreenState extends State<ExploreScreen>
             ? provider.isLoadingMoreGenre
             : provider.isLoadingMoreExplore);
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: Stack(
-        children: [
-          // While the in-app keyboard is up the page is out of the D-pad's
-          // reach, so no arrow can walk the ring out from under the keys.
-          ExcludeFocusTraversal(
-            excluding: tvKeyboardOpen,
-            child: CustomScrollView(
-              controller: _scrollController,
-              // Directional focus only reaches children that are already built,
-              // so TV layout keeps the rows further down the page alive.
-              scrollCacheExtent: ScrollCacheExtent.pixels(
-                context.select((SettingsService s) => s.useTvLayout)
-                    ? 1500
-                    : 250,
-              ),
-              slivers: [
-                _buildSearchHeader(),
-                if (_query.trim().isEmpty && _recentSearches.isNotEmpty)
-                  _buildRecentSearches(),
-                SliverPersistentHeader(
-                  pinned: true,
-                  delegate:
-                      StickyFilterHeaderDelegate(child: _buildCategories()),
+    return PopScope(
+      // A remote's Back arrives as a platform pop, not a key the in-app
+      // keyboard can claim — without this it pops the route (straight home)
+      // instead of just closing the keys. While the keyboard is up, swallow the
+      // pop and dismiss it; a second Back then leaves the screen as usual.
+      canPop: !tvKeyboardOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _closeTvKeyboard();
+      },
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        body: Stack(
+          children: [
+            // While the in-app keyboard is up the page is out of the D-pad's
+            // reach, so no arrow can walk the ring out from under the keys.
+            ExcludeFocusTraversal(
+              excluding: tvKeyboardOpen,
+              child: CustomScrollView(
+                controller: _scrollController,
+                // Directional focus only reaches children that are already built,
+                // so TV layout keeps the rows further down the page alive.
+                scrollCacheExtent: ScrollCacheExtent.pixels(
+                  context.select((SettingsService s) => s.useTvLayout)
+                      ? 1500
+                      : 250,
                 ),
-                if (showGenreGrid && !metrics.couch) ..._genreGridSlivers(),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-                    child: Row(
-                      children: [
-                        Text(
-                          _query.isNotEmpty
-                              ? 'Search Results'
-                              : (_activeCategory != 'All'
-                                  ? _activeCategory
-                                  : 'Explore Catalog'),
-                          style: AppTheme.sectionTitle.copyWith(fontSize: 18),
-                        ),
-                        const Spacer(),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            '${movies.length} titles',
-                            style: AppTheme.metadata.copyWith(
-                              color: AppColors.primaryLight,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                slivers: [
+                  _buildSearchHeader(),
+                  if (_query.trim().isEmpty && _recentSearches.isNotEmpty)
+                    _buildRecentSearches(),
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate:
+                        StickyFilterHeaderDelegate(child: _buildCategories()),
                   ),
-                ),
-                if (movies.isEmpty)
+                  if (showGenreGrid && !metrics.couch) ..._genreGridSlivers(),
                   SliverToBoxAdapter(
-                    child: isLoadingGenre
-                        ? const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 64),
-                            child: Center(
-                              child: CircularProgressIndicator(
-                                  color: AppColors.primary),
-                            ),
-                          )
-                        : Padding(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+                      child: Row(
+                        children: [
+                          Text(
+                            _query.isNotEmpty
+                                ? 'Search Results'
+                                : (_activeCategory != 'All'
+                                    ? _activeCategory
+                                    : 'Explore Catalog'),
+                            style: AppTheme.sectionTitle.copyWith(fontSize: 18),
+                          ),
+                          const Spacer(),
+                          Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 24, vertical: 48),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.movie_filter_rounded,
-                                    size: 56, color: AppColors.outlineVariant),
-                                const SizedBox(height: 16),
-                                Text(
-                                  'No matching titles found',
-                                  style: AppTheme.cardTitle
-                                      .copyWith(color: Colors.white70),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Try adjusting your search query or choosing another category.',
-                                  textAlign: TextAlign.center,
-                                  style: AppTheme.metadata.copyWith(
-                                      color: AppColors.onSurfaceVariant),
-                                ),
-                              ],
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              '${movies.length} titles',
+                              style: AppTheme.metadata.copyWith(
+                                color: AppColors.primaryLight,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                  )
-                else
-                  SliverPadding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    sliver: SliverGrid(
-                      delegate: SliverChildBuilderDelegate(
-                        (_, i) {
-                          if (i >= movies.length - 6) {
-                            WidgetsBinding.instance.addPostFrameCallback(
-                              (_) => _maybeLoadMore(),
-                            );
-                          }
-                          return _SearchResultCard(
-                            movie: movies[i],
-                            onOpen: () {
-                              final q = _query.trim();
-                              if (q.isNotEmpty) unawaited(_rememberSearch(q));
-                            },
-                          );
-                        },
-                        childCount: movies.length,
-                      ),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: metrics.posterColumns,
-                        childAspectRatio: metrics.posterAspectRatio,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 12,
+                        ],
                       ),
                     ),
                   ),
-                if (showGenreGrid && metrics.couch) ..._genreGridSlivers(),
-                if (isLoadingMore)
-                  const SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 24),
-                      child: Center(
-                        child: SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.5,
-                            color: AppColors.primaryLight,
+                  if (movies.isEmpty)
+                    SliverToBoxAdapter(
+                      child: isLoadingGenre
+                          ? const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 64),
+                              child: Center(
+                                child: CircularProgressIndicator(
+                                    color: AppColors.primary),
+                              ),
+                            )
+                          : Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 24, vertical: 48),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.movie_filter_rounded,
+                                      size: 56,
+                                      color: AppColors.outlineVariant),
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    'No matching titles found',
+                                    style: AppTheme.cardTitle
+                                        .copyWith(color: Colors.white70),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'Try adjusting your search query or choosing another category.',
+                                    textAlign: TextAlign.center,
+                                    style: AppTheme.metadata.copyWith(
+                                        color: AppColors.onSurfaceVariant),
+                                  ),
+                                ],
+                              ),
+                            ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      sliver: SliverGrid(
+                        delegate: SliverChildBuilderDelegate(
+                          (_, i) {
+                            if (i >= movies.length - 6) {
+                              WidgetsBinding.instance.addPostFrameCallback(
+                                (_) => _maybeLoadMore(),
+                              );
+                            }
+                            return _SearchResultCard(
+                              movie: movies[i],
+                              focusNode: i == 0 ? _firstResultNode : null,
+                              onOpen: () {
+                                final q = _query.trim();
+                                if (q.isNotEmpty) unawaited(_rememberSearch(q));
+                              },
+                            );
+                          },
+                          childCount: movies.length,
+                        ),
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: metrics.posterColumns,
+                          childAspectRatio: metrics.posterAspectRatio,
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 12,
+                        ),
+                      ),
+                    ),
+                  if (showGenreGrid && metrics.couch) ..._genreGridSlivers(),
+                  if (isLoadingMore)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 24),
+                        child: Center(
+                          child: SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: AppColors.primaryLight,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                const SliverToBoxAdapter(child: SizedBox(height: 100)),
-              ],
-            ),
-          ),
-          if (tvKeyboardOpen)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: TvKeyboard(
-                text: _searchController.text,
-                onCharacter: _appendCharacter,
-                onBackspace: _backspace,
-                onClear: () => _setQuery(''),
-                onSubmit: _submitTvSearch,
-                onDismiss: _closeTvKeyboard,
+                  const SliverToBoxAdapter(child: SizedBox(height: 100)),
+                ],
               ),
             ),
-        ],
+            if (tvKeyboardOpen)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: TvKeyboard(
+                  text: _searchController.text,
+                  onCharacter: _appendCharacter,
+                  onBackspace: _backspace,
+                  onClear: () => _setQuery(''),
+                  onSubmit: _submitTvSearch,
+                  onDismiss: _closeTvKeyboard,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1024,7 +1099,12 @@ class _GenreCard extends StatelessWidget {
 class _SearchResultCard extends StatelessWidget {
   final Movie movie;
   final VoidCallback? onOpen;
-  const _SearchResultCard({required this.movie, this.onOpen});
+
+  /// Caller-owned node so the screen can drop the ring on the first result the
+  /// moment a remote commits a search.
+  final FocusNode? focusNode;
+
+  const _SearchResultCard({required this.movie, this.onOpen, this.focusNode});
 
   @override
   Widget build(BuildContext context) {
@@ -1043,6 +1123,7 @@ class _SearchResultCard extends StatelessWidget {
     return TvFocusable(
       onSelect: open,
       semanticLabel: movie.title,
+      focusNode: focusNode,
       child: Container(
         decoration: BoxDecoration(
           color: AppColors.surfaceContainerLow,
