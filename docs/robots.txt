@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://jumagee7.github.io/cinesphere/sitemap.xml
