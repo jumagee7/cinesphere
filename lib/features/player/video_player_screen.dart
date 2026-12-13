@@ -554,6 +554,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   VideoQuality get _proxyQualityTarget =>
       _usesNativeVideoTrackSelection ? VideoQuality.auto : _servedQuality;
 
+  /// The concrete rung Auto playback starts on. TV boxes open at 720p — their
+  /// decoders are the least consistent — and the throughput sampler promotes
+  /// toward 1080p once the link proves it can sustain the rung. Phones follow
+  /// the connectivity ceiling directly.
+  VideoQuality get _autoStartQuality =>
+      _tvLayout ? VideoQuality.hd720 : _linkQuality;
+
   /// True when current playback is served from local offline storage or downloaded media.
   bool get _isCurrentSourceOffline =>
       _isPlayingOfflineSource ||
@@ -598,17 +605,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   static VideoQuality _qualityAtRung(int rung) =>
       _qualityLadder[rung.clamp(0, _qualityLadder.length - 1)];
 
-  /// Rough download rate (bytes/sec) a variant needs to play without stalling.
+  /// Sustained throughput (bytes/sec) a variant needs to play without
+  /// stalling. These are deliberately conservative: real-world encodes run
+  /// well above the nominal rung bitrate, and underestimating here is what
+  /// let the ladder promote onto a rung the link couldn't actually hold —
+  /// the promote-then-stall-then-demote cycle users saw as periodic stutter.
   static int _bitrateOf(VideoQuality q) {
     switch (_rungOf(q)) {
       case 0:
-        return 150000;
+        return 300000;   // ~480p: 2.4 Mbps
       case 1:
-        return 350000;
+        return 700000;   // ~720p: 5.6 Mbps
       case 3:
-        return 2000000;
+        return 4500000;  // ~4K: 36 Mbps
       default:
-        return 800000;
+        return 1500000;  // ~1080p: 12 Mbps
     }
   }
 
@@ -625,6 +636,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// is available; other platforms update the proxy and reload at the position.
   void _setServedQuality(VideoQuality next, {String? note}) {
     if (!_supportsQualitySelection) return;
+    // `auto` is only meaningful where native ABR can honour it. Through the
+    // proxy it would re-serve every variant and hand rendition choice back to
+    // ExoPlayer's loopback-speed ABR — resolve it to the ladder's start rung.
+    if (next == VideoQuality.auto && _currentControllerUsesProxy) {
+      next = _autoStartQuality;
+    }
     final sameFixed = next != VideoQuality.auto &&
         _servedQuality != VideoQuality.auto &&
         _rungOf(next) == _rungOf(_servedQuality);
@@ -672,6 +689,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     VideoQuality quality,
   ) async {
     try {
+      // `auto` means "let ABR choose" — but through the proxy every segment
+      // download measures as loopback speed, so ABR would pin the top variant
+      // regardless of the real link. Proxied Auto is driven by our throughput
+      // ladder instead: resolve it to the concrete rung being served.
+      if (quality == VideoQuality.auto && _currentControllerUsesProxy) {
+        quality = _servedQuality == VideoQuality.auto
+            ? _autoStartQuality
+            : _servedQuality;
+      }
       if (!controller.isVideoTrackSupportAvailable()) {
         throw UnsupportedError('Native video track selection is unavailable.');
       }
@@ -896,10 +922,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // the stall detector will react if playback actually breaks.
     // In native Auto HLS ABR mode, ExoPlayer adapts bitrate smoothly at
     // segment boundaries — do not tear down and recreate the controller.
+    // TV is excluded: it opens Auto at 720p and the throughput sampler earns
+    // the climb to 1080p, rather than jumping straight to the link ceiling.
     if (_quality == VideoQuality.auto &&
         _isNetworkPlayback &&
         _supportsQualitySelection &&
         !_usesNativeAutoAbr &&
+        !_tvLayout &&
         linkQuality != VideoQuality.sd480) {
       _setServedQuality(linkQuality);
     }
@@ -966,7 +995,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } else if (bytesPerSec >= bitrate * 1.8) {
       _slowSamples = 0;
       _fastSamples++;
-      if (_fastSamples >= 3 && rung < _rungOf(_preferredQuality)) {
+      // Four consecutive fast samples (~8s at the VOD cadence) before
+      // climbing — one good window is not proof the link can hold the rung.
+      if (_fastSamples >= 4 && rung < _rungOf(_preferredQuality)) {
         _setServedQuality(_qualityAtRung(rung + 1));
       }
     } else {
@@ -1673,9 +1704,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _servedQuality = completedDl.quality;
       _quality = completedDl.quality;
     } else if (_quality == VideoQuality.auto) {
-      // Auto is Auto everywhere now: no TV 720p cap, the proxy serves the
-      // full ladder and the native ABR / sampler decides how high to climb.
-      _servedQuality = VideoQuality.auto;
+      // Auto resolves to a concrete starting rung — the proxy serves exactly
+      // one variant and the throughput sampler walks it up or down from here.
+      _servedQuality = _autoStartQuality;
     } else {
       _servedQuality = _preferredQuality;
     }
@@ -2593,8 +2624,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Movie? get _progressTarget {
     final movie = widget.movie;
     if (movie.id == '__standalone__') return null;
-    final season = _seasonNumber;
-    final episode = _episodeNumber;
+    // A series always plays a concrete episode — the resolvers default to
+    // S1E1 — so record that episode even when the launch carried no numbers.
+    final season = _seasonNumber ?? (_looksLikeSeries ? 1 : null);
+    final episode = _episodeNumber ?? (_looksLikeSeries ? 1 : null);
     if (season == null || episode == null) return movie;
     if (movie is TVShow && movie.season == season && movie.episode == episode) {
       return movie;
@@ -3900,10 +3933,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _isPlayingOfflineSource = false;
         _quality = selectedQuality;
         settingsService.setStreamQuality(selectedQuality);
-        _servedQuality = (selectedQuality == VideoQuality.auto ||
-                selectedQuality == VideoQuality.highest)
-            ? VideoQuality.sd480
-            : selectedQuality;
+        _servedQuality = selectedQuality == VideoQuality.auto
+            ? _autoStartQuality
+            : selectedQuality == VideoQuality.highest
+                ? VideoQuality.uhd4k
+                : selectedQuality;
         _applyProxyQuality();
 
         await _swapToSource(
@@ -4383,7 +4417,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _servedQuality = source.quality;
       _quality = source.quality;
     } else if (_quality == VideoQuality.auto) {
-      _servedQuality = VideoQuality.auto;
+      _servedQuality = _autoStartQuality;
     } else {
       _servedQuality = _preferredQuality;
     }

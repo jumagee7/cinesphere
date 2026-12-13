@@ -56,6 +56,10 @@ class _ExploreScreenState extends State<ExploreScreen>
   late String _activeCategory;
   bool _isEditing = false;
 
+  /// When the in-app keyboard was last dismissed, used to swallow the second
+  /// half of a Back press that both the keyboard and PopScope claim.
+  DateTime? _keyboardDismissedAt;
+
   /// True when text entry has to be served by the in-app [TvKeyboard] rather
   /// than the platform IME — a remote has no other way to reach the keys, and
   /// Android TV delivers the D-pad to the app even while the IME is up.
@@ -327,6 +331,11 @@ class _ExploreScreenState extends State<ExploreScreen>
   /// ring back to the field so the next press reopens the keyboard.
   void _closeTvKeyboard() {
     if (!_isEditing) return;
+    // One Back press reaches us twice on Android TV: the keyboard's own key
+    // handler AND the route's PopScope both fire for the same press. Stamp the
+    // dismissal so the PopScope pass — which rebuilds with the keyboard already
+    // gone — doesn't follow through and clear the query the user was typing.
+    _keyboardDismissedAt = DateTime.now();
     _cancelResultFocus();
     setState(() => _isEditing = false);
     // The page is still wrapped in ExcludeFocusTraversal(excluding: true)
@@ -682,7 +691,14 @@ class _ExploreScreenState extends State<ExploreScreen>
         if (tvKeyboardOpen) {
           _closeTvKeyboard();
         } else if (hasQuery) {
-          _clearSearch();
+          // The keyboard's key handler may already have consumed this same
+          // Back press (see _keyboardDismissedAt) — don't clear the query on
+          // the second helping.
+          final dismissedAt = _keyboardDismissedAt;
+          final justDismissed = dismissedAt != null &&
+              DateTime.now().difference(dismissedAt) <
+                  const Duration(milliseconds: 600);
+          if (!justDismissed) _clearSearch();
         }
       },
       child: Scaffold(

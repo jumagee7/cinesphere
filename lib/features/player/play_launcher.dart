@@ -36,6 +36,12 @@ Future<void> launchPlayer(
     if (last != null) {
       s = last.season;
       e = last.episode;
+    } else {
+      // Every resolver defaults a series with no episode to S1E1, so record
+      // the same thing — otherwise progress lands on a plain Movie(isTV) and
+      // the Continue Watching card can't say which episode is playing.
+      s = 1;
+      e = 1;
     }
   }
 
