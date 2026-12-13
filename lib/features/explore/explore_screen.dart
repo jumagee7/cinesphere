@@ -11,12 +11,14 @@ import '../../core/theme/screen_metrics.dart';
 
 import '../../core/models/movie.dart';
 import '../../core/providers/movie_provider.dart';
+import '../../core/services/device_form.dart';
 import '../../core/services/library_service.dart';
 import '../../core/services/search_history_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../shared/widgets/app_widgets.dart';
 import '../../shared/widgets/cine_artwork.dart';
 import '../../shared/widgets/tv_focus.dart';
+import '../../shared/widgets/tv_keyboard.dart';
 import '../detail/movie_detail_screen.dart';
 
 class ExploreScreen extends StatefulWidget {
@@ -41,6 +43,14 @@ class _ExploreScreenState extends State<ExploreScreen>
   List<String> _recentSearches = const [];
   late String _activeCategory;
   bool _isEditing = false;
+
+  /// True when text entry has to be served by the in-app [TvKeyboard] rather
+  /// than the platform IME — a remote has no other way to reach the keys, and
+  /// Android TV delivers the D-pad to the app even while the IME is up.
+  bool _remoteTextEntry = false;
+
+  /// Whether the in-app keyboard is on screen.
+  bool get _tvEntryActive => _isEditing && _remoteTextEntry;
 
   // Every name here must exist in TmdbService.genreNameToId, otherwise
   // MovieProvider.loadGenre resolves to no TMDB genre id and shows an empty
@@ -160,6 +170,9 @@ class _ExploreScreenState extends State<ExploreScreen>
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
+    // The in-app keyboard is a plain footer, not an IME, so an inset change is
+    // never a reason to close it.
+    if (_remoteTextEntry) return;
     final bottomInset = MediaQuery.maybeOf(context)?.viewInsets.bottom ?? 0;
     if (bottomInset == 0 && _isEditing) {
       setState(() => _isEditing = false);
@@ -170,16 +183,20 @@ class _ExploreScreenState extends State<ExploreScreen>
   /// own — on a TV the caret alone is invisible and the D-pad looks like it lost
   /// its way. Rebuild so the outline below can light up with it.
   ///
-  /// Gaining focus shows the virtual keyboard, so the D-pad must type into the
-  /// field rather than walk the app: entering focus switches into editing mode,
-  /// leaving focus leaves it.
+  /// Focus alone is not text entry: on a TV the ring travels onto the field
+  /// like any other stop and pressing OK is what opens the keyboard, so merely
+  /// arriving must not push a keyboard over the page. On a phone there is no
+  /// D-pad to press, so arriving is the only signal there is and the platform
+  /// keyboard comes up as before.
   void _onSearchFocusChanged() {
     if (!mounted) return;
     if (!_searchFocusNode.hasFocus) {
-      if (_isEditing) _isEditing = false;
-    } else if (!_isEditing) {
+      // While the in-app keyboard is up the ring lives inside it, so the field
+      // reads as unfocused — that is not a reason to close anything.
+      if (_isEditing && !_remoteTextEntry) _isEditing = false;
+    } else if (!_remoteTextEntry && !_isEditing) {
       _isEditing = true;
-      _showTvKeyboard();
+      _showSystemKeyboard();
     }
     setState(() {});
   }
@@ -204,7 +221,7 @@ class _ExploreScreenState extends State<ExploreScreen>
       _isEditing = false;
     });
     context.read<MovieProvider>().search(query);
-    _hideTvKeyboard();
+    _hideSystemKeyboard();
     unawaited(_rememberSearch(query));
   }
 
@@ -264,7 +281,9 @@ class _ExploreScreenState extends State<ExploreScreen>
     );
   }
 
-  void _showTvKeyboard() {
+  /// Ask the platform IME to appear. Only used off TV: a remote has no IME to
+  /// press, so there the [TvKeyboard] below serves instead.
+  void _showSystemKeyboard() {
     if (!mounted) return;
     unawaited(
       SystemChannels.textInput.invokeMethod<void>('TextInput.show').catchError(
@@ -273,7 +292,7 @@ class _ExploreScreenState extends State<ExploreScreen>
     );
   }
 
-  void _hideTvKeyboard() {
+  void _hideSystemKeyboard() {
     if (!mounted) return;
     unawaited(
       SystemChannels.textInput.invokeMethod<void>('TextInput.hide').catchError(
@@ -282,56 +301,116 @@ class _ExploreScreenState extends State<ExploreScreen>
     );
   }
 
-  /// Handles remote navigation and virtual keyboard typing without focus collision.
+  /// Opens the in-app D-pad keyboard. The overlay takes the ring itself once it
+  /// mounts, which is what releases the field: with the field no longer the
+  /// primary focus, the app's direction bindings stop steering the page and the
+  /// remote's keys land on the keyboard instead.
+  void _openTvKeyboard() {
+    if (_isEditing) return;
+    setState(() => _isEditing = true);
+  }
+
+  /// Remote Back / Escape, or the overlay's own dismiss: close and hand the
+  /// ring back to the field so the next press reopens the keyboard.
+  void _closeTvKeyboard() {
+    if (!_isEditing) return;
+    setState(() => _isEditing = false);
+    _searchFocusNode.requestFocus();
+  }
+
+  /// The overlay's Search key: commit and close.
+  void _submitTvSearch() {
+    final query = _searchController.text.trim();
+    setState(() => _isEditing = false);
+    context.read<MovieProvider>().search(query);
+    if (query.isNotEmpty) unawaited(_rememberSearch(query));
+    _searchFocusNode.requestFocus();
+  }
+
+  /// Replaces the query and re-runs the search. The controller is driven by
+  /// hand (the field is read-only on TV), so this is the one place a keystroke
+  /// turns into a search.
+  void _setQuery(String value) {
+    _searchController.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    setState(() => _query = value);
+    context.read<MovieProvider>().search(value);
+  }
+
+  void _appendCharacter(String char) =>
+      _setQuery(_searchController.text + char);
+
+  void _backspace() {
+    final text = _searchController.text;
+    if (text.isEmpty) return;
+    _setQuery(text.substring(0, text.length - 1));
+  }
+
+  /// Keys that stand in for a remote's OK button.
+  static bool _isActivate(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.select ||
+      key == LogicalKeyboardKey.enter ||
+      key == LogicalKeyboardKey.numpadEnter ||
+      key == LogicalKeyboardKey.gameButtonA;
+
+  static bool _isDirection(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.arrowUp ||
+      key == LogicalKeyboardKey.arrowDown ||
+      key == LogicalKeyboardKey.arrowLeft ||
+      key == LogicalKeyboardKey.arrowRight;
+
+  /// Keeps the field reachable with a remote without stealing the D-pad from
+  /// the in-app keyboard.
   KeyEventResult _onSearchArrow(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
 
-    // ── When in editing mode (virtual keyboard is active) ───────────────────
+    // ── Text entry is active ────────────────────────────────────────────────
+    // On TV the in-app keyboard owns the ring here, so this only runs on a
+    // phone or desktop, where the platform IME is up and the D-pad must not
+    // walk the page out from under the caret.
     if (_isEditing) {
-      // Remote Back / Escape exits editing mode and dismisses the keyboard
       if (event.logicalKey == LogicalKeyboardKey.escape ||
           event.logicalKey == LogicalKeyboardKey.goBack) {
         setState(() => _isEditing = false);
-        _hideTvKeyboard();
+        _hideSystemKeyboard();
         return KeyEventResult.handled;
       }
-
-      // Back / Escape handled above. Directional arrows are consumed here:
-      // the global TV shortcuts (MaterialApp.shortcuts) map the arrows to
-      // DirectionalFocusIntent, which would otherwise walk focus out of the
-      // field while the keyboard is open. Returning handled stops that
-      // traversal. Character keys fall through to `ignored` below so the text
-      // field still receives them and types normally.
-      if (event.logicalKey == LogicalKeyboardKey.arrowUp ||
-          event.logicalKey == LogicalKeyboardKey.arrowDown ||
-          event.logicalKey == LogicalKeyboardKey.arrowLeft ||
-          event.logicalKey == LogicalKeyboardKey.arrowRight) {
-        return KeyEventResult.handled;
-      }
-
-      // Select / Enter commit the current IME key or submit the search; leave
-      // them unhandled so the text field / platform can still process them.
-      if (event.logicalKey == LogicalKeyboardKey.select ||
-          event.logicalKey == LogicalKeyboardKey.enter ||
-          event.logicalKey == LogicalKeyboardKey.numpadEnter ||
-          event.logicalKey == LogicalKeyboardKey.gameButtonA) {
+      if (_isDirection(event.logicalKey)) return KeyEventResult.handled;
+      // Enter commits the IME key or submits the search; leave it for the
+      // text field / platform.
+      if (_isActivate(event.logicalKey)) {
         return KeyEventResult.skipRemainingHandlers;
       }
-
       return KeyEventResult.ignored;
     }
 
-    // ── When in navigation mode (browsing with D-pad) ────────────────────────
-    // Enter / Select enters editing mode and shows the virtual keyboard
-    if (event.logicalKey == LogicalKeyboardKey.select ||
-        event.logicalKey == LogicalKeyboardKey.enter ||
-        event.logicalKey == LogicalKeyboardKey.numpadEnter ||
-        event.logicalKey == LogicalKeyboardKey.gameButtonA) {
-      setState(() => _isEditing = true);
-      _showTvKeyboard();
+    // ── Browsing with the D-pad ─────────────────────────────────────────────
+    // Pressing OK opens text entry.
+    if (_isActivate(event.logicalKey)) {
+      if (_remoteTextEntry) {
+        _openTvKeyboard();
+      } else {
+        setState(() => _isEditing = true);
+        _showSystemKeyboard();
+      }
       return KeyEventResult.handled;
+    }
+
+    // A TV box with a keyboard attached: the field is read-only on TV (so no
+    // IME opens over the D-pad), so printable keys are typed in from here.
+    if (_remoteTextEntry && event is KeyDownEvent) {
+      final char = event.character;
+      if (char != null &&
+          char.length == 1 &&
+          char.codeUnitAt(0) >= 0x20 &&
+          char.codeUnitAt(0) != 0x7f) {
+        _appendCharacter(char);
+        return KeyEventResult.handled;
+      }
     }
 
     final direction = switch (event.logicalKey) {
@@ -342,6 +421,10 @@ class _ExploreScreenState extends State<ExploreScreen>
       _ => null,
     };
     if (direction == null) return KeyEventResult.ignored;
+
+    // On TV the field is a plain stop on the ladder, exactly like a card, so
+    // the global DirectionalFocusIntent owns the arrows.
+    if (_remoteTextEntry) return KeyEventResult.ignored;
 
     if (direction == TraversalDirection.left ||
         direction == TraversalDirection.right) {
@@ -493,6 +576,11 @@ class _ExploreScreenState extends State<ExploreScreen>
   Widget build(BuildContext context) {
     final provider = context.watch<MovieProvider>();
     final metrics = ScreenMetrics.of(context);
+    // A remote's OK arrives as a key press no IME can be handed, so anywhere
+    // the D-pad is the input — the couch layout, or any hardware the platform
+    // calls a TV even under the phone layout — text entry is served in-tree.
+    _remoteTextEntry = metrics.couch || nativeTvDetected;
+    final tvKeyboardOpen = _isEditing && _remoteTextEntry;
     final movies = _filteredMovies;
     final showGenreGrid = _query.isEmpty && _activeCategory == 'All';
     final isLoadingGenre = provider.isLoadingGenre && movies.isEmpty;
@@ -504,143 +592,172 @@ class _ExploreScreenState extends State<ExploreScreen>
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: CustomScrollView(
-        controller: _scrollController,
-        // Directional focus only reaches children that are already built, so
-        // TV layout keeps the rows further down the page alive.
-        scrollCacheExtent: ScrollCacheExtent.pixels(
-          context.select((SettingsService s) => s.useTvLayout) ? 1500 : 250,
-        ),
-        slivers: [
-          _buildSearchHeader(),
-          if (_query.trim().isEmpty && _recentSearches.isNotEmpty)
-            _buildRecentSearches(),
-          SliverPersistentHeader(
-            pinned: true,
-            delegate: StickyFilterHeaderDelegate(child: _buildCategories()),
-          ),
-          if (showGenreGrid && !metrics.couch) ..._genreGridSlivers(),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-              child: Row(
-                children: [
-                  Text(
-                    _query.isNotEmpty
-                        ? 'Search Results'
-                        : (_activeCategory != 'All'
-                            ? _activeCategory
-                            : 'Explore Catalog'),
-                    style: AppTheme.sectionTitle.copyWith(fontSize: 18),
-                  ),
-                  const Spacer(),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(12),
+      body: Stack(
+        children: [
+          // While the in-app keyboard is up the page is out of the D-pad's
+          // reach, so no arrow can walk the ring out from under the keys.
+          ExcludeFocusTraversal(
+            excluding: tvKeyboardOpen,
+            child: CustomScrollView(
+              controller: _scrollController,
+              // Directional focus only reaches children that are already built,
+              // so TV layout keeps the rows further down the page alive.
+              scrollCacheExtent: ScrollCacheExtent.pixels(
+                context.select((SettingsService s) => s.useTvLayout)
+                    ? 1500
+                    : 250,
+              ),
+              slivers: [
+                _buildSearchHeader(),
+                if (_query.trim().isEmpty && _recentSearches.isNotEmpty)
+                  _buildRecentSearches(),
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate:
+                      StickyFilterHeaderDelegate(child: _buildCategories()),
+                ),
+                if (showGenreGrid && !metrics.couch) ..._genreGridSlivers(),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          _query.isNotEmpty
+                              ? 'Search Results'
+                              : (_activeCategory != 'All'
+                                  ? _activeCategory
+                                  : 'Explore Catalog'),
+                          style: AppTheme.sectionTitle.copyWith(fontSize: 18),
+                        ),
+                        const Spacer(),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '${movies.length} titles',
+                            style: AppTheme.metadata.copyWith(
+                              color: AppColors.primaryLight,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    child: Text(
-                      '${movies.length} titles',
-                      style: AppTheme.metadata.copyWith(
-                        color: AppColors.primaryLight,
-                        fontWeight: FontWeight.bold,
+                  ),
+                ),
+                if (movies.isEmpty)
+                  SliverToBoxAdapter(
+                    child: isLoadingGenre
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 64),
+                            child: Center(
+                              child: CircularProgressIndicator(
+                                  color: AppColors.primary),
+                            ),
+                          )
+                        : Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 24, vertical: 48),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.movie_filter_rounded,
+                                    size: 56, color: AppColors.outlineVariant),
+                                const SizedBox(height: 16),
+                                Text(
+                                  'No matching titles found',
+                                  style: AppTheme.cardTitle
+                                      .copyWith(color: Colors.white70),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Try adjusting your search query or choosing another category.',
+                                  textAlign: TextAlign.center,
+                                  style: AppTheme.metadata.copyWith(
+                                      color: AppColors.onSurfaceVariant),
+                                ),
+                              ],
+                            ),
+                          ),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    sliver: SliverGrid(
+                      delegate: SliverChildBuilderDelegate(
+                        (_, i) {
+                          if (i >= movies.length - 6) {
+                            WidgetsBinding.instance.addPostFrameCallback(
+                              (_) => _maybeLoadMore(),
+                            );
+                          }
+                          return _SearchResultCard(
+                            movie: movies[i],
+                            onOpen: () {
+                              final q = _query.trim();
+                              if (q.isNotEmpty) unawaited(_rememberSearch(q));
+                            },
+                          );
+                        },
+                        childCount: movies.length,
+                      ),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: metrics.posterColumns,
+                        childAspectRatio: metrics.posterAspectRatio,
+                        crossAxisSpacing: 12,
+                        mainAxisSpacing: 12,
                       ),
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
-          if (movies.isEmpty)
-            SliverToBoxAdapter(
-              child: isLoadingGenre
-                  ? const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 64),
+                if (showGenreGrid && metrics.couch) ..._genreGridSlivers(),
+                if (isLoadingMore)
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
                       child: Center(
-                        child:
-                            CircularProgressIndicator(color: AppColors.primary),
-                      ),
-                    )
-                  : Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 24, vertical: 48),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.movie_filter_rounded,
-                              size: 56, color: AppColors.outlineVariant),
-                          const SizedBox(height: 16),
-                          Text(
-                            'No matching titles found',
-                            style: AppTheme.cardTitle
-                                .copyWith(color: Colors.white70),
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: AppColors.primaryLight,
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Try adjusting your search query or choosing another category.',
-                            textAlign: TextAlign.center,
-                            style: AppTheme.metadata
-                                .copyWith(color: AppColors.onSurfaceVariant),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
-            )
-          else
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverGrid(
-                delegate: SliverChildBuilderDelegate(
-                  (_, i) {
-                    if (i >= movies.length - 6) {
-                      WidgetsBinding.instance.addPostFrameCallback(
-                        (_) => _maybeLoadMore(),
-                      );
-                    }
-                    return _SearchResultCard(
-                      movie: movies[i],
-                      onOpen: () {
-                        final q = _query.trim();
-                        if (q.isNotEmpty) unawaited(_rememberSearch(q));
-                      },
-                    );
-                  },
-                  childCount: movies.length,
-                ),
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: metrics.posterColumns,
-                  childAspectRatio: metrics.posterAspectRatio,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
-                ),
-              ),
-            ),
-          if (showGenreGrid && metrics.couch) ..._genreGridSlivers(),
-          if (isLoadingMore)
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.symmetric(vertical: 24),
-                child: Center(
-                  child: SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: AppColors.primaryLight,
                     ),
                   ),
-                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 100)),
+              ],
+            ),
+          ),
+          if (tvKeyboardOpen)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: TvKeyboard(
+                text: _searchController.text,
+                onCharacter: _appendCharacter,
+                onBackspace: _backspace,
+                onClear: () => _setQuery(''),
+                onSubmit: _submitTvSearch,
+                onDismiss: _closeTvKeyboard,
               ),
             ),
-          const SliverToBoxAdapter(child: SizedBox(height: 100)),
         ],
       ),
     );
   }
 
   Widget _buildSearchHeader() {
+    // The ring is inside the in-app keyboard while it is open, so the field
+    // reads as unfocused; keep it lit so the query it is building is obvious.
+    final fieldActive = _searchFocusNode.hasFocus || _tvEntryActive;
     return SliverAppBar(
       pinned: true,
       floating: false,
@@ -689,12 +806,12 @@ class _ExploreScreenState extends State<ExploreScreen>
                     color: AppColors.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
-                      color: _searchFocusNode.hasFocus
+                      color: fieldActive
                           ? (_isEditing ? AppColors.secondary : AppColors.white)
                           : _query.isNotEmpty
                               ? AppColors.primary
                               : Colors.transparent,
-                      width: _searchFocusNode.hasFocus ? 3 : 2,
+                      width: fieldActive ? 3 : 2,
                     ),
                   ),
                   child: Row(
@@ -708,13 +825,23 @@ class _ExploreScreenState extends State<ExploreScreen>
                           controller: _searchController,
                           focusNode: _searchFocusNode,
                           textInputAction: TextInputAction.search,
+                          // On TV the in-app keyboard types for the field, and
+                          // a read-only field is what keeps the platform IME
+                          // from opening over it and eating the D-pad.
+                          readOnly: _remoteTextEntry,
                           onTap: () {
-                            if (!_isEditing) setState(() => _isEditing = true);
-                            _showTvKeyboard();
+                            if (_remoteTextEntry) {
+                              _openTvKeyboard();
+                            } else {
+                              if (!_isEditing) {
+                                setState(() => _isEditing = true);
+                              }
+                              _showSystemKeyboard();
+                            }
                           },
                           onSubmitted: (v) {
                             setState(() => _isEditing = false);
-                            _hideTvKeyboard();
+                            _hideSystemKeyboard();
                             context.read<MovieProvider>().search(v);
                             unawaited(_rememberSearch(v));
                           },
