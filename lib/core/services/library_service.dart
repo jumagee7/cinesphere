@@ -122,7 +122,7 @@ class LibraryService extends ChangeNotifier {
     if (_continueWatching.length <= 1) return false;
     final deduped = <Movie>[];
     for (final item in _continueWatching) {
-      if (!deduped.any((existing) => _sameTitle(existing, item))) {
+      if (!deduped.any((existing) => _sameShowIdentity(existing, item))) {
         deduped.add(item);
       }
     }
@@ -150,9 +150,28 @@ class LibraryService extends ChangeNotifier {
     final kind = m.isTV ? 'tv' : 'mv';
     if (m.tmdbId > 0) return '$kind:tmdb:${m.tmdbId}';
     if (m.id.isNotEmpty) return '$kind:id:${m.id}';
-    if (m.imdbId != null && m.imdbId!.isNotEmpty)
-      return '$kind:imdb:${m.imdbId}';
+    final imdb = m.imdbId;
+    if (imdb != null && imdb.isNotEmpty) return '$kind:imdb:$imdb';
     return '$kind:title:${m.title.trim().toLowerCase()}';
+  }
+
+  /// Identity match that ignores the TV/film flag. Guards the legacy case
+  /// where a show was recorded — and scrobbled to Trakt — as a movie, so the
+  /// series card still replaces it and the viewer keeps one card per series.
+  ///
+  /// When the kinds differ it also requires the titles to agree, because a
+  /// film and an unrelated show can share the same numeric TMDB id.
+  static bool _sameShowIdentity(Movie a, Movie b) {
+    if (a.isTV == b.isTV) return _sameTitle(a, b);
+    final ta = a.title.trim().toLowerCase();
+    final tb = b.title.trim().toLowerCase();
+    if (ta.isEmpty || ta != tb) return false;
+    if (a.id.isNotEmpty && a.id == b.id) return true;
+    if (a.tmdbId > 0 && a.tmdbId == b.tmdbId) return true;
+    if (a.imdbId != null && a.imdbId!.isNotEmpty && a.imdbId == b.imdbId) {
+      return true;
+    }
+    return false;
   }
 
   static bool _sameEpisode(Movie a, Movie b) {
@@ -244,6 +263,21 @@ class LibraryService extends ChangeNotifier {
     return const [];
   }
 
+  /// The most recent episode of [movie]'s series the viewer has started, or
+  /// null when nothing is in progress. Lets a series launched without an
+  /// explicit episode resume where it was left instead of playing the pilot
+  /// while the player records the show as if it were a film.
+  TVShow? lastWatchedEpisodeFor(Movie movie) {
+    bool sameShow(Movie m) =>
+        (movie.id.isNotEmpty && m.id == movie.id) ||
+        (movie.tmdbId > 0 && m.tmdbId == movie.tmdbId) ||
+        (movie.title.isNotEmpty && m.title == movie.title);
+    for (final m in [..._continueWatching, ..._history]) {
+      if (m is TVShow && sameShow(m) && m.episode > 0) return m;
+    }
+    return null;
+  }
+
   // ── Watchlist methods ───────────────────────────────────────────────────────
 
   bool isInWatchlist(Movie movie) {
@@ -329,6 +363,26 @@ class LibraryService extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool isInHistory(Movie movie) =>
+      _history.any((m) => _sameTitle(m, movie));
+
+  bool isInContinueWatching(Movie movie) =>
+      _continueWatching.any((m) => _sameTitle(m, movie));
+
+  /// Removes a title from watch history — for a series that means every
+  /// episode entry — and drops its Continue Watching card so it stops
+  /// surfacing there too. Watched/scrobble state is left alone: that mirrors
+  /// Trakt and re-adding it on the next sync would resurrect the card anyway.
+  Future<void> removeFromHistory(Movie movie) async {
+    final before = _history.length;
+    _history.removeWhere((m) => _sameTitle(m, movie));
+    if (_history.length != before) {
+      await _saveHistory();
+    }
+    await removeFromContinueWatching(movie);
+    notifyListeners();
+  }
+
   // ── Continue Watching & Watched methods ────────────────────────────────────
 
   bool isWatched(Movie movie, {int? season, int? episode}) {
@@ -384,6 +438,10 @@ class LibraryService extends ChangeNotifier {
     // Keep at most one Continue Watching card per series (latest episode wins)
     // and one card per movie.
     _continueWatching.removeWhere((m) => _sameTitle(m, movie));
+    if (movie.isTV) {
+      // A show once recorded as a film must not leave a second card behind.
+      _continueWatching.removeWhere((m) => _sameShowIdentity(m, movie));
+    }
     final updated = movie.withProgress(clamped);
     _continueWatching.insert(0, updated);
     if (_continueWatching.length > 20) {
@@ -753,10 +811,20 @@ class LibraryService extends ChangeNotifier {
           return a.order.compareTo(b.order);
         });
 
-        // Strict deduplication: keep at most one card per series / movie.
+        // Strict deduplication: keep at most one card per series / movie. A
+        // series entry always wins over a film entry sharing its identity —
+        // that heals shows Trakt once recorded as movies.
         final deduped = <_TraktCwCandidate>[];
         for (final c in candidates) {
-          if (deduped.any((kept) => _sameTitle(kept.movie, c.movie))) continue;
+          final idx = deduped.indexWhere(
+            (kept) => _sameShowIdentity(kept.movie, c.movie),
+          );
+          if (idx >= 0) {
+            // Same identity: prefer the series entry, else keep the newer one.
+            if (deduped[idx].movie.isTV || !c.movie.isTV) continue;
+            deduped[idx] = c;
+            continue;
+          }
           deduped.add(c);
           if (deduped.length >= 20) break;
         }

@@ -494,7 +494,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   VideoQuality get _preferredQuality {
     if (_quality == VideoQuality.auto) {
-      return _tvLayout ? VideoQuality.hd720 : VideoQuality.fullHd1080;
+      // Auto has no TV-specific ceiling: a TV box climbs the same ladder a
+      // phone does, so the sampler can promote all the way to 1080p (and the
+      // native ABR can reach the top variant) instead of stalling at 720p.
+      return VideoQuality.fullHd1080;
     }
     // highest means "use the best the link allows" — treat it as the top rung.
     if (_quality == VideoQuality.highest) return VideoQuality.uhd4k;
@@ -622,12 +625,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// is available; other platforms update the proxy and reload at the position.
   void _setServedQuality(VideoQuality next, {String? note}) {
     if (!_supportsQualitySelection) return;
-    if (_tvLayout && _quality == VideoQuality.auto) {
-      if (next == VideoQuality.auto ||
-          _rungOf(next) > _rungOf(VideoQuality.hd720)) {
-        next = VideoQuality.hd720;
-      }
-    }
     final sameFixed = next != VideoQuality.auto &&
         _servedQuality != VideoQuality.auto &&
         _rungOf(next) == _rungOf(_servedQuality);
@@ -883,9 +880,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     VideoQuality linkQuality;
     if (results.contains(ConnectivityResult.wifi) ||
         results.contains(ConnectivityResult.ethernet)) {
-      // TV boxes start at 720p and let the throughput sampler promote to 1080p
-      // once a large chunk has buffered cleanly, reducing crash-on-init risk.
-      linkQuality = _tvLayout ? VideoQuality.hd720 : VideoQuality.fullHd1080;
+      // Same ceiling for every device shape — TV Auto is no longer pinned to
+      // 720p, it follows the link up to 1080p like a phone does.
+      linkQuality = VideoQuality.fullHd1080;
     } else if (results.contains(ConnectivityResult.mobile)) {
       linkQuality = VideoQuality.hd720;
     } else {
@@ -1676,9 +1673,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _servedQuality = completedDl.quality;
       _quality = completedDl.quality;
     } else if (_quality == VideoQuality.auto) {
-      // TV decoders are less consistent, so keep Auto adaptive but cap its
-      // available HLS variants at 720p.
-      _servedQuality = _tvLayout ? VideoQuality.hd720 : VideoQuality.auto;
+      // Auto is Auto everywhere now: no TV 720p cap, the proxy serves the
+      // full ladder and the native ABR / sampler decides how high to climb.
+      _servedQuality = VideoQuality.auto;
     } else {
       _servedQuality = _preferredQuality;
     }
@@ -1781,8 +1778,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _initController() {
     // Shape the proxy's prefetch depth to this session's buffer policy before
-    // any manifest/segment traffic flows through it.
-    StreamProxyService.instance.configureBuffer(_bufferConfig);
+    // any manifest/segment traffic flows through it. TV boxes get the
+    // low-memory strategy: one segment at a time, no hi-res burst, so the
+    // prefetch never competes with the segment the decoder is waiting on.
+    StreamProxyService.instance
+      ..configureBuffer(_bufferConfig)
+      ..setLowMemoryMode(_tvLayout);
     final requestId = ++_controllerInitRequestId;
     _currentControllerUsesProxy = false;
     setState(() => _error = null);
@@ -3729,11 +3730,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   subtitle: Text(
                     isOffline
                         ? 'Stream online • Adapts to real network speed'
-                        : (_tvLayout && _quality == VideoQuality.auto)
-                            ? 'Adaptive streaming capped at 720p for TV decoders'
-                            : _servedQuality == VideoQuality.auto
-                                ? 'Seamless adaptive streaming across available resolutions'
-                                : 'Adapts to real network speed • Currently ${_qualityShortName(_servedQuality)}',
+                        : _servedQuality == VideoQuality.auto
+                            ? 'Seamless adaptive streaming across available resolutions'
+                            : 'Adapts to real network speed • Currently ${_qualityShortName(_servedQuality)}',
                     style: TextStyle(
                         color: Colors.white.withValues(alpha: 0.6),
                         fontSize: 11),
@@ -3957,18 +3956,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       settingsService.setStreamQuality(selectedQuality);
       _slowSamples = 0;
       _fastSamples = 0;
-      // On TV, Auto is a 720p cap serviced by a controller reload, not native
-      // ABR. Only ever step *down* into the cap: reloading up from a lower rung
-      // the player already settled on asks a TV decoder for a heavier variant
-      // than it was decoding, which can fail init and stop playback outright —
-      // exactly what users hit when picking Auto mid-stream. Staying put keeps
-      // the picture running and lets the throughput sampler climb later.
+      // Auto always resolves to the adaptive sentinel — the proxy serves the
+      // whole ladder and lets the player climb. No TV-specific 720p step-down.
       final target = selectedQuality == VideoQuality.auto
-          ? (_tvLayout
-              ? (_rungOf(_servedQuality) > _rungOf(VideoQuality.hd720)
-                  ? VideoQuality.hd720
-                  : _servedQuality)
-              : VideoQuality.auto)
+          ? VideoQuality.auto
           : _preferredQuality;
       final sameFixed = target != VideoQuality.auto &&
           _servedQuality != VideoQuality.auto &&
@@ -4392,7 +4383,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _servedQuality = source.quality;
       _quality = source.quality;
     } else if (_quality == VideoQuality.auto) {
-      _servedQuality = _tvLayout ? VideoQuality.hd720 : VideoQuality.auto;
+      _servedQuality = VideoQuality.auto;
     } else {
       _servedQuality = _preferredQuality;
     }
@@ -4470,6 +4461,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       widget.episode ??
       (widget.movie is TVShow ? (widget.movie as TVShow).episode : null);
 
+  /// True when the launched model is a series, whether it arrived as a
+  /// [TVShow] or as a plain `Movie(isTV: true)` from a home row.
+  bool get _looksLikeSeries =>
+      widget.movie.isTV ||
+      widget.movie.badges.any((b) => b.toLowerCase() == 'tv');
+
   /// Name of the episode being played, when the model describes this exact
   /// season/episode. Placeholder labels ("S1 E2") are skipped because the
   /// metadata line already spells them out.
@@ -4490,13 +4487,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// True when the current item belongs to a season — drives the episode
   /// navigation controls (streaming and downloaded episodes alike).
   bool get _isSeriesPlayback =>
-      !widget.isTrailer && widget.movie.isTV && _episodeNumber != null;
+      !widget.isTrailer && _looksLikeSeries && _episodeNumber != null;
 
   /// Whether the Episodes picker applies at all. Looser than
   /// [_isSeriesPlayback] on purpose: the picker is worth showing for any TV
   /// episode, even one whose exact episode number the caller did not pass, so
   /// the viewer can always reach the rest of the season.
-  bool get _canBrowseEpisodes => !widget.isTrailer && widget.movie.isTV;
+  bool get _canBrowseEpisodes => !widget.isTrailer && _looksLikeSeries;
 
   bool get _hasPreviousEpisode => (_episodeNumber ?? 1) > 1;
 

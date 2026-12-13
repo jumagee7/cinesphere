@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/models/movie.dart';
+import '../../core/services/library_service.dart';
 import 'stream_loading_screen.dart';
 
 /// Single entry point for "play this title" across all screens.
@@ -21,8 +23,21 @@ Future<void> launchPlayer(
   bool isTrailer = false,
 }) async {
   // For a TVShow the season/episode can live on the model itself.
-  final s = season ?? (movie is TVShow ? movie.season : null);
-  final e = episode ?? (movie is TVShow ? movie.episode : null);
+  var s = season ?? (movie is TVShow ? movie.season : null);
+  var e = episode ?? (movie is TVShow ? movie.episode : null);
+
+  // A series opened without an explicit episode — the common case being a
+  // show tapped straight from a home row, where the model is a plain
+  // `Movie(isTV: true)` — resumes the last episode the viewer started. Without
+  // this the loader resolves the pilot while the player believes no episode is
+  // set, so the show gets recorded (and scrobbled to Trakt) as a film.
+  if (s == null && e == null && !isTrailer && movie.isTV) {
+    final last = context.read<LibraryService>().lastWatchedEpisodeFor(movie);
+    if (last != null) {
+      s = last.season;
+      e = last.episode;
+    }
+  }
 
   HapticFeedback.lightImpact();
 

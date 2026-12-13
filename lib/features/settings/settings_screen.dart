@@ -142,18 +142,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
           height: 1, indent: 72, color: AppColors.outlineVariant));
       children.add(_GuestCtaBanner(
         onSignIn: () {
-          context.read<AuthService>().exitGuestModeAndSignOut();
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => ChangeNotifierProvider.value(
+                value: context.read<AuthService>(),
+                child: const TraktAuthScreen(),
+              ),
+            ),
+          );
         },
       ));
     } else {
       children.add(_SettingsTile(
         icon: Icons.person_add_rounded,
         iconColor: AppColors.primaryLight,
-        title: 'Sign In',
-        subtitle: 'Sign in with Google to sync your watchlist',
+        title: 'Connect Trakt',
+        subtitle: 'Connect Trakt to sync your watchlist',
         trailing: const Icon(Icons.chevron_right_rounded,
             color: AppColors.onSurfaceVariant),
-        onTap: () {},
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => ChangeNotifierProvider.value(
+                value: context.read<AuthService>(),
+                child: const TraktAuthScreen(),
+              ),
+            ),
+          );
+        },
       ));
     }
 
@@ -164,14 +180,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       children.add(_DangerTile(
         icon: Icons.logout_rounded,
         title: 'Sign out of Vyro',
-        subtitle: 'Signs out of Google and disconnects Trakt on this device',
+        subtitle: 'Signs out and disconnects Trakt on this device',
         onTap: () => _confirmSignOutAll(context),
       ));
       if (hasTrakt) {
         children.add(_DangerTile(
           icon: Icons.link_off_rounded,
           title: 'Disconnect Trakt only',
-          subtitle: 'Keep your Google account signed in on this device',
+          subtitle: 'Keep your Trakt connection on this device',
           onTap: () => _confirmDisconnectTrakt(context),
         ));
       }
@@ -200,7 +216,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: AppColors.surfaceContainerHigh,
         title: Text('Sign out?', style: AppTheme.sectionTitle),
         content: Text(
-          'You will need to sign in with Google again to use Vyro. Your Trakt data on trakt.tv will remain intact.',
+          'You will need to connect Trakt again to use Vyro. Your Trakt data on trakt.tv will remain intact.',
           style: AppTheme.metadata,
         ),
         actions: [
@@ -252,7 +268,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: AppColors.surfaceContainerHigh,
         title: Text('Disconnect Trakt?', style: AppTheme.sectionTitle),
         content: Text(
-          'Watch history and watchlist will stop syncing. You remain signed in with your Google account.',
+          'Watch history and watchlist will stop syncing on this device.',
           style: AppTheme.metadata,
         ),
         actions: [
@@ -1479,7 +1495,7 @@ class _AccountHeaderTile extends StatelessWidget {
 }
 
 /// Prominent banner shown when the user is browsing as a guest, encouraging
-/// them to sign in with Google to unlock sync and watchlist.
+/// them to connect Trakt to unlock sync and watchlist.
 class _GuestCtaBanner extends StatelessWidget {
   final VoidCallback onSignIn;
 
@@ -1518,8 +1534,8 @@ class _GuestCtaBanner extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'Sign in with Google to sync your watch history '
-                'and watchlist across devices with Trakt.',
+                'Connect Trakt to sync your watch history '
+                'and watchlist across devices.',
                 style: AppTheme.metadata.copyWith(
                     fontSize: 12,
                     height: 1.45,
@@ -1530,7 +1546,7 @@ class _GuestCtaBanner extends StatelessWidget {
                 width: double.infinity,
                 child: TvButton(
                   onSelect: onSignIn,
-                  semanticLabel: 'Sign in with Google',
+                  semanticLabel: 'Connect Trakt',
                   borderRadius: 12,
                   child: FilledButton.icon(
                     onPressed: onSignIn,
@@ -1541,8 +1557,8 @@ class _GuestCtaBanner extends StatelessWidget {
                           borderRadius: BorderRadius.circular(12)),
                       padding: const EdgeInsets.symmetric(vertical: 12),
                     ),
-                    icon: const Icon(Icons.login_rounded, size: 18),
-                    label: const Text('Sign In with Google',
+                    icon: const Icon(Icons.link_rounded, size: 18),
+                    label: const Text('Connect Trakt',
                         style: TextStyle(fontWeight: FontWeight.w700)),
                   ),
                 ),

@@ -89,6 +89,14 @@ class StreamProxyService {
   /// Guards against overlapping read-ahead chains.
   bool _readAheadRunning = false;
 
+  /// Guards against overlapping low-memory sequential prefetch passes.
+  bool _sequentialPrefetchRunning = false;
+
+  /// True on low-RAM devices (TV boxes). Prefetch then pulls one segment at a
+  /// time and drops the hi-res lookahead: several concurrent segment downloads
+  /// starve the decoder and surface as a freeze every few seconds.
+  bool _lowMemoryPrefetch = false;
+
   /// Media segments currently being relayed to the player. Read-ahead yields
   /// while this is non-zero so it never competes with the segment the player
   /// is waiting on right now.
@@ -179,6 +187,17 @@ class StreamProxyService {
     if (_qualityPinned == pinned) return;
     _qualityPinned = pinned;
     _log('StreamProxy quality pinned: $pinned');
+  }
+
+  /// Toggles the low-memory prefetch strategy. On a TV box the set-top SoC is
+  /// usually the bottleneck, so a burst of parallel segment downloads keeps
+  /// the decoder waiting on the link — the picture freezes for a beat as the
+  /// buffer drains, then resumes. Low-memory mode pulls the same segments one
+  /// at a time and skips the hi-res lookahead instead.
+  void setLowMemoryMode(bool lowMemory) {
+    if (_lowMemoryPrefetch == lowMemory) return;
+    _lowMemoryPrefetch = lowMemory;
+    _log('StreamProxy low-memory prefetch: $lowMemory');
   }
 
   /// Restricts audio renditions to [language] (e.g. "en"). Pass null/'' to
@@ -1514,14 +1533,49 @@ class StreamProxyService {
     final loc = _locateSegment(segmentUrl);
     if (loc == null) return;
     if (depth > 0) {
+      final upcoming = <String>[];
       for (var i = loc.index + 1;
           i < loc.segments.length && i <= loc.index + depth;
           i++) {
-        unawaited(_prefetchSegment(loc.segments[i]));
+        upcoming.add(loc.segments[i]);
+      }
+      if (_lowMemoryPrefetch) {
+        unawaited(_prefetchSequentially(upcoming));
+      } else {
+        for (final url in upcoming) {
+          unawaited(_prefetchSegment(url));
+        }
       }
     }
-    unawaited(_prefetchHiResLookahead(loc.key, loc.index));
+    // The hi-res lookahead is the heaviest fetch in the burst. On a TV box it
+    // would monopolise the link the decoder needs, so it is dropped there.
+    if (!_lowMemoryPrefetch) {
+      unawaited(_prefetchHiResLookahead(loc.key, loc.index));
+    }
     unawaited(_prefetchLowResLookahead(loc.key, loc.index));
+  }
+
+  /// Low-memory sibling of the neighbour burst: pulls the upcoming segments
+  /// one at a time, standing down whenever the player is mid-download so the
+  /// segment it is actually waiting on always gets the link first. A relay
+  /// that never clears must not wedge prefetch, so the wait is bounded.
+  Future<void> _prefetchSequentially(List<String> urls) async {
+    if (_sequentialPrefetchRunning) return;
+    _sequentialPrefetchRunning = true;
+    try {
+      for (final url in urls) {
+        if (!_lowMemoryPrefetch) return;
+        var waited = 0;
+        while (_activeMediaRelays > 0 && waited < 10) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          waited++;
+        }
+        if (!_lowMemoryPrefetch) return;
+        await _prefetchSegment(url);
+      }
+    } finally {
+      _sequentialPrefetchRunning = false;
+    }
   }
 
   /// Warms the lowest-quality variant around the current playhead. Called by
@@ -1602,8 +1656,16 @@ class StreamProxyService {
       segments = await _fetchPlaylistSegments(low.sourceUrl);
       if (segments == null || segments.isEmpty) return;
     }
+    final urls = <String>[];
     for (var i = index + 1; i < segments.length && i <= index + ahead; i++) {
-      unawaited(_prefetchSegment(segments[i]));
+      urls.add(segments[i]);
+    }
+    if (_lowMemoryPrefetch) {
+      unawaited(_prefetchSequentially(urls));
+    } else {
+      for (final url in urls) {
+        unawaited(_prefetchSegment(url));
+      }
     }
   }
 

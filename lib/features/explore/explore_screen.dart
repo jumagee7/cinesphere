@@ -329,7 +329,13 @@ class _ExploreScreenState extends State<ExploreScreen>
     if (!_isEditing) return;
     _cancelResultFocus();
     setState(() => _isEditing = false);
-    _searchFocusNode.requestFocus();
+    // The page is still wrapped in ExcludeFocusTraversal(excluding: true)
+    // until this frame's rebuild lands — a synchronous requestFocus here is
+    // refused, which strands the ring and makes the field unreachable. Wait
+    // one frame so the exclusion lifts first.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
   }
 
   /// The overlay's Search key: commit and close.
@@ -382,6 +388,17 @@ class _ExploreScreenState extends State<ExploreScreen>
   void _cancelResultFocus() {
     _resultFocusWait?.cancel();
     _resultFocusWait = null;
+  }
+
+  /// Back-with-active-query: drop the search and return to the catalogue
+  /// rather than leaving the screen entirely.
+  void _clearSearch() {
+    _cancelResultFocus();
+    setState(() {
+      _query = '';
+      _searchController.clear();
+    });
+    context.read<MovieProvider>().search('');
   }
 
   /// Replaces the query and re-runs the search. The controller is driven by
@@ -643,6 +660,7 @@ class _ExploreScreenState extends State<ExploreScreen>
     // calls a TV even under the phone layout — text entry is served in-tree.
     _remoteTextEntry = metrics.couch || nativeTvDetected;
     final tvKeyboardOpen = _isEditing && _remoteTextEntry;
+    final hasQuery = _query.trim().isNotEmpty;
     final movies = _filteredMovies;
     final showGenreGrid = _query.isEmpty && _activeCategory == 'All';
     final isLoadingGenre = provider.isLoadingGenre && movies.isEmpty;
@@ -653,14 +671,19 @@ class _ExploreScreenState extends State<ExploreScreen>
             : provider.isLoadingMoreExplore);
 
     return PopScope(
-      // A remote's Back arrives as a platform pop, not a key the in-app
-      // keyboard can claim — without this it pops the route (straight home)
-      // instead of just closing the keys. While the keyboard is up, swallow the
-      // pop and dismiss it; a second Back then leaves the screen as usual.
-      canPop: !tvKeyboardOpen,
+      // Back steps down one level at a time instead of jumping straight out:
+      // first it closes the in-app keyboard, then it clears an active search,
+      // and only a third press leaves the screen. Without this a remote's
+      // Back arrives as a platform pop the keyboard can't claim and the whole
+      // route pops home in one press.
+      canPop: !tvKeyboardOpen && !hasQuery,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        _closeTvKeyboard();
+        if (tvKeyboardOpen) {
+          _closeTvKeyboard();
+        } else if (hasQuery) {
+          _clearSearch();
+        }
       },
       child: Scaffold(
         backgroundColor: AppColors.background,

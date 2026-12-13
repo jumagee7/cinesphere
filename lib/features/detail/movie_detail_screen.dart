@@ -1079,6 +1079,27 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       }
     }
 
+    final inHistoryOrProgress =
+        library.isInHistory(movie) || library.isInContinueWatching(movie);
+
+    Future<void> removeFromHistory() async {
+      HapticFeedback.selectionClick();
+      final scaffold = ScaffoldMessenger.of(context);
+      await library.removeFromHistory(movie);
+      if (!mounted) return;
+      scaffold.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Removed "${movie.title}" from watch history',
+            style:
+                AppTheme.badge.copyWith(color: AppColors.white, fontSize: 13),
+          ),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: AppColors.surfaceContainerHigh,
+        ),
+      );
+    }
+
     Future<void> download() async {
       HapticFeedback.selectionClick();
       final scaffold = ScaffoldMessenger.of(context);
@@ -1221,6 +1242,31 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               ),
             ],
           ),
+          if (inHistoryOrProgress) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: TvButton(
+                onSelect: removeFromHistory,
+                semanticLabel: 'Remove from watch history',
+                child: TextButton.icon(
+                  onPressed: removeFromHistory,
+                  icon: const Icon(Icons.history_toggle_off_rounded,
+                      size: 16, color: AppColors.onSurfaceVariant),
+                  label: Text(
+                    'Remove from watch history',
+                    style: AppTheme.badge.copyWith(
+                      fontSize: 12,
+                      color: AppColors.onSurfaceVariant,
+                    ),
+                  ),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

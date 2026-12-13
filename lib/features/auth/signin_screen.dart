@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -20,7 +19,6 @@ class SignInScreen extends StatefulWidget {
 }
 
 class _SignInScreenState extends State<SignInScreen> {
-  bool _isSigningIn = false;
   bool _isContinuingGuest = false;
   String? _error;
   bool _enteredApp = false;
@@ -35,20 +33,6 @@ class _SignInScreenState extends State<SignInScreen> {
       MaterialPageRoute(builder: (_) => const AuthenticatedAppShell()),
       (route) => false,
     );
-  }
-
-  Future<void> _handleGoogleSignIn() async {
-    setState(() {
-      _isSigningIn = true;
-      _error = null;
-    });
-    final ok = await context.read<AuthService>().signInWithGoogle();
-    if (!mounted) return;
-    setState(() => _isSigningIn = false);
-    if (!ok) {
-      setState(
-          () => _error = 'Could not sign in with Google. Please try again.');
-    }
   }
 
   Future<void> _handleContinueGuest() async {
@@ -85,13 +69,9 @@ class _SignInScreenState extends State<SignInScreen> {
       return const SizedBox.shrink();
     }
 
-    // Android TV ships no Google account UI and no browser to bounce into, and
-    // google_sign_in has no desktop implementation either, so the Google button
-    // can only ever fail there. A TV *layout* in a browser is the other case:
-    // the browser can run the OAuth pop-up, so the button stays and the remote
-    // reaches it with a focus ring.
+    // Trakt is the only account connection offered — its device-code flow
+    // works on every form factor (QR + code on TV, link + code elsewhere).
     final onTv = deviceFormOf(context).isTv;
-    final googleOutOfReach = nativeTvDetected || (onTv && !kIsWeb);
 
     SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -154,7 +134,7 @@ class _SignInScreenState extends State<SignInScreen> {
                     icon: Icons.person_outline_rounded,
                     title: 'Your personal profile',
                     subtitle:
-                        'Keep your watchlist and progress synced to your Google account',
+                        'Keep your watchlist and progress synced via your Trakt account',
                   )
                       .animate()
                       .fadeIn(delay: 220.ms, duration: 300.ms)
@@ -207,30 +187,16 @@ class _SignInScreenState extends State<SignInScreen> {
                     ),
 
                   // ── Account buttons ──────────────────────────────────
-                  if (!googleOutOfReach)
-                    SizedBox(
-                      width: double.infinity,
-                      child: _GoogleSignInButton(
-                        loading: _isSigningIn,
-                        autofocus: true,
-                        onPressed: _isSigningIn ? null : _handleGoogleSignIn,
-                      ),
-                    )
-                        .animate()
-                        .fadeIn(delay: 480.ms)
-                        .slideY(begin: 0.08, end: 0, duration: 400.ms),
-
-                  if (onTv) ...[
-                    const SizedBox(height: 14),
-                    _TvPairingButton(
-                      // Where a remote starts depends on which of the two is
-                      // first: on real TV hardware the pairing button is.
-                      autofocus: googleOutOfReach,
-                      onPressed: _isContinuingGuest || _isSigningIn
-                          ? null
-                          : _openTraktPairing,
-                    ),
-                  ],
+                  _TvPairingButton(
+                    autofocus: true,
+                    label: onTv ? 'Pair Trakt with your phone' : 'Connect Trakt',
+                    onPressed: _isContinuingGuest
+                        ? null
+                        : _openTraktPairing,
+                  )
+                      .animate()
+                      .fadeIn(delay: 480.ms)
+                      .slideY(begin: 0.08, end: 0, duration: 400.ms),
 
                   const SizedBox(height: 14),
 
@@ -239,7 +205,7 @@ class _SignInScreenState extends State<SignInScreen> {
                     width: double.infinity,
                     child: _GuestBypassButton(
                       loading: _isContinuingGuest,
-                      onPressed: _isContinuingGuest || _isSigningIn
+                      onPressed: _isContinuingGuest
                           ? null
                           : _handleContinueGuest,
                     ),
@@ -247,16 +213,6 @@ class _SignInScreenState extends State<SignInScreen> {
                       .animate()
                       .fadeIn(delay: 540.ms)
                       .slideY(begin: 0.08, end: 0, duration: 400.ms),
-
-                  if (googleOutOfReach) ...[
-                    const SizedBox(height: 18),
-                    Text(
-                      'Google sign-in needs a browser or a Google account app, and a TV has neither. Pair Trakt with your phone instead, or continue as a guest and connect it later from Settings.',
-                      style: AppTheme.metadata.copyWith(
-                          color: AppColors.onSurfaceVariant, height: 1.45),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
 
                   const SizedBox(height: 16),
                   Center(
@@ -278,60 +234,18 @@ class _SignInScreenState extends State<SignInScreen> {
   }
 }
 
-class _GoogleSignInButton extends StatelessWidget {
-  final bool loading;
-  final bool autofocus;
-  final VoidCallback? onPressed;
-
-  const _GoogleSignInButton({
-    required this.loading,
-    this.autofocus = false,
-    required this.onPressed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    const fg = AppColors.white;
-    const bg = AppColors.surfaceContainerLow;
-    final border = Colors.white.withValues(alpha: 0.10);
-
-    return TvButton(
-      autofocus: autofocus,
-      onSelect: onPressed,
-      semanticLabel: 'Continue with Google',
-      child: OutlinedButton.icon(
-        onPressed: onPressed,
-        style: OutlinedButton.styleFrom(
-          backgroundColor: bg,
-          foregroundColor: fg,
-          side: BorderSide(color: border, width: 1),
-          padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 12),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-          textStyle: AppTheme.badge.copyWith(fontSize: 15),
-        ),
-        icon: loading
-            ? const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                    strokeWidth: 2.2, color: Colors.white70),
-              )
-            : const _GoogleLogo(),
-        label: Text(loading ? 'Signing you in...' : 'Continue with Google'),
-      ),
-    );
-  }
-}
-
-/// The one sign-in a TV remote can finish on hardware: the app shows a code,
-/// the user types it on their phone. Focus is the only way onto it there, so
-/// it carries the same ring the cards use.
+/// The one sign-in offered: Trakt's device-code flow. Focus is the only way
+/// onto it on TV, so it carries the same ring the cards use.
 class _TvPairingButton extends StatelessWidget {
   final bool autofocus;
+  final String label;
   final VoidCallback? onPressed;
 
-  const _TvPairingButton({required this.onPressed, this.autofocus = false});
+  const _TvPairingButton({
+    required this.onPressed,
+    required this.label,
+    this.autofocus = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -340,11 +254,11 @@ class _TvPairingButton extends StatelessWidget {
       child: TvButton(
         autofocus: autofocus,
         onSelect: onPressed,
-        semanticLabel: 'Pair Trakt with your phone',
+        semanticLabel: label,
         child: FilledButton.icon(
           onPressed: onPressed,
           icon: const Icon(Icons.devices_rounded, size: 18),
-          label: const Text('Pair Trakt with your phone'),
+          label: Text(label),
           style: FilledButton.styleFrom(
             backgroundColor: const Color(0xFFED1C24),
             foregroundColor: Colors.white,
@@ -359,89 +273,6 @@ class _TvPairingButton extends StatelessWidget {
   }
 }
 
-class _GoogleLogo extends StatelessWidget {
-  const _GoogleLogo();
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 20,
-      height: 20,
-      child: CustomPaint(
-        painter: _GoogleLogoPainter(),
-      ),
-    );
-  }
-}
-
-class _GoogleLogoPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-    final s = size.width / 20.0; // scale from 20x20 design
-
-    // Blue G stub
-    final pBlue = Paint()..color = const Color(0xFF4285F4);
-    canvas.drawArc(
-      Rect.fromLTWH(0, 0, w, h),
-      -0.6,
-      1.2,
-      false,
-      pBlue
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.2 * s,
-    );
-
-    // Red arc
-    final pRed = Paint()..color = const Color(0xFFEA4335);
-    canvas.drawArc(
-      Rect.fromLTWH(0, 0, w, h),
-      0.6,
-      1.4,
-      false,
-      pRed
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.2 * s,
-    );
-
-    // Yellow arc
-    final pYellow = Paint()..color = const Color(0xFFFBBC04);
-    canvas.drawArc(
-      Rect.fromLTWH(0, 0, w, h),
-      2.0,
-      1.4,
-      false,
-      pYellow
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.2 * s,
-    );
-
-    // Green arc (bottom small)
-    final pGreen = Paint()..color = const Color(0xFF34A853);
-    canvas.drawArc(
-      Rect.fromLTWH(0, 0, w, h),
-      3.4,
-      1.1,
-      false,
-      pGreen
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.2 * s,
-    );
-
-    // Blue crossbar for the G
-    final cross = Paint()
-      ..color = const Color(0xFF4285F4)
-      ..style = PaintingStyle.fill;
-    final r = RRect.fromRectAndRadius(
-        Rect.fromLTWH(w * 0.45, h * 0.44, w * 0.52, h * 0.12),
-        Radius.circular(1 * s));
-    canvas.drawRRect(r, cross);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
 
 class _GuestBypassButton extends StatelessWidget {
   final bool loading;

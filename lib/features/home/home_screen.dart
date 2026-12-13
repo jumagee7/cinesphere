@@ -190,6 +190,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _heroAutoScrollTimer?.cancel();
     _heroAutoScrollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted || !_heroController.hasClients) return;
+      // The player is pushed on top of a still-mounted Home, so this timer
+      // keeps firing while a movie plays. Animating a page nobody can see only
+      // spends frame budget the video needs — stand down off-route.
+      if (ModalRoute.of(context)?.isCurrent != true) return;
       // Do not auto-scroll while user is actively dragging or interacting
       if (_heroController.position.isScrollingNotifier.value) return;
       // A remote parked on a hero button would otherwise have its target
