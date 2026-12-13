@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cinesphere/core/services/diagnostic_service.dart';
+import 'package:cinesphere/core/services/playback_buffer_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:cinesphere/core/services/settings_service.dart';
@@ -26,6 +27,7 @@ const _masterWithTargetTie = '#EXTM3U\n'
 void main() {
   setUp(() {
     StreamProxyService.instance.setQualityTarget(VideoQuality.auto);
+    StreamProxyService.instance.setQualityPinned(false);
     StreamProxyService.instance.configureSlowRequestThreshold(
       const Duration(seconds: 2),
     );
@@ -470,6 +472,75 @@ void main() {
     } finally {
       await proxy.stop();
       if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+    }
+  });
+
+  test('pinned quality keeps reading ahead even when throughput measures low',
+      () async {
+    const segCount = 6;
+    final hits = <String, int>{};
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      hits[path] = (hits[path] ?? 0) + 1;
+      if (path.endsWith('.m3u8')) {
+        req.response.headers.contentType =
+            ContentType.parse('application/vnd.apple.mpegurl');
+        final buffer = StringBuffer(
+            '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n');
+        for (var i = 0; i < segCount; i++) {
+          buffer.write('#EXTINF:6.0,\nseg$i.ts\n');
+        }
+        buffer.write('#EXT-X-ENDLIST\n');
+        req.response.write(buffer.toString());
+        await req.response.close();
+        return;
+      }
+      // Slow enough that the measured throughput lands far below the thresholds
+      // the un-pinned neighbour prefetch bails out on — so a read-ahead here can
+      // only come from the pinned path.
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      req.response.headers.contentType = ContentType.parse('video/mp2t');
+      req.response.add(List<int>.filled(2000, 7));
+      await req.response.close();
+    });
+
+    final proxy = StreamProxyService.instance;
+    try {
+      proxy.configureBuffer(PlaybackBufferConfig.vod);
+      proxy.setQualityPinned(true);
+      final proxyUrl = await proxy.start(
+        'http://127.0.0.1:${upstream.port}/master.m3u8',
+        const {},
+      );
+      final port = Uri.parse(proxyUrl).port;
+      String viaProxy(String upstreamPath) =>
+          'http://127.0.0.1:$port/http/127.0.0.1:${upstream.port}$upstreamPath';
+
+      // Learn the segment list (media playlist), then play the first segment.
+      await http.read(Uri.parse(viaProxy('/720p.m3u8')));
+      await http.read(Uri.parse(viaProxy('/seg0.ts')));
+
+      // The rest of the playlist should be pulled ahead of the playhead.
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      bool pulledAhead() {
+        for (var i = 1; i < segCount; i++) {
+          if ((hits['/seg$i.ts'] ?? 0) == 0) return false;
+        }
+        return true;
+      }
+
+      while (DateTime.now().isBefore(deadline) && !pulledAhead()) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      for (var i = 1; i < segCount; i++) {
+        expect(hits['/seg$i.ts'] ?? 0, greaterThan(0),
+            reason: 'expected read-ahead for seg$i.ts');
+      }
+    } finally {
+      proxy.setQualityPinned(false);
+      await proxy.stop();
+      await upstream.close(force: true);
     }
   });
 }

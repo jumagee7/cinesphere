@@ -30,6 +30,12 @@ class PlaybackBufferConfig {
   /// Bytes of segment cache the proxy may hold for prefetched segments.
   final int prefetchCacheBytes;
 
+  /// When the user pins a concrete quality the variant can no longer be stepped
+  /// down to fit a slow link, so the proxy keeps this many seconds of media read
+  /// ahead of the playhead instead — jitter is absorbed by having the next
+  /// segment already local rather than by changing the picture.
+  final int readAheadSeconds;
+
   const PlaybackBufferConfig({
     this.prefetchSegments = 2,
     this.stallDowngradeThreshold = const Duration(milliseconds: 2500),
@@ -37,6 +43,7 @@ class PlaybackBufferConfig {
     this.slowSamplesToDowngrade = 3,
     this.throughputSampleInterval = const Duration(seconds: 3),
     this.prefetchCacheBytes = 32 * 1024 * 1024,
+    this.readAheadSeconds = 45,
   });
 
   /// Tighter reaction for live TV: shorter stall fuse, faster sampling,
@@ -47,6 +54,8 @@ class PlaybackBufferConfig {
     stallQualityCooldown: Duration(seconds: 8),
     slowSamplesToDowngrade: 2,
     throughputSampleInterval: Duration(seconds: 2),
+    // The live window is short and the edge shifts, so a modest cushion.
+    readAheadSeconds: 15,
   );
 
   /// Movies/episodes get the same resilience as live, tuned for VOD: the
@@ -59,5 +68,8 @@ class PlaybackBufferConfig {
     stallQualityCooldown: Duration(seconds: 10),
     slowSamplesToDowngrade: 2,
     throughputSampleInterval: Duration(seconds: 2),
+    // No live edge racing the downloader, so a pinned quality can bank a
+    // generous cushion ahead of the playhead.
+    readAheadSeconds: 45,
   );
 }

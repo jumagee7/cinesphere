@@ -501,6 +501,26 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return _quality;
   }
 
+  /// True when the user pinned a concrete resolution.
+  ///
+  /// Only [VideoQuality.auto] (and [VideoQuality.highest], "best the link
+  /// allows") are adaptive. A concrete pick is a promise the picture won't
+  /// change, so the throughput sampler and the stall detector must leave it
+  /// alone — the proxy's sustained read-ahead absorbs link jitter instead of a
+  /// silent step down.
+  bool get _qualityLocked {
+    switch (_quality) {
+      case VideoQuality.auto:
+      case VideoQuality.highest:
+        return false;
+      case VideoQuality.sd480:
+      case VideoQuality.hd720:
+      case VideoQuality.fullHd1080:
+      case VideoQuality.uhd4k:
+        return true;
+    }
+  }
+
   /// Quality adaptation only applies to network streams — local files and
   /// bundled assets can't be re-fetched at a lower bitrate.
   bool get _isNetworkPlayback {
@@ -589,6 +609,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
+  /// Pushes the current quality policy to the proxy: which variant to target
+  /// for the manifest, and whether the user pinned it so prefetch runs its
+  /// sustained read-ahead instead of the adaptive lookahead.
+  void _applyProxyQuality() {
+    StreamProxyService.instance
+      ..setQualityTarget(_proxyQualityTarget)
+      ..setQualityPinned(_qualityLocked);
+  }
+
   /// Selects the requested HLS quality in place when native track selection
   /// is available; other platforms update the proxy and reload at the position.
   void _setServedQuality(VideoQuality next, {String? note}) {
@@ -604,7 +633,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _rungOf(next) == _rungOf(_servedQuality);
     if (next == _servedQuality || sameFixed) return;
     setState(() => _servedQuality = next);
-    StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+    _applyProxyQuality();
     _slowSamples = 0;
     _fastSamples = 0;
     _lastQualitySwitch = DateTime.now();
@@ -693,7 +722,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } catch (error) {
       if (!mounted || controller != _controller) return;
       _nativeVideoTrackSelectionUnavailable = true;
-      StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+      _applyProxyQuality();
       DiagnosticService.instance.warning(
         'VideoPlayer',
         'Native video track selection failed; falling back to proxy quality '
@@ -845,8 +874,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _onConnectivityChanged(List<ConnectivityResult> results) {
     if (!mounted) return;
-    final offline = results.isEmpty ||
-        results.every((r) => r == ConnectivityResult.none);
+    final offline =
+        results.isEmpty || results.every((r) => r == ConnectivityResult.none);
     if (offline != _isOffline) {
       _isOffline = offline;
       setState(() {});
@@ -885,8 +914,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     StreamProxyService.instance.takeRelayedBytes();
     _lastQualitySampleAt = null;
     _qualitySampleTimer = Timer.periodic(
-        _bufferConfig.throughputSampleInterval,
-        (_) => _sampleThroughput());
+        _bufferConfig.throughputSampleInterval, (_) => _sampleThroughput());
   }
 
   /// Samples real media throughput and walks the quality ladder down when the
@@ -904,6 +932,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         : now.difference(since).inMilliseconds / 1000.0;
     if (!mounted) return;
     if (_usesNativeAutoAbr) return;
+    // A pinned resolution is a promise the picture won't change: a throughput
+    // dip must not quietly step it down. The proxy reads further ahead instead.
+    if (_qualityLocked) return;
     final c = _controller;
     if (c == null ||
         !c.value.isInitialized ||
@@ -953,6 +984,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // the user's intent — not value.isPlaying — decides whether a stall counts.
     if (!_supportsQualitySelection ||
         _usesNativeAutoAbr ||
+        // Never trade a pinned resolution away for smoothness — a stall on a
+        // locked variant is survivable by the read-ahead chain, a resolution
+        // that keeps changing under the user is not.
+        _qualityLocked ||
         !_wantsPlayback ||
         !value.isBuffering ||
         _isScrubbing ||
@@ -1647,7 +1682,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } else {
       _servedQuality = _preferredQuality;
     }
-    StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+    _applyProxyQuality();
     _audioTracks = widget.audioTracks;
     _audioLanguage = _initialAudioLanguage(settingsService.audioLanguage);
     StreamProxyService.instance.setAudioTarget(_proxyAudioLanguage);
@@ -1741,9 +1776,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// live edge offers no seek-back cushion, so reacting quickly beats holding
   /// a deep buffer. VOD gets the same treatment with slightly softer stall
   /// thresholds and a deeper prefetch (see PlaybackBufferConfig.vod).
-  late final PlaybackBufferConfig _bufferConfig = widget.isLive
-      ? PlaybackBufferConfig.live
-      : PlaybackBufferConfig.vod;
+  late final PlaybackBufferConfig _bufferConfig =
+      widget.isLive ? PlaybackBufferConfig.live : PlaybackBufferConfig.vod;
 
   void _initController() {
     // Shape the proxy's prefetch depth to this session's buffer policy before
@@ -2123,7 +2157,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ? VideoQuality.hd720
               : _qualityAtRung(_rungOf(_servedQuality) - 1);
           _servedQuality = next;
-          StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+          _applyProxyQuality();
           DiagnosticService.instance.warning(
             'VideoPlayer',
             'TV retry at a lower quality: ${_qualityShortName(next)}',
@@ -3871,7 +3905,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 selectedQuality == VideoQuality.highest)
             ? VideoQuality.sd480
             : selectedQuality;
-        StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+        _applyProxyQuality();
 
         await _swapToSource(
           onlineSource,
@@ -3942,7 +3976,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (target != _servedQuality && !sameFixed) {
         _setServedQuality(target);
       } else {
-        StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+        _applyProxyQuality();
         if (selectedQuality == VideoQuality.auto &&
             _usesNativeVideoTrackSelection) {
           final controller = _controller;
@@ -4362,7 +4396,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } else {
       _servedQuality = _preferredQuality;
     }
-    StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
+    _applyProxyQuality();
     if (resetStreamHistory) {
       _triedStreamUrls.clear();
       _currentProviderIndex = 0;
@@ -4616,9 +4650,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!widget.downloadPlayback || !_isOffline) return episodes;
     final season = _episodesSeason ?? _seasonNumber ?? 1;
     final downloaded = _downloadedEpisodeNumbers(season);
-    return episodes
-        .where((e) => downloaded.contains(e.episodeNumber))
-        .toList();
+    return episodes.where((e) => downloaded.contains(e.episodeNumber)).toList();
   }
 
   void _scrollEpisodesToCurrent(List<EpisodeItem> episodes) {
@@ -5429,7 +5461,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 // Phones keep the title bar ghosted so a tap target stays
                 // visible; on a TV a half-lit bar is just UI that never went
                 // away, so it fades out completely.
-                opacity: visible ? 1.0 : (context.read<SettingsService>().fadePlayerTitleBar ? 0.0 : 0.45),
+                opacity: visible
+                    ? 1.0
+                    : (context.read<SettingsService>().fadePlayerTitleBar
+                        ? 0.0
+                        : 0.45),
                 duration: const Duration(milliseconds: 200),
                 curve: Curves.easeOut,
                 // Fully transparent on TV, so it must not stay tappable or
@@ -5957,9 +5993,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 _CircleIconButton(
                   icon: Icons.format_list_bulleted_rounded,
                   size: _theme.iconSize - 6,
-                  color: _showEpisodesPanel
-                      ? _theme.accent
-                      : _theme.iconColor,
+                  color: _showEpisodesPanel ? _theme.accent : _theme.iconColor,
                   semanticLabel: 'Episodes',
                   onTap: _openEpisodesPanel,
                 ),
@@ -6141,15 +6175,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             child: SafeArea(
                               left: false,
                               child: Column(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.stretch,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   _buildEpisodesPanelHeader(season),
                                   Divider(
                                     height: 1,
                                     thickness: 1,
-                                    color:
-                                        Colors.white.withValues(alpha: 0.08),
+                                    color: Colors.white.withValues(alpha: 0.08),
                                   ),
                                   Expanded(
                                     child: _buildEpisodesPanelBody(
@@ -6292,9 +6324,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       ep.episodeNumber,
       () => FocusNode(debugLabel: 'CinePlayerEpisode${ep.episodeNumber}'),
     );
-    final title = ep.name.trim().isEmpty
-        ? 'Episode ${ep.episodeNumber}'
-        : ep.name.trim();
+    final title =
+        ep.name.trim().isEmpty ? 'Episode ${ep.episodeNumber}' : ep.name.trim();
     return TvFocusable(
       focusNode: node,
       borderRadius: 12,
@@ -6346,8 +6377,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   top: 6,
                   left: 6,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 5, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                     decoration: BoxDecoration(
                       color: Colors.black.withValues(alpha: 0.6),
                       borderRadius: BorderRadius.circular(4),
@@ -6379,8 +6410,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   top: 6,
                   right: 6,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 5, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                     decoration: BoxDecoration(
                       color: AppColors.secondary,
                       borderRadius: BorderRadius.circular(4),
@@ -6586,8 +6617,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                 Colors.black.withValues(alpha: 0.28),
                             child: FilledButton.icon(
                               onPressed: _retryPlayback,
-                              icon: const Icon(Icons.refresh_rounded,
-                                  size: 18),
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
                               label: const Text('Retry'),
                               style: FilledButton.styleFrom(
                                 backgroundColor: AppColors.primary,
