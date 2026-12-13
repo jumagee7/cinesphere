@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 enum DeviceForm { phone, tablet, tv }
 
@@ -54,6 +55,54 @@ Future<void> probeNativeTv({
     // MissingPluginException (iOS, desktop, tests), a timeout, or a host error
     // all mean the same thing: fall back to geometry.
     nativeTv.value = false;
+  }
+}
+
+/// Whether Android exempts the app from Doze/app-standby battery
+/// optimisation. Platforms without the concept (iOS, desktop, web, tests)
+/// report exempt so callers never nag where there's nothing to fix.
+Future<bool> isIgnoringBatteryOptimizations() async {
+  if (kIsWeb) return true;
+  try {
+    return await const MethodChannel('cinesphere/device')
+            .invokeMethod<bool>('isIgnoringBatteryOptimizations') ??
+        true;
+  } catch (_) {
+    return true;
+  }
+}
+
+/// Fires the system battery-optimisation exemption prompt (with a fallback to
+/// the optimisation list on OEM skins that hide the direct dialog).
+/// Returns false when the host can't show anything.
+Future<bool> requestBatteryOptimizationExemption() async {
+  if (kIsWeb) return false;
+  try {
+    return await const MethodChannel('cinesphere/device')
+            .invokeMethod<bool>('requestIgnoreBatteryOptimizations') ??
+        false;
+  } catch (_) {
+    return false;
+  }
+}
+
+const _batteryPromptKey = 'battery_opt_prompted_v1';
+
+/// One-time nudge for Android: if the OS still throttles the app, fire the
+/// system exemption dialog once per install. Battery optimisation is the
+/// classic cause of mid-playback stutter on TV boxes — Doze throttles CPU
+/// and network exactly while a stream is running. A denied prompt is never
+/// re-asked automatically; the settings tile stays available as the retry.
+Future<void> maybeRequestBatteryExemptionOnce() async {
+  if (kIsWeb) return;
+  try {
+    if (await isIgnoringBatteryOptimizations()) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_batteryPromptKey) ?? false) return;
+    await prefs.setBool(_batteryPromptKey, true);
+    await requestBatteryOptimizationExemption();
+  } catch (_) {
+    // Channel missing (iOS/desktop/tests) or prefs failure — nothing to do.
   }
 }
 

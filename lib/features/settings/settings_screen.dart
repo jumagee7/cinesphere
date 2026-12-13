@@ -678,6 +678,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           value: s.keepScreenAwake,
           onChanged: s.setKeepScreenAwake,
         ),
+        const _BatteryOptimizationTile(),
         _SettingsTile(
           icon: Icons.dashboard_rounded,
           title: 'Interface layout',
@@ -1025,6 +1026,79 @@ class _SettingsTile extends StatelessWidget {
             : null,
         trailing: trailing,
       ),
+    );
+  }
+}
+
+/// Battery-optimisation exemption status + one-tap request. Android's Doze
+/// and app-standby throttle CPU and network mid-playback — the classic
+/// cause of stutter on TV boxes — so this surfaces whether we're exempt and
+/// opens the system prompt when we're not.
+class _BatteryOptimizationTile extends StatefulWidget {
+  const _BatteryOptimizationTile();
+
+  @override
+  State<_BatteryOptimizationTile> createState() =>
+      _BatteryOptimizationTileState();
+}
+
+class _BatteryOptimizationTileState extends State<_BatteryOptimizationTile> {
+  bool? _exempt;
+  bool _requesting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final exempt = await isIgnoringBatteryOptimizations();
+    if (mounted) setState(() => _exempt = exempt);
+  }
+
+  Future<void> _request() async {
+    if (_requesting) return;
+    setState(() => _requesting = true);
+    final messenger = ScaffoldMessenger.of(context);
+    final shown = await requestBatteryOptimizationExemption();
+    // The system dialog resolves after we return — give the user a moment,
+    // then re-read the real state instead of assuming they tapped Allow.
+    await Future<void>.delayed(const Duration(seconds: 2));
+    await _refresh();
+    if (!mounted) return;
+    setState(() => _requesting = false);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          _exempt == true
+              ? 'Battery optimisation disabled for Vyro'
+              : shown
+                  ? 'Allow Vyro in the system prompt to finish'
+                  : 'Could not open battery settings on this device',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final exempt = _exempt;
+    return _SettingsTile(
+      icon: Icons.battery_saver_rounded,
+      iconColor: exempt == false ? Colors.amber : null,
+      title: 'Battery Optimization',
+      subtitle: exempt == null
+          ? 'Checking…'
+          : exempt
+              ? 'Exempt — playback won\'t be throttled'
+              : 'Not exempt — Android may stutter playback',
+      trailing: exempt == false
+          ? const Icon(Icons.warning_amber_rounded,
+              color: Colors.amber, size: 18)
+          : const Icon(Icons.chevron_right_rounded,
+              color: AppColors.onSurfaceVariant),
+      onTap: exempt == true ? null : _request,
     );
   }
 }

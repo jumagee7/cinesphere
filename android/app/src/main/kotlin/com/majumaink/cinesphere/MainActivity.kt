@@ -21,6 +21,8 @@ import android.content.ContentValues
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Rational
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
@@ -105,12 +107,35 @@ class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        // 1. Device form channel (TV / Tablet detection)
+        // 1. Device form channel (TV / Tablet detection + battery exemption)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEVICE_CHANNEL).setMethodCallHandler { call, result ->
-            if (call.method == "isTelevision") {
-                result.success(hasLeanback())
-            } else {
-                result.notImplemented()
+            when (call.method) {
+                "isTelevision" -> result.success(hasLeanback())
+                "isIgnoringBatteryOptimizations" -> {
+                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    result.success(pm.isIgnoringBatteryOptimizations(packageName))
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    // Direct exemption prompt; some OEM skins hide it, so fall
+                    // back to the full optimisation list where the user can
+                    // still find the app manually.
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:$packageName")
+                            }
+                        )
+                        result.success(true)
+                    } catch (e: Exception) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            result.success(true)
+                        } catch (e2: Exception) {
+                            result.success(false)
+                        }
+                    }
+                }
+                else -> result.notImplemented()
             }
         }
 

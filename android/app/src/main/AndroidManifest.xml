@@ -28,6 +28,10 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <!-- Keeps the CPU on while workmanager/downloader is transferring bytes. -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Lets the app ask Android to exempt it from Doze/app-standby battery
+         optimisation — without it the OS can throttle network and CPU
+         mid-playback, which surfaces as stutter and rebuffering on TV boxes. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- Required to post the persistent download notification on Android 13+. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 

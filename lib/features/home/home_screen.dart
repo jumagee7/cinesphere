@@ -13,6 +13,7 @@ import '../../core/services/settings_service.dart';
 import '../../core/services/library_service.dart';
 import '../../core/services/profile_service.dart';
 import '../../core/services/auth_service.dart';
+import '../../core/services/device_form.dart';
 import '../../core/models/movie.dart';
 import '../../core/providers/movie_provider.dart' show MovieProvider, LoadState;
 import '../../shared/widgets/app_widgets.dart';
@@ -82,6 +83,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<MovieProvider>().loadHome();
       _syncFromTrakt();
+      // Android battery optimisation is the classic cause of mid-playback
+      // stutter — ask for the exemption once, on the first home visit.
+      unawaited(maybeRequestBatteryExemptionOnce());
     });
   }
 

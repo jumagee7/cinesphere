@@ -488,6 +488,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   DateTime _lastStallReload = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _bufferingDiagnosticStartedAt;
 
+  // ── Decode-bound stall detection ──────────────────────────────────────────
+  // A decoder that can't keep up (weak TV SoC, software-decoded HEVC/Hi10)
+  // produces a different signature than a network stall: ExoPlayer keeps
+  // reporting isPlaying, isBuffering stays false, and the buffered-ahead
+  // window stays healthy — only the position clock stops advancing while
+  // frames drop. The watchdog below watches for exactly that.
+  Duration _lastProgressPosition = Duration.zero;
+  DateTime? _playbackFreezeSince;
+  DateTime _lastDecodeStallAction = DateTime.fromMillisecondsSinceEpoch(0);
+
   /// Master playlist handed over by the resolver, consumed by the first proxy
   /// start only — reloads fetch fresh so a rotated playlist is picked up.
   String? _pendingManifest;
@@ -985,6 +995,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     final rung = _rungOf(_servedQuality);
     final bitrate = _bitrateOf(_servedQuality);
+    final nextRung = rung + 1;
+    final canClimb = nextRung <= _rungOf(_preferredQuality);
+    // Headroom is measured against the rung we'd climb TO, not the one we're
+    // on — clearing the current rung's need says nothing about whether the
+    // link can hold the next one, and promoting on that margin is what caused
+    // the promote→stall→demote stutter cycle.
+    final climbNeed =
+        canClimb ? _bitrateOf(_qualityAtRung(nextRung)) * 1.2 : double.infinity;
     if (bytesPerSec < bitrate * 0.6) {
       _fastSamples = 0;
       _slowSamples++;
@@ -992,13 +1010,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         StreamProxyService.instance.warmLowQualityVariant();
         _setServedQuality(_qualityAtRung(rung - 1), note: 'Low network');
       }
-    } else if (bytesPerSec >= bitrate * 1.8) {
+    } else if (canClimb && bytesPerSec >= climbNeed) {
       _slowSamples = 0;
       _fastSamples++;
-      // Four consecutive fast samples (~8s at the VOD cadence) before
-      // climbing — one good window is not proof the link can hold the rung.
-      if (_fastSamples >= 4 && rung < _rungOf(_preferredQuality)) {
-        _setServedQuality(_qualityAtRung(rung + 1));
+      // TV boxes need a longer proving run before climbing — their decoders,
+      // not just the link, have to hold the higher rung.
+      final needed = _tvLayout ? 6 : 4;
+      if (_fastSamples >= needed) {
+        _setServedQuality(_qualityAtRung(nextRung));
       }
     } else {
       _slowSamples = 0;
@@ -1074,6 +1093,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
     final v = c.value;
     final now = DateTime.now();
+    if (_wantsPlayback && v.isPlaying && !v.isBuffering && !_isScrubbing) {
+      _noteDecodeStall(v, now);
+    } else {
+      _playbackFreezeSince = null;
+    }
     if (!_wantsPlayback || v.isPlaying || _isScrubbing || v.hasError) {
       _lastStallPosition = v.position;
       _lastStallProgressAt = now;
@@ -1115,6 +1139,63 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       'Playback stuck ${stalledFor.inSeconds}s — reloading stream at current position',
     );
     unawaited(_reloadAtCurrentPosition(reason: 'stall watchdog recovery'));
+  }
+
+  /// Watches for a decoder-bound stall: the user wants playback, ExoPlayer
+  /// reports playing, nothing is rebuffering, and the buffer ahead is deep —
+  /// yet the position clock has not advanced for several watchdog ticks.
+  /// That combination means frames are being dropped faster than they're
+  /// rendered (overloaded decoder), which no amount of network tuning fixes.
+  /// The only lever left is a lower rung, so step down once per cooldown.
+  void _noteDecodeStall(VideoPlayerValue v, DateTime now) {
+    if (widget.isLive) return;
+    final initializedAt = _controllerInitializedAt;
+    if (initializedAt == null ||
+        now.difference(initializedAt) < const Duration(seconds: 10)) {
+      _playbackFreezeSince = null;
+      return;
+    }
+    // Position must have actually started — startup sits at zero while the
+    // first frames decode, which is not a stall.
+    if (v.position < const Duration(seconds: 3)) {
+      _playbackFreezeSince = null;
+      return;
+    }
+    final bufferedAhead = v.buffered.isEmpty
+        ? Duration.zero
+        : v.buffered.last.end - v.position;
+    if (bufferedAhead < const Duration(seconds: 6)) {
+      // Shallow buffer: this is a network problem, the other paths own it.
+      _playbackFreezeSince = null;
+      return;
+    }
+    if (v.position != _lastProgressPosition) {
+      _lastProgressPosition = v.position;
+      _playbackFreezeSince = null;
+      return;
+    }
+    _playbackFreezeSince ??= now;
+    final frozenFor = now.difference(_playbackFreezeSince!);
+    if (frozenFor < const Duration(seconds: 5)) return;
+    _playbackFreezeSince = now; // re-arm so it can fire again after cooldown
+    if (now.difference(_lastDecodeStallAction) <
+        const Duration(seconds: 45)) {
+      return;
+    }
+    _lastDecodeStallAction = now;
+    final rung = _rungOf(_servedQuality);
+    DiagnosticService.instance.warning(
+      'VideoPlayer',
+      'Position frozen ${frozenFor.inSeconds}s with '
+          '${bufferedAhead.inSeconds}s buffered ahead — decoder-bound stall '
+          '(served=${_servedQuality.name}, rung=$rung)',
+    );
+    if (rung == 0 || _qualityLocked) return;
+    StreamProxyService.instance.warmLowQualityVariant();
+    _setServedQuality(
+      _qualityAtRung(rung - 1),
+      note: 'Decoder overload',
+    );
   }
 
   /// One-shot kick after startup: if the stream initialized but never started

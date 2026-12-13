@@ -432,6 +432,34 @@ class TVShow extends Movie {
     required this.episodeTitle,
   }) : super(isTV: true);
 
+  /// Episode identity must survive artwork swaps — the base implementation
+  /// returns a plain [Movie], which silently drops season/episode and makes
+  /// Continue Watching cards lose their "S1 • E2" label after enrichment.
+  @override
+  TVShow withArtwork({required String imageUrl, required String backdropUrl}) =>
+      TVShow(
+        id: id,
+        tmdbId: tmdbId,
+        imdbId: imdbId,
+        title: title,
+        description: description,
+        imageUrl: imageUrl,
+        backdropUrl: backdropUrl,
+        rating: rating,
+        duration: duration,
+        genres: genres,
+        badges: badges,
+        year: year,
+        releaseDate: releaseDate,
+        ageRating: ageRating,
+        isExclusive: isExclusive,
+        isTrending: isTrending,
+        watchProgress: watchProgress,
+        season: season,
+        episode: episode,
+        episodeTitle: episodeTitle,
+      );
+
   @override
   TVShow withProgress(double progress) => TVShow(
         id: id,
@@ -451,6 +479,30 @@ class TVShow extends Movie {
         isExclusive: isExclusive,
         isTrending: isTrending,
         watchProgress: progress,
+        season: season,
+        episode: episode,
+        episodeTitle: episodeTitle,
+      );
+
+  @override
+  TVShow withImdbId(String id) => TVShow(
+        id: this.id,
+        tmdbId: tmdbId,
+        imdbId: id,
+        title: title,
+        description: description,
+        imageUrl: imageUrl,
+        backdropUrl: backdropUrl,
+        rating: rating,
+        duration: duration,
+        genres: genres,
+        badges: badges,
+        year: year,
+        releaseDate: releaseDate,
+        ageRating: ageRating,
+        isExclusive: isExclusive,
+        isTrending: isTrending,
+        watchProgress: watchProgress,
         season: season,
         episode: episode,
         episodeTitle: episodeTitle,
