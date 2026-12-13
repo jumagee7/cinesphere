@@ -169,10 +169,17 @@ class _ExploreScreenState extends State<ExploreScreen>
   /// The search bar is a text field, not a card, so it has no focus ring of its
   /// own — on a TV the caret alone is invisible and the D-pad looks like it lost
   /// its way. Rebuild so the outline below can light up with it.
+  ///
+  /// Gaining focus shows the virtual keyboard, so the D-pad must type into the
+  /// field rather than walk the app: entering focus switches into editing mode,
+  /// leaving focus leaves it.
   void _onSearchFocusChanged() {
     if (!mounted) return;
-    if (!_searchFocusNode.hasFocus && _isEditing) {
-      _isEditing = false;
+    if (!_searchFocusNode.hasFocus) {
+      if (_isEditing) _isEditing = false;
+    } else if (!_isEditing) {
+      _isEditing = true;
+      _showTvKeyboard();
     }
     setState(() {});
   }
@@ -291,14 +298,22 @@ class _ExploreScreenState extends State<ExploreScreen>
         return KeyEventResult.handled;
       }
 
-      // Pass D-pad arrows, Select, and Enter to the Android platform / IME
-      // so the user can navigate and type on the virtual keyboard.
-      // skipRemainingHandlers ensures Flutter shortcuts/traversal don't steal them.
+      // Back / Escape handled above. Directional arrows are consumed here:
+      // the global TV shortcuts (MaterialApp.shortcuts) map the arrows to
+      // DirectionalFocusIntent, which would otherwise walk focus out of the
+      // field while the keyboard is open. Returning handled stops that
+      // traversal. Character keys fall through to `ignored` below so the text
+      // field still receives them and types normally.
       if (event.logicalKey == LogicalKeyboardKey.arrowUp ||
           event.logicalKey == LogicalKeyboardKey.arrowDown ||
           event.logicalKey == LogicalKeyboardKey.arrowLeft ||
-          event.logicalKey == LogicalKeyboardKey.arrowRight ||
-          event.logicalKey == LogicalKeyboardKey.select ||
+          event.logicalKey == LogicalKeyboardKey.arrowRight) {
+        return KeyEventResult.handled;
+      }
+
+      // Select / Enter commit the current IME key or submit the search; leave
+      // them unhandled so the text field / platform can still process them.
+      if (event.logicalKey == LogicalKeyboardKey.select ||
           event.logicalKey == LogicalKeyboardKey.enter ||
           event.logicalKey == LogicalKeyboardKey.numpadEnter ||
           event.logicalKey == LogicalKeyboardKey.gameButtonA) {
