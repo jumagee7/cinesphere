@@ -60,18 +60,18 @@
 
   function applyManifest(manifest) {
     var assets = manifest.assets || {};
-    wire(links.tvArm64, assets['arm64-v8a']);
+    wire(links.tvArm64, assets['armeabi-v7a']);
     wire(links.mobileArm64, assets['arm64-v8a']);
-    wire(links.tvV7a, assets['armeabi-v7a']);
+    wire(links.tvV7a, assets['arm64-v8a']);
     wire(links.mobileV7a, assets['armeabi-v7a']);
     showVersion('Latest release: ' + (manifest.tag || 'latest'));
   }
 
   function applyRelease(release) {
     var assets = release.assets || [];
-    wire(links.tvArm64, assetFor(assets, 'arm64-v8a'));
+    wire(links.tvArm64, assetFor(assets, 'armeabi-v7a'));
     wire(links.mobileArm64, assetFor(assets, 'arm64-v8a'));
-    wire(links.tvV7a, assetFor(assets, 'armeabi-v7a'));
+    wire(links.tvV7a, assetFor(assets, 'arm64-v8a'));
     wire(links.mobileV7a, assetFor(assets, 'armeabi-v7a'));
     showVersion('Latest release: ' + release.tag_name);
   }
