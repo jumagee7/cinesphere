@@ -1112,7 +1112,11 @@ class MediaDeliveryService extends ChangeNotifier {
 
     final deleted = await _deleteFromDisk(id, item);
     if (!deleted) {
-      _downloads.add(item);
+      final restoreItem = item.isActive ||
+              item.status == DownloadStatus.converting
+          ? item.copyWith(status: DownloadStatus.failed)
+          : item;
+      _downloads.add(restoreItem);
       _downloads.sort((a, b) => a.id.compareTo(b.id));
       await _save();
       notifyListeners();
