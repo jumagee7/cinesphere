@@ -77,6 +77,21 @@ void main() async {
     await TraktService.removePlaybackItem(token, playbackId);
   };
 
+  libraryService.onHistoryRemoved = (movie) async {
+    if (!settingsService.syncWatchHistory) return true;
+    if (!authService.isLoggedIn) return false;
+    final token = await authService.ensureTraktAccessToken();
+    if (token == null) return false;
+    return TraktService.removeFromWatchHistory(
+      token,
+      imdbId: movie.imdbId,
+      tmdbId: movie.tmdbId > 0 ? movie.tmdbId : null,
+      title: movie.title,
+      year: movie.year,
+      isShow: movie.isTV,
+    );
+  };
+
   // Single service responsible for BOTH streaming and downloads.
   final deliveryService = MediaDeliveryService(settingsService);
   await deliveryService.initialize();
