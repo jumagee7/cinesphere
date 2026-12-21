@@ -265,11 +265,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _kidsFeedProfileKey = kidsFeedKey;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        if (profile.isKids) {
-          unawaited(provider.loadKidsHome(ultra: profile.isKidsUltra));
-        } else if (provider.homeState != LoadState.loading) {
-          unawaited(provider.loadHome());
-        }
+        unawaited(_loadFeedForProfile(provider, profile, kidsFeedKey));
       });
     }
     final continueWatchingList = profile.filter(library.continueWatching);
@@ -428,6 +424,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ],
       ),
     );
+  }
+
+  Future<void> _loadFeedForProfile(
+    MovieProvider provider,
+    Profile profile,
+    String? requestedKey,
+  ) async {
+    // Startup's general catalogue request may still be running when the first
+    // profile frame is built. Wait for it, then load the correct profile feed.
+    while (mounted && provider.homeState == LoadState.loading) {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
+    if (!mounted || _kidsFeedProfileKey != requestedKey) return;
+    if (profile.isKids) {
+      await provider.loadKidsHome(ultra: profile.isKidsUltra);
+    } else {
+      await provider.loadHome();
+    }
   }
 
   /// Falls back to a neighbouring feed when one of the parallel TMDB/Trakt
