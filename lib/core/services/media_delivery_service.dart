@@ -297,6 +297,7 @@ class MediaDeliveryService extends ChangeNotifier {
 
   final List<String> _pendingIds = [];
   final Set<String> _activeIds = {};
+  final Map<String, Completer<void>> _runCompletions = {};
   final Map<String, int> _lastProgressNotifyMs = {};
 
   int maxConcurrentDownloads = 3;
@@ -796,6 +797,7 @@ class MediaDeliveryService extends ChangeNotifier {
       if (item == null || item.status == DownloadStatus.paused) continue;
       _setStatus(id, DownloadStatus.downloading);
       _activeIds.add(id);
+      _runCompletions[id] = Completer<void>();
       _run(id);
     }
     _syncBackgroundService();
@@ -890,6 +892,10 @@ class MediaDeliveryService extends ChangeNotifier {
       }
     } finally {
       _activeIds.remove(id);
+      final completion = _runCompletions.remove(id);
+      if (completion != null && !completion.isCompleted) {
+        completion.complete();
+      }
       _pump();
       notifyListeners();
     }
@@ -1085,10 +1091,38 @@ class MediaDeliveryService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void delete(String id) {
+  /// Deletes a download only after its active transfer has stopped and its
+  /// bytes have been removed. If storage deletion fails, keep the queue item
+  /// and persisted path so the user can retry instead of orphaning the file.
+  Future<bool> delete(String id) async {
     final item = _byId(id);
-    cancel(id);
-    unawaited(_deleteFromDisk(id, item).then<void>((_) {}));
+    if (item == null) return false;
+
+    _pendingIds.remove(id);
+    _downloads.removeWhere((d) => d.id == id);
+    OsNotifications.cancelDownload(id);
+    await _save();
+    notifyListeners();
+
+    // Removing the queue item makes the transfer's cancellation predicate
+    // true. Wait for its finally block before purging files to avoid a race
+    // where the downloader recreates a file after deletion.
+    final running = _runCompletions[id];
+    if (running != null) await running.future;
+
+    final deleted = await _deleteFromDisk(id, item);
+    if (!deleted) {
+      _downloads.add(item);
+      _downloads.sort((a, b) => a.id.compareTo(b.id));
+      await _save();
+      notifyListeners();
+      _dlog('Download "$id" was kept in the list because its file could not be deleted.');
+      return false;
+    }
+    _pump();
+    await _save();
+    notifyListeners();
+    return true;
   }
 
   /// Removes a download's bytes from disk. The recorded path is deleted when
@@ -1139,7 +1173,9 @@ class MediaDeliveryService extends ChangeNotifier {
           _dlog('Could not purge download artifacts for "$id": $e');
         }
       }
-      await _prefs?.remove('dl_path_$id');
+      // Keep the URI/path when deletion failed. Clearing it would make a
+      // failed SAF or filesystem delete impossible to retry safely.
+      if (ok) await _prefs?.remove('dl_path_$id');
       return ok;
     } catch (e) {
       _dlog('Could not delete downloaded file "$savedPath": $e');
@@ -1147,15 +1183,17 @@ class MediaDeliveryService extends ChangeNotifier {
     }
   }
 
-  void clearCompleted() {
+  Future<void> clearCompleted() async {
     final cleared = _downloads.where((d) => d.isComplete).toList();
-    _downloads.removeWhere((d) => d.status == DownloadStatus.completed);
     for (final item in cleared) {
-      // The dialog promises freed storage; dropping only the list row would
-      // leave every file behind.
-      unawaited(_deleteFromDisk(item.id, item).then<void>((_) {}));
+      final deleted = await _deleteFromDisk(item.id, item);
+      if (deleted) {
+        _downloads.removeWhere((d) => d.id == item.id);
+      } else {
+        _dlog('Keeping completed download "${item.id}" because its file could not be deleted.');
+      }
     }
-    _save();
+    await _save();
     notifyListeners();
   }
 
