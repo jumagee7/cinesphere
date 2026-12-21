@@ -3385,7 +3385,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _subtitleSheetVersion.value++;
 
     try {
-      final external = await SubtitleService.fetchExternalSubtitles(
+      var external = await SubtitleService.fetchExternalSubtitles(
         tmdbId: movie.tmdbId,
         imdbId: movie.imdbId,
         isTV: movie.isTV,
@@ -3393,6 +3393,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         episode: episode,
         preferredLanguage: prefLang,
       );
+      // OpenSubtitles v3 remains the first source. If it has no match, widen
+      // the search across Wyzie's currently available subtitle providers.
+      if (external.isEmpty) {
+        external = await SubtitleService.fetchWyzieSubtitles(
+          tmdbId: movie.tmdbId,
+          imdbId: movie.imdbId,
+          isTV: movie.isTV,
+          season: season,
+          episode: episode,
+          preferredLanguage: prefLang,
+        );
+      }
       if (!mounted) return;
       // Discard stale results if user navigated to another episode mid-flight.
       if (season != _seasonNumber || episode != _episodeNumber) return;
@@ -3516,6 +3528,66 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
+  Future<void> _configureWyzieKey() async {
+    final controller = TextEditingController(
+      text: await SubtitleService.getWyzieApiKey() ?? '',
+    );
+    if (!mounted) {
+      controller.dispose();
+      return;
+    }
+    final key = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surfaceContainerHigh,
+        title: const Text('Wyzie subtitle key',
+            style: TextStyle(color: Colors.white)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Get a free personal key at sub.wyzie.io/redeem (1,000 requests/day). Your key is stored securely on this device and is not included in the app build.',
+              style: TextStyle(color: AppColors.onSurfaceVariant, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              obscureText: true,
+              autofocus: true,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(
+                labelText: 'Wyzie API key',
+                hintText: 'wyzie-…',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Save key'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (key == null || !mounted) return;
+    await SubtitleService.saveWyzieApiKey(key);
+    _externalSubsFetched = false;
+    _activeSubtitles = _activeSubtitles
+        .where((track) => !track.label.endsWith('(Wyzie)'))
+        .toList();
+    _subtitleSheetVersion.value++;
+    if (key.trim().isNotEmpty) {
+      await _fetchAndMergeExternalSubtitles(force: true);
+    }
+  }
+
   void _showSubtitleSheet() {
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
@@ -3542,6 +3614,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                   child: Row(
                     children: [
+                      IconButton(
+                        tooltip: 'Set up Wyzie subtitles',
+                        onPressed: _configureWyzieKey,
+                        icon: const Icon(Icons.vpn_key_rounded,
+                            color: AppColors.onSurfaceVariant, size: 18),
+                      ),
                       const Icon(Icons.subtitles_rounded,
                           color: Colors.white, size: 20),
                       const SizedBox(width: 10),
@@ -3565,7 +3643,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           onPressed: () =>
                               _fetchAndMergeExternalSubtitles(force: true),
                           icon: const Icon(Icons.refresh_rounded, size: 15),
-                          label: const Text('OpenSubtitles',
+                          label: const Text('Search again',
                               style: TextStyle(fontSize: 12)),
                           style: TextButton.styleFrom(
                             foregroundColor: _theme.accent,
@@ -3601,7 +3679,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         horizontal: 20, vertical: 12),
                     child: Text(
                       _loadingExternalSubs
-                          ? 'Searching OpenSubtitles for matching captions…'
+                          ? 'Searching OpenSubtitles and Wyzie for matching captions…'
                           : 'No subtitle tracks found for this title.',
                       style: const TextStyle(
                           color: AppColors.onSurfaceVariant, fontSize: 13),
