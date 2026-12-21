@@ -3,6 +3,52 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:cinesphere/core/services/trakt_service.dart';
 
 void main() {
+  group('Trakt watch history removal payload', () {
+    test('removes a movie by TMDB and IMDb identifiers', () {
+      expect(
+        TraktService.historyRemovalBody(
+          title: 'Heat',
+          tmdbId: 949,
+          imdbId: 'tt0113277',
+          isTv: false,
+        ),
+        {
+          'movies': [
+            {
+              'title': 'Heat',
+              'ids': {'tmdb': 949, 'imdb': 'tt0113277'},
+            }
+          ],
+        },
+      );
+    });
+
+    test('removes an entire show as a show, not as a movie', () {
+      expect(
+        TraktService.historyRemovalBody(
+          title: 'Carrie',
+          tmdbId: 892,
+          isTv: true,
+        ),
+        {
+          'shows': [
+            {
+              'title': 'Carrie',
+              'ids': {'tmdb': 892},
+            }
+          ],
+        },
+      );
+    });
+
+    test('requires a stable Trakt-supported identifier', () {
+      expect(
+        () => TraktService.historyRemovalBody(title: 'Unknown', isTv: false),
+        throwsArgumentError,
+      );
+    });
+  });
+
   group('Trakt scrobble payload', () {
     test('a movie is sent as a movie', () {
       final body = TraktService.scrobbleBody(
