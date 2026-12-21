@@ -336,6 +336,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   _RippleSide? _rippleSide;
 
   Timer? _scrobbleTimer;
+  DateTime? _lastLocalProgressPersistAt;
   bool _traktStopSent = false;
   DateTime? _lastTraktScrobbleAt;
   double _lastTraktScrobbleProgress = -1;
@@ -2687,14 +2688,26 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _startScrobbling() {
     _scrobbleTimer?.cancel();
+    _lastLocalProgressPersistAt = null;
     _scrobbleTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       final c = _controller;
       if (c == null || !c.value.isInitialized || !c.value.isPlaying) return;
       final dur = c.value.duration.inMilliseconds;
-      if (dur == 0) return;
+      if (dur <= 0) return;
       final progress = (c.value.position.inMilliseconds / dur).clamp(0.0, 1.0);
-      _persistProgress(c);
-      _scrobble(progress);
+
+      // Keep Trakt's 10-second playback heartbeat, but don't rewrite local
+      // SharedPreferences records at the same frequency. Local progress is
+      // checkpointed every 30 seconds; exit/source-switch paths still force
+      // their own final checkpoint.
+      final now = DateTime.now();
+      final lastPersist = _lastLocalProgressPersistAt;
+      if (lastPersist == null ||
+          now.difference(lastPersist) >= const Duration(seconds: 30)) {
+        _lastLocalProgressPersistAt = now;
+        _persistProgress(c);
+      }
+      unawaited(_scrobble(progress));
     });
   }
 
@@ -2784,30 +2797,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _scrobble(double progress) async {
     if (!mounted) return;
     final targetMovie = _progressTarget;
-    if (targetMovie != null) {
-      final lib = _libraryService ?? context.read<LibraryService>();
-      if (progress >= LibraryService.watchedThreshold) {
-        lib.markWatched(
-          targetMovie,
-          season: targetMovie is TVShow ? targetMovie.season : null,
-          episode: targetMovie is TVShow ? targetMovie.episode : null,
-        );
-      } else {
-        lib.updateWatchProgress(targetMovie, progress);
-      }
-      final completedDl = _delivery?.findCompletedDownload(
-        widget.movie.id,
-        season: _seasonNumber,
-        episode: _episodeNumber,
-      );
-      if (completedDl != null) {
-        _delivery?.updateDownloadWatchProgress(
-          completedDl.id,
-          progress >= LibraryService.watchedThreshold ? 1.0 : progress,
-        );
-      }
-      await _sendTraktProgress(targetMovie, progress);
-    }
+    if (targetMovie == null) return;
+    // Local library/download progress is persisted by _persistProgress().
+    // Keeping this method Trakt-only avoids duplicate local writes every tick.
+    await _sendTraktProgress(targetMovie, progress);
   }
 
   Future<void> _sendTraktProgress(
