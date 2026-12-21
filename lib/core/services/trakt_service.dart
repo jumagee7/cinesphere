@@ -300,6 +300,54 @@ class TraktService {
     return res.statusCode >= 200 && res.statusCode < 300;
   }
 
+  /// Builds Trakt's /sync/history/remove payload. A show entry removes
+  /// the show's watched history (all episodes); a movie entry removes only
+  /// that movie. TMDB/IMDb IDs are sent whenever available.
+  @visibleForTesting
+  static Map<String, dynamic> historyRemovalBody({
+    String? imdbId,
+    int? tmdbId,
+    required String title,
+    int? year,
+    required bool isShow,
+  }) {
+    final ids = <String, dynamic>{
+      if (imdbId != null && imdbId.trim().isNotEmpty) 'imdb': imdbId.trim(),
+      if (tmdbId != null && tmdbId > 0) 'tmdb': tmdbId,
+    };
+    final entry = <String, dynamic>{
+      'title': title,
+      if (year != null && year > 0) 'year': year,
+      if (ids.isNotEmpty) 'ids': ids,
+    };
+    return isShow
+        ? {'shows': [entry]}
+        : {'movies': [entry]};
+  }
+
+  /// Removes a movie or an entire TV show's watched history from Trakt.
+  static Future<bool> removeFromWatchHistory(
+    String token, {
+    String? imdbId,
+    int? tmdbId,
+    required String title,
+    int? year,
+    required bool isShow,
+  }) async {
+    final res = await http.post(
+      Uri.parse('$_baseUrl/sync/history/remove'),
+      headers: _authHeaders(token),
+      body: jsonEncode(historyRemovalBody(
+        imdbId: imdbId,
+        tmdbId: tmdbId,
+        title: title,
+        year: year,
+        isShow: isShow,
+      )),
+    );
+    return res.statusCode >= 200 && res.statusCode < 300;
+  }
+
   // ─── Playback / Continue Watching ─────────────────────────────────────────
 
   /// Fetches items currently in progress (paused/incomplete watches) from Trakt.
