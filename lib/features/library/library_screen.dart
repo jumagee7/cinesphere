@@ -193,7 +193,25 @@ class _LibraryScreenState extends State<LibraryScreen>
         mainAxisSpacing: 14,
       ),
       itemCount: items.length,
-      itemBuilder: (_, i) => _PosterGridItem(movie: items[i], index: i),
+      itemBuilder: (_, i) => _PosterGridItem(
+        movie: items[i],
+        index: i,
+        onRemove: tab == _LibTab.history
+            ? () async {
+                final removed = await context
+                    .read<LibraryService>()
+                    .removeFromHistory(items[i]);
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(removed
+                        ? 'Removed "${items[i].title}" from watch history.'
+                        : 'Could not remove "${items[i].title}" from Trakt. Try again.'),
+                  ),
+                );
+              }
+            : null,
+      ),
     );
   }
 
@@ -342,8 +360,13 @@ const double _captionHeight = 36;
 class _PosterGridItem extends StatelessWidget {
   final Movie movie;
   final int index;
+  final VoidCallback? onRemove;
 
-  const _PosterGridItem({required this.movie, required this.index});
+  const _PosterGridItem({
+    required this.movie,
+    required this.index,
+    this.onRemove,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -462,11 +485,33 @@ class _PosterGridItem extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const SizedBox(height: 6),
-                  Text(
-                    movie.title,
-                    style: AppTheme.cardTitle.copyWith(fontSize: 11),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          movie.title,
+                          style: AppTheme.cardTitle.copyWith(fontSize: 11),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (onRemove != null)
+                        IconButton(
+                          tooltip: 'Remove from watch history',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 24,
+                            height: 24,
+                          ),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            size: 16,
+                            color: AppColors.onSurfaceVariant,
+                          ),
+                          onPressed: onRemove,
+                        ),
+                    ],
                   ),
                   Text(
                     movie.year > 0 ? '${movie.year}' : movie.genreString,
