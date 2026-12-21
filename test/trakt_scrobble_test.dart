@@ -4,6 +4,40 @@ import 'package:cinesphere/core/services/trakt_service.dart';
 
 void main() {
   group('Trakt scrobble payload', () {
+    test('history removal sends movie identifiers in movies array', () {
+      final body = TraktService.historyRemovalBody(
+        imdbId: 'tt0113277',
+        tmdbId: 949,
+        title: 'Heat',
+        year: 1995,
+        isShow: false,
+      );
+      expect(body['movies'], [
+        {
+          'title': 'Heat',
+          'year': 1995,
+          'ids': {'imdb': 'tt0113277', 'tmdb': 949},
+        }
+      ]);
+      expect(body.containsKey('shows'), isFalse);
+    });
+
+    test('history removal sends series in shows array', () {
+      final body = TraktService.historyRemovalBody(
+        imdbId: 'tt0903747',
+        tmdbId: 1396,
+        title: 'Breaking Bad',
+        isShow: true,
+      );
+      expect(body['shows'], [
+        {
+          'title': 'Breaking Bad',
+          'ids': {'imdb': 'tt0903747', 'tmdb': 1396},
+        }
+      ]);
+      expect(body.containsKey('movies'), isFalse);
+    });
+
     test('a movie is sent as a movie', () {
       final body = TraktService.scrobbleBody(
         title: 'Heat',
