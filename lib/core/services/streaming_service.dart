@@ -143,7 +143,7 @@ class StreamingService {
       final bingeStream = await resolveBingeApi();
       if (bingeStream != null && _isUsableStream(bingeStream, excludeUrls)) {
         _dlog('Stream resolved via BingeAPI');
-        return _remember(useCache, cacheKey, bingeStream);
+        return _remember(useCache, cacheKey, bingeStream, tmdbId);
       }
 
       final directStream = await resolveVixSrc();
