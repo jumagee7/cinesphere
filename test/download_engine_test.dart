@@ -562,6 +562,61 @@ void main() {
     expect(DownloadEngine.stripLeadingNonTsSync(fmp4), fmp4);
   });
 
+  test('purgeDownloadArtifacts removes only the selected episode files', () async {
+    final base = Directory('${tempDir.path}/safe-delete')..createSync();
+    final staging = DownloadEngine.hlsStagingDirIn(
+      base.path,
+      id: 'show-s1e2',
+      title: 'Example Show • S1 E2: Episode 2',
+      seriesName: 'Example Show',
+      season: 1,
+      episode: 2,
+      episodeTitle: 'Episode 2',
+    );
+    final output = DownloadEngine.downloadPathIn(
+      base.path,
+      id: 'show-s1e2',
+      title: 'Example Show • S1 E2: Episode 2',
+      seriesName: 'Example Show',
+      season: 1,
+      episode: 2,
+      episodeTitle: 'Episode 2',
+    );
+    final sibling = DownloadEngine.downloadPathIn(
+      base.path,
+      id: 'show-s1e3',
+      title: 'Example Show • S1 E3: Episode 3',
+      seriesName: 'Example Show',
+      season: 1,
+      episode: 3,
+      episodeTitle: 'Episode 3',
+    );
+    await Directory(staging).create(recursive: true);
+    await File('$staging/segment_0001.ts').writeAsBytes([1, 2, 3]);
+    await File(output).parent.create(recursive: true);
+    await File(output).writeAsBytes([4, 5, 6]);
+    await File(sibling).parent.create(recursive: true);
+    await File(sibling).writeAsBytes([7, 8, 9]);
+
+    final removed = await DownloadEngine.purgeDownloadArtifacts(
+      id: 'show-s1e2',
+      title: 'Example Show • S1 E2: Episode 2',
+      seriesName: 'Example Show',
+      season: 1,
+      episode: 2,
+      episodeTitle: 'Episode 2',
+      storageTarget: DownloadStorageTarget(
+        mode: DownloadStorageMode.customFolder,
+        customPath: base.path,
+      ),
+    );
+
+    expect(removed, isTrue);
+    expect(await Directory(staging).exists(), isFalse);
+    expect(await File(output).exists(), isFalse);
+    expect(await File(sibling).exists(), isTrue);
+  });
+
   test('resolveStorageTarget honors custom writable path and SAF fallback',
       () async {
     TestWidgetsFlutterBinding.ensureInitialized();
