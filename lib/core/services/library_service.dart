@@ -51,6 +51,11 @@ class LibraryService extends ChangeNotifier {
   /// Continue Watching. Installed by `main`.
   Future<void> Function(int playbackId)? onPlaybackRemoved;
 
+  /// Mirrors a watch-history removal to Trakt when history sync is enabled.
+  /// Returning false keeps the local entry so a failed remote removal cannot
+  /// be silently undone by the next sync.
+  Future<bool> Function(Movie movie)? onHistoryRemoved;
+
   Future<void> _mirrorWatchlistChange(Movie movie, bool added) async {
     try {
       await onWatchlistChanged?.call(movie, added: added);
@@ -369,18 +374,24 @@ class LibraryService extends ChangeNotifier {
   bool isInContinueWatching(Movie movie) =>
       _continueWatching.any((m) => _sameTitle(m, movie));
 
-  /// Removes a title from watch history — for a series that means every
-  /// episode entry — and drops its Continue Watching card so it stops
-  /// surfacing there too. Watched/scrobble state is left alone: that mirrors
-  /// Trakt and re-adding it on the next sync would resurrect the card anyway.
-  Future<void> removeFromHistory(Movie movie) async {
+  /// Removes a movie or every episode entry for a series from watch history.
+  /// When Trakt history sync is active, the remote deletion must succeed before
+  /// the local copy is removed; otherwise the next sync would restore it.
+  Future<bool> removeFromHistory(Movie movie) async {
+    try {
+      final removedRemotely = await onHistoryRemoved?.call(movie) ?? true;
+      if (!removedRemotely) return false;
+    } catch (error) {
+      debugPrint('[LibraryService] Trakt history removal failed: $error');
+      return false;
+    }
+
     final before = _history.length;
     _history.removeWhere((m) => _sameTitle(m, movie));
-    if (_history.length != before) {
-      await _saveHistory();
-    }
+    if (_history.length != before) await _saveHistory();
     await removeFromContinueWatching(movie);
     notifyListeners();
+    return true;
   }
 
   // ── Continue Watching & Watched methods ────────────────────────────────────
