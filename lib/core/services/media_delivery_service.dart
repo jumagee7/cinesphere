@@ -297,6 +297,7 @@ class MediaDeliveryService extends ChangeNotifier {
 
   final List<String> _pendingIds = [];
   final Set<String> _activeIds = {};
+  final Map<String, Future<void>> _runningTasks = {};
   final Map<String, int> _lastProgressNotifyMs = {};
 
   int maxConcurrentDownloads = 3;
@@ -796,7 +797,13 @@ class MediaDeliveryService extends ChangeNotifier {
       if (item == null || item.status == DownloadStatus.paused) continue;
       _setStatus(id, DownloadStatus.downloading);
       _activeIds.add(id);
-      _run(id);
+      final task = _run(id);
+      _runningTasks[id] = task;
+      unawaited(task.whenComplete(() {
+        if (identical(_runningTasks[id], task)) {
+          _runningTasks.remove(id);
+        }
+      }));
     }
     _syncBackgroundService();
     _save();
@@ -1085,10 +1092,29 @@ class MediaDeliveryService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void delete(String id) {
+  /// Deletes a download only after its active transfer/conversion has
+  /// observed cancellation and finished touching its files. This prevents a
+  /// late segment write from recreating files after the cleanup has run.
+  Future<bool> delete(String id) async {
     final item = _byId(id);
-    cancel(id);
-    unawaited(_deleteFromDisk(id, item).then<void>((_) {}));
+    if (item == null) return true;
+
+    _pendingIds.remove(id);
+    _downloads.removeWhere((d) => d.id == id);
+    await OsNotifications.cancelDownload(id);
+    await _save();
+    _pump();
+    notifyListeners();
+
+    final running = _runningTasks[id];
+    if (running != null) {
+      try {
+        await running;
+      } catch (_) {
+        // _run handles transfer errors; deletion must still clean artifacts.
+      }
+    }
+    return _deleteFromDisk(id, item);
   }
 
   /// Removes a download's bytes from disk. The recorded path is deleted when
@@ -1098,48 +1124,33 @@ class MediaDeliveryService extends ChangeNotifier {
     final savedPath = _prefs?.getString('dl_path_$id');
     var ok = true;
     try {
-      if (!kIsWeb && savedPath != null && savedPath.isNotEmpty) {
+      if (!kIsWeb && item != null) {
+        // Purge the recorded final file/SAF URI AND the deterministic staging
+        // and partial-output paths. This also covers failed conversions that
+        // left both a playlist folder and a partially folded MP4.
+        ok = await DownloadEngine.purgeDownloadArtifacts(
+          id: id,
+          title: item.title,
+          seriesName: item.seriesName,
+          season: item.season,
+          episode: item.episode,
+          episodeTitle: item.episodeTitle,
+          savedPath: savedPath,
+          storageTarget: _storageTarget,
+        );
+      } else if (!kIsWeb && savedPath != null && savedPath.isNotEmpty) {
         if (savedPath.startsWith('content://')) {
-          if (!await PlatformMediaChannel.deleteSafUri(savedPath)) ok = false;
+          ok = await PlatformMediaChannel.deleteSafUri(savedPath);
         } else {
-          final f = io.File(savedPath);
-          if (f.existsSync()) {
-            await f.delete();
-          }
-          final d = io.Directory(savedPath);
-          if (await d.exists()) {
-            await d.delete(recursive: true);
-          }
-          if (savedPath.endsWith('index.m3u8')) {
-            final parent = f.parent;
-            if (await parent.exists()) {
-              await parent.delete(recursive: true);
-            }
-          }
+          final file = io.File(savedPath);
+          if (await file.exists()) await file.delete();
+          final directory = io.Directory(savedPath);
+          if (await directory.exists()) await directory.delete(recursive: true);
         }
       }
-      // A transfer cancelled mid-flight never persisted a path, so its staging
-      // folder and partial files would otherwise be orphaned; purge them
-      // deterministically. Best-effort: never fails the delete itself.
-      if (!kIsWeb &&
-          item != null &&
-          (savedPath == null || savedPath.isEmpty)) {
-        try {
-          final purged = await DownloadEngine.purgeDownloadArtifacts(
-            id: id,
-            title: item.title,
-            seriesName: item.seriesName,
-            season: item.season,
-            episode: item.episode,
-            episodeTitle: item.episodeTitle,
-            storageTarget: _storageTarget,
-          );
-          ok = ok && purged;
-        } catch (e) {
-          _dlog('Could not purge download artifacts for "$id": $e');
-        }
-      }
-      await _prefs?.remove('dl_path_$id');
+      // Retain the path pointer if physical deletion failed so the user can
+      // retry; clearing it would orphan bytes with no way to locate them.
+      if (ok) await _prefs?.remove('dl_path_$id');
       return ok;
     } catch (e) {
       _dlog('Could not delete downloaded file "$savedPath": $e');
