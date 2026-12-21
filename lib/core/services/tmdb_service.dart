@@ -153,6 +153,36 @@ class TmdbService {
         .toList();
   }
 
+  // ─── Kids-safe discovery ──────────────────────────────────────────────────
+  // Certification is enforced by TMDB before results are returned.
+  static Future<List<dynamic>> discoverKidsMovies({
+    int page = 1,
+    String sortBy = 'popularity.desc',
+    bool ultra = false,
+  }) =>
+      _getList('/discover/movie', {
+        if (ultra) 'with_genres': '16,10751',
+        'certification_country': 'US',
+        'certification.lte': 'PG',
+        'sort_by': sortBy,
+        'page': '$page',
+        'include_adult': 'false',
+      });
+
+  static Future<List<dynamic>> discoverKidsTV({
+    int page = 1,
+    String sortBy = 'popularity.desc',
+    bool ultra = false,
+  }) =>
+      _getList('/discover/tv', {
+        if (ultra) 'with_genres': '16,10751',
+        'certification_country': 'US',
+        'certification.lte': 'TV-PG',
+        'sort_by': sortBy,
+        'page': '$page',
+        'include_adult': 'false',
+      });
+
   // ─── Genres / Discover ────────────────────────────────────────────────────
   static Future<List<dynamic>> discoverByGenre(int genreId, {int page = 1}) =>
       _getList('/discover/movie', {

@@ -34,31 +34,31 @@ object TsMuxer {
         expectedDurationMs: Long? = null,
         onProgress: ((Double) -> Unit)? = null
     ): Boolean {
+        // Multi-segment inputs (especially fMP4 init+fragment files) must be
+        // muxed segment-by-segment. Falling back to videoPath here can silently
+        // export only the first fragment as a short but apparently valid MP4.
         val multiSegmentTs = !videoSegments.isNullOrEmpty() && videoSegments.size > 1
         val muxSuccess = if (multiSegmentTs) {
-            if (muxSegmentLists(videoSegments!!, audioSegments, outputPath, expectedDurationMs, onProgress)) {
-                true
-            } else {
-                Log.w(TAG, "Segment-by-segment remux failed; trying single-file mux")
-                muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)
-            }
+            muxSegmentLists(
+                videoSegments!!,
+                audioSegments,
+                outputPath,
+                expectedDurationMs,
+                onProgress
+            )
+        } else if (muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)) {
+            true
+        } else if (!videoSegments.isNullOrEmpty()) {
+            Log.w(TAG, "Single-file mux failed; trying segment-by-segment remux (${videoSegments.size} segments)")
+            muxSegmentLists(videoSegments, audioSegments, outputPath, expectedDurationMs, onProgress)
         } else {
-            if (muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)) {
-                true
-            } else if (!videoSegments.isNullOrEmpty()) {
-                Log.w(TAG, "Single-file mux failed; trying segment-by-segment remux (${videoSegments.size} segments)")
-                muxSegmentLists(videoSegments, audioSegments, outputPath, expectedDurationMs)
-            } else {
-                false
-            }
+            false
         }
-        
-        // Fix MP4 metadata after successful muxing to correct duration issues
-        if (muxSuccess && File(outputPath).exists()) {
-            Mp4Faststart.optimize(outputPath)
-        }
-        
-        return muxSuccess
+
+        // MediaMuxer already writes a valid MP4. Avoid the hand-written atom
+        // relocation pass: it can drop top-level atoms or destroy the original
+        // when a rename fails. The MP4 remains playable with moov at the end.
+        return muxSuccess && File(outputPath).exists() && File(outputPath).length() > 0L
     }
 
     private fun muxSingleFiles(

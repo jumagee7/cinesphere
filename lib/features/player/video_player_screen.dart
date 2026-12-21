@@ -169,6 +169,7 @@ class VideoPlayerScreen extends StatefulWidget {
 
   final VoidCallback? onPlayNext;
   final VoidCallback? onPlayPrevious;
+  final ValueChanged<EpisodeItem>? onSelectDownloadedEpisode;
 
   const VideoPlayerScreen({
     super.key,
@@ -190,6 +191,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.isLive = false,
     this.onPlayNext,
     this.onPlayPrevious,
+    this.onSelectDownloadedEpisode,
   });
 
   /// Convenience constructor for playing a raw HTTP/HTTPS URL (e.g. a licensed
@@ -211,6 +213,7 @@ class VideoPlayerScreen extends StatefulWidget {
     bool isLive = false,
     VoidCallback? onPlayNext,
     VoidCallback? onPlayPrevious,
+    ValueChanged<EpisodeItem>? onSelectDownloadedEpisode,
   }) {
     final target = movie ??
         Movie(
@@ -242,6 +245,7 @@ class VideoPlayerScreen extends StatefulWidget {
       isLive: isLive,
       onPlayNext: onPlayNext,
       onPlayPrevious: onPlayPrevious,
+      onSelectDownloadedEpisode: onSelectDownloadedEpisode,
     );
   }
 
@@ -4798,7 +4802,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _episodeProbeSeq++;
     _loadSeasonEpisodes().then((episodes) {
       if (!mounted || !_showEpisodesPanel) return;
-      if (episodes.isNotEmpty) _probeEpisodeCamFlags(_seasonNumber ?? 1);
+      if (episodes.isNotEmpty && !widget.downloadPlayback) _probeEpisodeCamFlags(_seasonNumber ?? 1);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         _focusEpisodesPanel();
@@ -4860,30 +4864,34 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// Fixed item height for the episode ListView (16:9 card + 10px gap).
   double get _episodeItemExtent => _episodeCardWidth() * 9 / 16 + 10;
 
-  /// Episode numbers of this season that exist as completed downloads.
-  Set<int> _downloadedEpisodeNumbers(int season) {
+  /// Completed local episodes belonging to the current downloaded series.
+  /// Match by series name first (download IDs can differ between providers),
+  /// then fall back to the catalogue ID when the stored series name is absent.
+  List<DownloadItem> _offlineEpisodesForSeason(int season) {
     final delivery = context.read<MediaDeliveryService>();
-    final movieIds = {widget.movie.id, '${widget.movie.tmdbId}'};
-    return {
-      for (final d in delivery.downloads)
-        if (d.isComplete &&
-            d.season == season &&
-            d.episode != null &&
-            movieIds.contains(d.movieId))
-          d.episode!,
-    };
+    String normalize(String value) =>
+        value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+    final targetName = normalize(widget.movie.title);
+    final ids = {widget.movie.id, '${widget.movie.tmdbId}'};
+    final matches = delivery.downloads.where((item) {
+      if (!item.isComplete ||
+          item.season != season ||
+          item.episode == null ||
+          !delivery.hasReadableOfflineFile(item)) {
+        return false;
+      }
+      final storedName = normalize(item.seriesName ?? '');
+      return storedName.isNotEmpty
+          ? storedName == targetName
+          : ids.contains(item.movieId);
+    }).toList()
+      ..sort((a, b) => (a.episode ?? 0).compareTo(b.episode ?? 0));
+    return matches;
   }
 
-  /// Episodes to display. While watching a download offline, only episodes
-  /// that exist on disk are offered — anything else would need the network.
-  List<EpisodeItem>? _visibleEpisodes() {
-    final episodes = _seasonEpisodes;
-    if (episodes == null) return null;
-    if (!widget.downloadPlayback || !_isOffline) return episodes;
-    final season = _episodesSeason ?? _seasonNumber ?? 1;
-    final downloaded = _downloadedEpisodeNumbers(season);
-    return episodes.where((e) => downloaded.contains(e.episodeNumber)).toList();
-  }
+  /// Offline lists are already sourced from completed local downloads; never
+  /// hide them based on connectivity state or a separate online catalogue.
+  List<EpisodeItem>? _visibleEpisodes() => _seasonEpisodes;
 
   void _scrollEpisodesToCurrent(List<EpisodeItem> episodes) {
     final current = _episodeNumber;
@@ -4918,10 +4926,32 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<List<EpisodeItem>> _fetchSeasonEpisodes() async {
-    // Streams can arrive as a plain Movie with isTV=true and no season on the
-    // widget — the panel header already defaults to Season 1, so the fetch
-    // must match or the list comes back empty.
+    // Offline playback must never ask TMDB for an episode list: downloaded
+    // files are the source of truth and remain available without a network.
     final season = _seasonNumber ?? 1;
+    if (widget.downloadPlayback) {
+      final localEpisodes = _offlineEpisodesForSeason(season).map((item) {
+        final number = item.episode!;
+        return EpisodeItem(
+          id: int.tryParse(item.movieId) ?? 0,
+          episodeNumber: number,
+          seasonNumber: item.season ?? season,
+          name: (item.episodeTitle ?? '').trim().isNotEmpty
+              ? item.episodeTitle!.trim()
+              : 'Episode $number',
+          overview: '',
+          stillUrl: item.imageUrl,
+          duration: item.duration,
+          rating: 0,
+          airDate: '',
+        );
+      }).toList(growable: false);
+      final result = List<EpisodeItem>.unmodifiable(localEpisodes);
+      if (mounted) setState(() => _seasonEpisodes = result);
+      return result;
+    }
+    // Streams can arrive as a plain Movie with isTV=true and no season on the
+    // widget — the panel header already defaults to Season 1.
     final tmdbId = await _episodesTmdbId();
     final episodes = <EpisodeItem>[];
     if (tmdbId > 0) {
@@ -4952,7 +4982,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// its answers, so a later tap on a card is instant.
   Future<void> _probeEpisodeCamFlags(int season) async {
     final episodes = _seasonEpisodes;
-    if (episodes == null || episodes.isEmpty) return;
+    if (widget.downloadPlayback || episodes == null || episodes.isEmpty) return;
     final movie = widget.movie;
     final delivery = context.read<MediaDeliveryService>();
     final seq = _episodeProbeSeq;
@@ -4986,6 +5016,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ep.episodeNumber == _episodeNumber && season == _seasonNumber;
     _closeEpisodesPanel();
     if (isCurrent) return;
+    if (widget.downloadPlayback) {
+      widget.onSelectDownloadedEpisode?.call(ep);
+      return;
+    }
     unawaited(_playEpisodeInPlace(season, ep.episodeNumber));
   }
 

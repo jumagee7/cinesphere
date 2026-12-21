@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/movie.dart';
 import '../services/media_orchestrator_service.dart';
+import '../services/tmdb_service.dart';
 
 enum LoadState { idle, loading, loaded, error }
 
@@ -214,6 +215,50 @@ class MovieProvider extends ChangeNotifier {
     } catch (e) {
       isOffline = true;
       homeError = e.toString();
+      homeState = cachedAt != null ? LoadState.loaded : LoadState.error;
+    }
+    notifyListeners();
+  }
+
+  /// Replaces every homepage feed with certification-filtered Kids data.
+  /// Standard Kids accepts US G/PG and TV-Y through TV-PG; Kids Ultra also
+  /// limits discovery to Animation and Family genres.
+  Future<void> loadKidsHome({bool ultra = false}) async {
+    if (homeState == LoadState.loading) return;
+    homeState = LoadState.loading;
+    homeError = null;
+    notifyListeners();
+    try {
+      final results = await Future.wait([
+        TmdbService.discoverKidsMovies(sortBy: 'popularity.desc', ultra: ultra),
+        TmdbService.discoverKidsMovies(sortBy: 'vote_average.desc', ultra: ultra),
+        TmdbService.discoverKidsMovies(sortBy: 'release_date.desc', ultra: ultra),
+        TmdbService.discoverKidsTV(sortBy: 'popularity.desc', ultra: ultra),
+        TmdbService.discoverKidsTV(sortBy: 'vote_average.desc', ultra: ultra),
+      ]);
+      List<Movie> moviesAt(int index) => results[index]
+          .whereType<Map<String, dynamic>>()
+          .map((raw) => Movie.fromTmdb(raw, ageRatingOverride: 'PG'))
+          .toList(growable: false);
+      List<Movie> showsAt(int index) => results[index]
+          .whereType<Map<String, dynamic>>()
+          .map((raw) => Movie.fromTmdb(raw, ageRatingOverride: 'TV-PG'))
+          .toList(growable: false);
+
+      final popularMovies = moviesAt(0);
+      featured = popularMovies.take(10).toList(growable: false);
+      trending = popularMovies;
+      popular = popularMovies;
+      topRated = moviesAt(1);
+      nowPlaying = moviesAt(2);
+      popularTV = showsAt(3);
+      trendingTV = showsAt(4);
+      continueWatching = const [];
+      isOffline = false;
+      homeState = LoadState.loaded;
+      unawaited(_persistCache());
+    } catch (error) {
+      homeError = error.toString();
       homeState = cachedAt != null ? LoadState.loaded : LoadState.error;
     }
     notifyListeners();

@@ -15,6 +15,7 @@ import '../../core/services/profile_service.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/device_form.dart';
 import '../../core/models/movie.dart';
+import '../../core/models/profile.dart';
 import '../../core/providers/movie_provider.dart' show MovieProvider, LoadState;
 import '../../shared/widgets/app_widgets.dart';
 import '../../shared/widgets/cine_artwork.dart';
@@ -41,6 +42,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _traktSyncing = false;
   bool _heroNavigating = false;
   int _heroPageIndex = 0;
+  String? _kidsFeedProfileKey;
 
   /// Subtree handle for the hero carousel: its `hasFocus` is true whenever a
   /// remote is parked on anything inside, which is what stops auto-rotation.
@@ -259,6 +261,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final canSyncTrakt = context.select((AuthService s) => s.isLoggedIn) &&
         context.select((SettingsService s) => s.syncWatchHistory);
     final provider = context.watch<MovieProvider>();
+    final kidsFeedKey = profile.isKids ? '${profile.id}:${profile.isKidsUltra}' : null;
+    if (kidsFeedKey != _kidsFeedProfileKey) {
+      _kidsFeedProfileKey = kidsFeedKey;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_loadFeedForProfile(provider, profile, kidsFeedKey));
+      });
+    }
     final continueWatchingList = profile.filter(library.continueWatching);
     final tvContinueWatching =
         continueWatchingList.where((m) => m.isTV).toList();
@@ -417,6 +427,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _loadFeedForProfile(
+    MovieProvider provider,
+    Profile profile,
+    String? requestedKey,
+  ) async {
+    // Startup's general catalogue request may still be running when the first
+    // profile frame is built. Wait for it, then load the correct profile feed.
+    while (mounted && provider.homeState == LoadState.loading) {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
+    if (!mounted || _kidsFeedProfileKey != requestedKey) return;
+    if (profile.isKids) {
+      await provider.loadKidsHome(ultra: profile.isKidsUltra);
+    } else {
+      await provider.loadHome();
+    }
+  }
+
   /// Falls back to a neighbouring feed when one of the parallel TMDB/Trakt
   /// rows comes back empty, so a partial response doesn't drop a section.
   List<Movie> _pick(List<Movie> primary, List<Movie> secondary) =>
@@ -547,7 +575,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _buildHeroCarousel() {
     final provider = context.watch<MovieProvider>();
-    final movies = provider.featured;
+    final profile = context.watch<ProfileService>().current;
+    final movies = profile.filter(provider.featured);
     final heroHeight = ScreenMetrics.of(context).heroHeight;
 
     if (provider.homeState == LoadState.loading && movies.isEmpty) {

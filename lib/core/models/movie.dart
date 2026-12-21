@@ -69,7 +69,10 @@ class Movie {
   bool get hasProgress => watchProgress != null && watchProgress! > 0;
 
   // ─── Factory: build from TMDB movie result/detail JSON ─────────────────────
-  factory Movie.fromTmdb(Map<String, dynamic> json, {bool trending = false}) {
+  factory Movie.fromTmdb(Map<String, dynamic> json, {
+    bool trending = false,
+    String? ageRatingOverride,
+  }) {
     final id = json['id'] as int? ?? 0;
 
     // Title – movies use 'title', TV uses 'name'
@@ -129,7 +132,7 @@ class Movie {
             (dateStr.length >= 4 ? int.tryParse(dateStr.substring(0, 4)) ?? 0 : 0);
 
     // Age rating (certification) – only in detailed responses
-    String ageRating = '';
+    String ageRating = ageRatingOverride ?? '';
     final releaseDates = json['release_dates']?['results'] as List?;
     if (releaseDates != null) {
       final us = releaseDates.firstWhere(
