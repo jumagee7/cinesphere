@@ -28,7 +28,7 @@ import '../../core/services/trakt_service.dart';
 import '../../core/services/video_service.dart';
 import '../../core/services/stream_proxy_service.dart';
 import '../../core/services/playback_buffer_config.dart';
-import '../../core/services/diagnostic_service.dart';
+import '../../core/services/diagnostic_service.dart' as diagnostics;
 import '../../core/services/intro_times_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
@@ -663,7 +663,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _fastSamples = 0;
     _lastQualitySwitch = DateTime.now();
     _qualityGraceUntil = DateTime.now().add(const Duration(seconds: 8));
-    DiagnosticService.instance.info(
+    diagnostics.DiagnosticService.instance.info(
       'VideoPlayer',
       'Quality switched to ${next.name}${note != null ? ' ($note)' : ''}',
     );
@@ -720,7 +720,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       if (quality == VideoQuality.auto) {
         await controller.selectVideoTrack(null);
-        DiagnosticService.instance.info(
+        diagnostics.DiagnosticService.instance.info(
           'VideoPlayer',
           'Native adaptive video track selection enabled '
               '(session=$_sessionId)',
@@ -748,7 +748,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       });
       final selected = atOrBelow.isEmpty ? candidates.first : atOrBelow.last;
       await controller.selectVideoTrack(selected.track);
-      DiagnosticService.instance.info(
+      diagnostics.DiagnosticService.instance.info(
         'VideoPlayer',
         'Native video track selected: ${selected.height}p '
             '(requested=${quality.name}, session=$_sessionId)',
@@ -757,7 +757,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted || controller != _controller) return;
       _nativeVideoTrackSelectionUnavailable = true;
       _applyProxyQuality();
-      DiagnosticService.instance.warning(
+      diagnostics.DiagnosticService.instance.warning(
         'VideoPlayer',
         'Native video track selection failed; falling back to proxy quality '
             'switching: $error',
@@ -816,7 +816,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _recordControllerReplacement(String reason, Duration position) {
     _controllerReplacementCount++;
-    DiagnosticService.instance.info(
+    diagnostics.DiagnosticService.instance.info(
       'VideoPlayer',
       'Replacing controller #$_controllerReplacementCount '
           '(reason=$reason, session=$_sessionId, '
@@ -844,7 +844,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     try {
       await c.pause();
     } catch (error) {
-      DiagnosticService.instance.warning(
+      diagnostics.DiagnosticService.instance.warning(
         'VideoPlayer',
         'Could not pause controller before replacement: $error',
       );
@@ -852,7 +852,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     try {
       await c.dispose();
     } catch (error) {
-      DiagnosticService.instance.warning(
+      diagnostics.DiagnosticService.instance.warning(
         'VideoPlayer',
         'Could not dispose controller before replacement: $error',
       );
@@ -888,7 +888,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           await c.seekTo(position);
           if (wasPlaying) await c.play();
         } catch (error) {
-          DiagnosticService.instance.warning(
+          diagnostics.DiagnosticService.instance.warning(
             'VideoPlayer',
             'Could not restore playback after controller replacement: $error',
           );
@@ -898,7 +898,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       await Future.delayed(const Duration(milliseconds: 150));
     }
     if (mounted && requestId == _controllerInitRequestId) {
-      DiagnosticService.instance.warning(
+      diagnostics.DiagnosticService.instance.warning(
         'VideoPlayer',
         'Controller replacement did not initialize before restore timeout '
             '(session=$_sessionId)',
@@ -1138,7 +1138,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // around the playhead so a downgrade lands on cached segments.
     StreamProxyService.instance.warmLowQualityVariant();
     if (_stallNudges.isOdd) {
-      DiagnosticService.instance.warning(
+      diagnostics.DiagnosticService.instance.warning(
         'VideoPlayer',
         'Playback stalled ${stalledFor.inSeconds}s while buffering — nudging pause/play',
       );
@@ -1154,7 +1154,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _lastStallReload = now;
     // Fetch a fresh manifest on explicit stall recovery in case CDN rotated tokens.
     _pendingManifest = null;
-    DiagnosticService.instance.warning(
+    diagnostics.DiagnosticService.instance.warning(
       'VideoPlayer',
       'Playback stuck ${stalledFor.inSeconds}s — reloading stream at current position',
     );
@@ -1204,7 +1204,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
     _lastDecodeStallAction = now;
     final rung = _rungOf(_servedQuality);
-    DiagnosticService.instance.warning(
+    diagnostics.DiagnosticService.instance.warning(
       'VideoPlayer',
       'Position frozen ${frozenFor.inSeconds}s with '
           '${bufferedAhead.inSeconds}s buffered ahead — decoder-bound stall '
@@ -1225,7 +1225,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted || _controller != c || !_wantsPlayback) return;
       final v = c.value;
       if (!v.isInitialized || v.hasError || v.isPlaying) return;
-      DiagnosticService.instance.info(
+      diagnostics.DiagnosticService.instance.info(
         'VideoPlayer',
         'Playback did not auto-start — sending pause/play kick',
       );
@@ -1480,7 +1480,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     context.read<SettingsService>().setAudioLanguage(key);
     StreamProxyService.instance.setAudioTarget(_proxyAudioLanguage);
     _qualityGraceUntil = DateTime.now().add(const Duration(seconds: 8));
-    DiagnosticService.instance.info(
+    diagnostics.DiagnosticService.instance.info(
       'VideoPlayer',
       'Audio track switched to ${track.label.isEmpty ? key : track.label} ($key)',
     );
@@ -1925,7 +1925,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final String? networkUrl = _activeUrl;
     final String? assetPath = _activeAsset;
 
-    DiagnosticService.instance.info(
+    diagnostics.DiagnosticService.instance.info(
       'VideoPlayer',
       'Initializing player (attempt ${_initRetryCount + 1}). '
           'quality=${_quality.name} served=${_servedQuality.name} tv=$_tvLayout '
@@ -1945,7 +1945,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     if (localCandidate != null) {
       if (!file_player.isLocalMediaReadable(localCandidate)) {
-        DiagnosticService.instance.error(
+        diagnostics.DiagnosticService.instance.error(
           'VideoPlayer',
           'Offline media file missing or unreadable: $localCandidate',
         );
@@ -1965,7 +1965,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             .startLocalMedia(localCandidate, sessionId: _sessionId)
             .then((proxyUrl) {
           if (!mounted || requestId != _controllerInitRequestId) return;
-          DiagnosticService.instance.info(
+          diagnostics.DiagnosticService.instance.info(
             'VideoPlayer',
             'Playing local offline media via loopback proxy: $localCandidate → $proxyUrl',
           );
@@ -1978,7 +1978,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           _attachController(proxyController, null);
         }).catchError((Object e) {
           if (!mounted || requestId != _controllerInitRequestId) return;
-          DiagnosticService.instance.error(
+          diagnostics.DiagnosticService.instance.error(
             'VideoPlayer',
             'Local proxy failed for offline file ($localCandidate): $e',
             e,
@@ -1995,7 +1995,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final fileController =
           file_player.createLocalFilePlayerController(localCandidate);
       if (fileController != null) {
-        DiagnosticService.instance.info(
+        diagnostics.DiagnosticService.instance.info(
           'VideoPlayer',
           'Playing local offline media: $localCandidate',
         );
@@ -2027,7 +2027,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           _pendingManifest != null ||
           widget.masterPlaylist != null ||
           _forceNetworkProxyFallback;
-      DiagnosticService.instance.info(
+      diagnostics.DiagnosticService.instance.info(
         'VideoPlayer',
         'Stream delivery selected: mode=${requiresProxy ? "proxy" : "direct"}, '
             'type=${isHls ? "hls" : "progressive"}, '
@@ -2053,7 +2053,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         )
             .then((proxyUrl) {
           if (!mounted || requestId != _controllerInitRequestId) return;
-          DiagnosticService.instance.info(
+          diagnostics.DiagnosticService.instance.info(
             'VideoPlayer',
             'Proxy started → $proxyUrl',
           );
@@ -2067,7 +2067,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           _attachController(proxyController, networkUrl);
         }).catchError((Object e) {
           if (!mounted || requestId != _controllerInitRequestId) return;
-          DiagnosticService.instance.warning(
+          diagnostics.DiagnosticService.instance.warning(
             'VideoPlayer',
             'Proxy start failed ($e) — falling back to direct playback',
           );
@@ -2127,14 +2127,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final initStartedAt = _controllerInitStartedAt;
       _controllerInitStartedAt = null;
       _controllerInitializedAt = DateTime.now();
-      DiagnosticService.instance.success(
+      diagnostics.DiagnosticService.instance.success(
         'VideoPlayer',
         'Player initialized successfully. Duration: ${controller.value.duration}, '
             'size=${controller.value.size}, requested=${_quality.name}, '
             'served=${_servedQuality.name}, tv=$_tvLayout',
       );
       if (initStartedAt != null) {
-        DiagnosticService.instance.info(
+        diagnostics.DiagnosticService.instance.info(
           'VideoPlayer',
           'Controller initialized in '
               '${DateTime.now().difference(initStartedAt).inMilliseconds}ms '
@@ -2154,7 +2154,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         final seekPos = _pendingSeekPosition!;
         _pendingSeekPosition = null;
         controller.seekTo(seekPos);
-        DiagnosticService.instance.info(
+        diagnostics.DiagnosticService.instance.info(
           'VideoPlayer',
           'Sought to requested position: ${seekPos.inMinutes}m ${seekPos.inSeconds % 60}s',
         );
@@ -2184,7 +2184,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             final seekMs = (totalMs * savedProgress).round();
             final seekPos = Duration(milliseconds: seekMs);
             controller.seekTo(seekPos);
-            DiagnosticService.instance.info(
+            diagnostics.DiagnosticService.instance.info(
               'VideoPlayer',
               'Resumed playback from ${(savedProgress * 100).toStringAsFixed(0)}% (${seekPos.inMinutes}m ${seekPos.inSeconds % 60}s)',
             );
@@ -2212,7 +2212,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }).catchError((Object err) {
       if (!mounted || _controller != controller) return;
       _controllerInitStartedAt = null;
-      DiagnosticService.instance.error(
+      diagnostics.DiagnosticService.instance.error(
         'VideoPlayer',
         'VideoPlayer initialization error (attempt ${_initRetryCount + 1}, '
             'requested=${_quality.name}, served=${_servedQuality.name}, '
@@ -2232,7 +2232,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           'direct playback failed; retry via proxy',
           _pendingSeekPosition ?? Duration.zero,
         );
-        DiagnosticService.instance.warning(
+        diagnostics.DiagnosticService.instance.warning(
           'VideoPlayer',
           'Direct playback failed; retrying through the stream proxy',
         );
@@ -2258,7 +2258,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           'local-file proxy fallback',
           _pendingSeekPosition ?? Duration.zero,
         );
-        DiagnosticService.instance.warning(
+        diagnostics.DiagnosticService.instance.warning(
           'VideoPlayer',
           'Direct file playback failed — retrying via local loopback proxy…',
         );
@@ -2293,12 +2293,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               : _qualityAtRung(_rungOf(_servedQuality) - 1);
           _servedQuality = next;
           _applyProxyQuality();
-          DiagnosticService.instance.warning(
+          diagnostics.DiagnosticService.instance.warning(
             'VideoPlayer',
             'TV retry at a lower quality: ${_qualityShortName(next)}',
           );
         }
-        DiagnosticService.instance.warning(
+        diagnostics.DiagnosticService.instance.warning(
           'VideoPlayer',
           'Source error — retrying in 1.2s (attempt $_initRetryCount/2)…',
         );
@@ -2335,7 +2335,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         !_firstPlaybackProgressLogged) {
       _firstPlaybackProgressLogged = true;
       final initializedAt = _controllerInitializedAt;
-      DiagnosticService.instance.info(
+      diagnostics.DiagnosticService.instance.info(
         'VideoPlayer',
         'First playback position update at '
             '${initializedAt == null ? 0 : DateTime.now().difference(initializedAt).inMilliseconds}ms '
@@ -2345,7 +2345,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     if (value.isBuffering && _bufferingDiagnosticStartedAt == null) {
       _bufferingDiagnosticStartedAt = DateTime.now();
-      DiagnosticService.instance.info(
+      diagnostics.DiagnosticService.instance.info(
         'VideoPlayer',
         'Buffering started (session=$_sessionId, '
             'position=${value.position.inSeconds}s)',
@@ -2354,7 +2354,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final bufferingDuration =
           DateTime.now().difference(_bufferingDiagnosticStartedAt!);
       _bufferingDiagnosticStartedAt = null;
-      DiagnosticService.instance.info(
+      diagnostics.DiagnosticService.instance.info(
         'VideoPlayer',
         'Buffering ended after ${bufferingDuration.inMilliseconds}ms '
             '(session=$_sessionId, position=${value.position.inSeconds}s)',
@@ -2515,7 +2515,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // as the normal error card instead of a dead spinner.
       final fatal = c.value.errorDescription;
       if (fatal != null && fatal.isNotEmpty && _error == null) {
-        DiagnosticService.instance.error(
+        diagnostics.DiagnosticService.instance.error(
           'VideoPlayer',
           'Playback failed after start (size=${c.value.size}, '
               'requested=${_quality.name}, served=${_servedQuality.name}, '
@@ -2650,14 +2650,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // Without the season's episode list there is no way to tell a real next
     // episode from one past the finale, so don't queue anything at all.
     if (maxEpisode == null) {
-      DiagnosticService.instance.warning(
+      diagnostics.DiagnosticService.instance.warning(
         'VideoPlayer',
         'Next episode skipped: S$curSeason episode list unavailable',
       );
       return;
     }
     if (nextEp > maxEpisode) {
-      DiagnosticService.instance.info(
+      diagnostics.DiagnosticService.instance.info(
         'VideoPlayer',
         'No next episode: S$curSeason ends at E$maxEpisode',
       );
@@ -2677,7 +2677,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           episode: nextEp,
           episodeTitle: 'Episode $nextEp',
         );
-        DiagnosticService.instance.info(
+        diagnostics.DiagnosticService.instance.info(
           'VideoPlayer',
           'Auto-download queued for next episode: S$curSeason E$nextEp',
         );
@@ -2694,13 +2694,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         .then((source) {
       if (mounted) {
         _preloadedNextSource = source;
-        DiagnosticService.instance.success(
+        diagnostics.DiagnosticService.instance.success(
           'VideoPlayer',
           'Preloaded next episode stream (${source.cdn ?? "CDN"})',
         );
       }
     }).catchError((e) {
-      DiagnosticService.instance.warning(
+      diagnostics.DiagnosticService.instance.warning(
         'VideoPlayer',
         'Preload next episode stream failed (will resolve on demand): $e',
       );
@@ -3482,7 +3482,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             _setCurrentSubtitleText('');
           });
           _subtitleSheetVersion.value++;
-          DiagnosticService.instance.success(
+          diagnostics.DiagnosticService.instance.success(
             'Subtitles',
             'Loaded ${type.name.toUpperCase()} track: '
                 '${track.label} (${cues.length} cues)',
@@ -3490,14 +3490,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           return;
         }
       } catch (e) {
-        DiagnosticService.instance.warning(
+        diagnostics.DiagnosticService.instance.warning(
           'Subtitles',
           'Parse failed for ${track.label}: $e',
         );
       }
     }
 
-    DiagnosticService.instance.warning(
+    diagnostics.DiagnosticService.instance.warning(
       'Subtitles',
       'Track unavailable or empty: ${track.label} (${track.language})',
     );
@@ -4152,7 +4152,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           );
         }
       } catch (e) {
-        DiagnosticService.instance.warning(
+        diagnostics.DiagnosticService.instance.warning(
           'VideoPlayer',
           'Could not switch to online stream: $e',
         );
@@ -4531,7 +4531,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       );
     } catch (e) {
       if (!mounted) return;
-      DiagnosticService.instance.error(
+      diagnostics.DiagnosticService.instance.error(
         'VideoPlayer',
         'Could not load S$currentSeason E$nextEpisode: $e',
       );
@@ -5006,7 +5006,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       await _swapToSource(source, season: season, episode: episode);
     } catch (e) {
       if (!mounted) return;
-      DiagnosticService.instance.error(
+      diagnostics.DiagnosticService.instance.error(
         'VideoPlayer',
         'Could not load S$season E$episode: $e',
       );
@@ -5075,7 +5075,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _logUiFrameSummary() {
     if (_uiFrameCount == 0) return;
-    DiagnosticService.instance.info(
+    diagnostics.DiagnosticService.instance.info(
       'VideoPlayer',
       'UI frame summary (session=$_sessionId): frames=$_uiFrameCount, '
           'slowFrames=$_slowUiFrameCount (>=32ms), '
