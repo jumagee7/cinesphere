@@ -5,6 +5,17 @@ import 'package:cinesphere/core/services/update_service.dart';
 import 'package:cinesphere/shared/widgets/update_dialog.dart';
 
 void main() {
+  group('UpdateService.isDirectApkUrl', () {
+    test('accepts direct APK assets with or without query parameters', () {
+      expect(UpdateService.isDirectApkUrl(
+        'https://github.com/jumagee7/cinesphere/releases/download/v1/Vyro.apk'), isTrue);
+      expect(UpdateService.isDirectApkUrl(
+        'https://github.com/jumagee7/cinesphere/releases/download/v1/Vyro.apk?download=1'), isTrue);
+      expect(UpdateService.isDirectApkUrl(
+        'https://github.com/jumagee7/cinesphere/releases'), isFalse);
+    });
+  });
+
   group('UpdateService.isNewer', () {
     test('compares version parts numerically', () {
       expect(UpdateService.isNewer('1.2.0', '1.1.9'), isTrue);
