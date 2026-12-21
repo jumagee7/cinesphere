@@ -67,6 +67,24 @@ void main() async {
           imdbId: movie.imdbId, title: movie.title, type: type);
     }
   };
+  libraryService.onHistoryRemoved = (movie) async {
+    final token = await authService.ensureTraktAccessToken();
+    if (!settingsService.syncWatchHistory ||
+        !authService.isLoggedIn ||
+        token == null) {
+      return;
+    }
+    final removed = await TraktService.removeFromWatchHistory(
+      token,
+      tmdbId: movie.tmdbId > 0 ? movie.tmdbId : int.tryParse(movie.id),
+      imdbId: movie.imdbId,
+      title: movie.title,
+      isTv: movie.isTV,
+    );
+    if (!removed) {
+      throw StateError('Trakt did not accept the watch-history removal.');
+    }
+  };
   libraryService.onPlaybackRemoved = (playbackId) async {
     final token = await authService.ensureTraktAccessToken();
     if (!settingsService.syncWatchHistory ||

@@ -51,6 +51,9 @@ class LibraryService extends ChangeNotifier {
   /// Continue Watching. Installed by `main`.
   Future<void> Function(int playbackId)? onPlaybackRemoved;
 
+  /// Mirrors a local history removal to Trakt when watch-history sync is on.
+  Future<void> Function(Movie movie)? onHistoryRemoved;
+
   Future<void> _mirrorWatchlistChange(Movie movie, bool added) async {
     try {
       await onWatchlistChanged?.call(movie, added: added);
@@ -369,10 +372,9 @@ class LibraryService extends ChangeNotifier {
   bool isInContinueWatching(Movie movie) =>
       _continueWatching.any((m) => _sameTitle(m, movie));
 
-  /// Removes a title from watch history — for a series that means every
-  /// episode entry — and drops its Continue Watching card so it stops
-  /// surfacing there too. Watched/scrobble state is left alone: that mirrors
-  /// Trakt and re-adding it on the next sync would resurrect the card anyway.
+  /// Removes a title locally and mirrors the removal to Trakt. For a show,
+  /// Trakt removes the show's watched-history entries; Continue Watching is
+  /// also cleared so a subsequent sync cannot immediately restore its card.
   Future<void> removeFromHistory(Movie movie) async {
     final before = _history.length;
     _history.removeWhere((m) => _sameTitle(m, movie));
@@ -380,6 +382,11 @@ class LibraryService extends ChangeNotifier {
       await _saveHistory();
     }
     await removeFromContinueWatching(movie);
+    try {
+      await onHistoryRemoved?.call(movie);
+    } catch (_) {
+      // Keep the local library responsive if Trakt is temporarily unavailable.
+    }
     notifyListeners();
   }
 
