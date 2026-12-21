@@ -692,6 +692,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     final library = context.watch<LibraryService>();
     final isBookmarked = library.isInWatchlist(movie);
     final isFavorited = library.isFavorite(movie);
+    final useTvLayout = context.select((SettingsService s) => s.useTvLayout);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -722,8 +723,13 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                 visible: _chromeCollapsed,
               ),
             ),
+            // TV users should see all primary actions immediately after the
+            // title strip, before the synopsis pushes them below the fold.
+            if (useTvLayout)
+              SliverToBoxAdapter(child: _buildActions(movie, library)),
             SliverToBoxAdapter(child: _buildDetails(movie)),
-            SliverToBoxAdapter(child: _buildActions(movie, library)),
+            if (!useTvLayout)
+              SliverToBoxAdapter(child: _buildActions(movie, library)),
             if (movie.isTV)
               SliverToBoxAdapter(child: _buildSeasonsAndEpisodes(movie)),
             SliverToBoxAdapter(child: _buildCast()),
