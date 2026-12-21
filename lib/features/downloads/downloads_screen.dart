@@ -1037,6 +1037,20 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ? null
             : () => Navigator.of(routeContext)
                 .pushReplacement(_playerRoute(next, queue)),
+        onSelectDownloadedEpisode: (episode) {
+          DownloadItem? target;
+          for (final candidate in queue) {
+            if (candidate.season == episode.seasonNumber &&
+                candidate.episode == episode.episodeNumber) {
+              target = candidate;
+              break;
+            }
+          }
+          if (target != null) {
+            Navigator.of(routeContext)
+                .pushReplacement(_playerRoute(target, queue));
+          }
+        },
       ),
     );
   }
