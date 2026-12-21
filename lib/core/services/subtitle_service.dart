@@ -428,16 +428,16 @@ class SubtitleService {
     var resolvedImdb = suppliedImdb;
     DiagnosticService.instance.info(
       'OpenSubtitles',
-      'LOOKUP START type=\${isTV ? 'TV' : 'movie'} tmdbId=\$tmdbId '
-      'suppliedImdb=\${suppliedImdb?.isNotEmpty == true ? suppliedImdb : '(none)'} '
-      'season=\${season ?? '-'} episode=\${episode ?? '-'} '
-      'language=\$preferredLanguage',
+      'LOOKUP START type=${isTV ? 'TV' : 'movie'} tmdbId=$tmdbId '
+      'suppliedImdb=${suppliedImdb?.isNotEmpty == true ? suppliedImdb : '(none)'} '
+      'season=${season ?? '-'} episode=${episode ?? '-'} '
+      'language=$preferredLanguage',
     );
     if (resolvedImdb == null ||
         !RegExp(r'^tt[0-9]+$').hasMatch(resolvedImdb)) {
       DiagnosticService.instance.info(
         'OpenSubtitles',
-        'IMDb ID missing/invalid; resolving from TMDB id=\$tmdbId isTV=\$isTV',
+        'IMDb ID missing/invalid; resolving from TMDB id=$tmdbId isTV=$isTV',
       );
       resolvedImdb =
           tmdbId > 0 ? await TmdbService.getImdbId(tmdbId, isTV: isTV) : null;
@@ -446,14 +446,14 @@ class SubtitleService {
         !RegExp(r'^tt[0-9]+$').hasMatch(resolvedImdb)) {
       DiagnosticService.instance.warning(
         'OpenSubtitles',
-        'LOOKUP ABORTED: no valid IMDb ID. tmdbId=\$tmdbId isTV=\$isTV '
-        'suppliedImdb=\${suppliedImdb ?? '(null)'} resolvedImdb=\${resolvedImdb ?? '(null)'}',
+        'LOOKUP ABORTED: no valid IMDb ID. tmdbId=$tmdbId isTV=$isTV '
+        'suppliedImdb=${suppliedImdb ?? '(null)'} resolvedImdb=${resolvedImdb ?? '(null)'}',
       );
       return const [];
     }
     DiagnosticService.instance.info(
       'OpenSubtitles',
-      'IMDb ID ready: \$resolvedImdb (source=\${suppliedImdb == resolvedImdb ? 'catalogue' : 'TMDB lookup'})',
+      'IMDb ID ready: $resolvedImdb (source=${suppliedImdb == resolvedImdb ? 'catalogue' : 'TMDB lookup'})',
     );
 
     final ownsClient = client == null;
@@ -465,23 +465,23 @@ class SubtitleService {
       final endpoints = isTV
           ? seasons
               .map((s) => Uri.parse(
-                    '\$_openSubtitlesBase/subtitles/series/\$resolvedImdb:\$s:\${episode ?? 1}.json',
+                    '$_openSubtitlesBase/subtitles/series/$resolvedImdb:$s:${episode ?? 1}.json',
                   ))
               .toList()
           : [
-              Uri.parse('\$_openSubtitlesBase/subtitles/movie/\$resolvedImdb.json')
+              Uri.parse('$_openSubtitlesBase/subtitles/movie/$resolvedImdb.json')
             ];
 
       DiagnosticService.instance.info(
         'OpenSubtitles',
-        'Prepared \${endpoints.length} endpoint(s): \${endpoints.join(' ; ')}',
+        'Prepared ${endpoints.length} endpoint(s): ${endpoints.join(' ; ')}',
       );
       for (var endpointIndex = 0; endpointIndex < endpoints.length; endpointIndex++) {
         final endpoint = endpoints[endpointIndex];
         final requestStarted = DateTime.now();
         DiagnosticService.instance.info(
           'OpenSubtitles',
-          'REQUEST \${endpointIndex + 1}/\${endpoints.length}: GET \$endpoint',
+          'REQUEST ${endpointIndex + 1}/${endpoints.length}: GET $endpoint',
         );
         final res = await httpClient.get(
           endpoint,
@@ -493,18 +493,18 @@ class SubtitleService {
         final elapsedMs = DateTime.now().difference(requestStarted).inMilliseconds;
         DiagnosticService.instance.info(
           'OpenSubtitles',
-          'RESPONSE HTTP \${res.statusCode} elapsed=\${elapsedMs}ms '
-          'bytes=\${res.bodyBytes.length} contentType=\${res.headers['content-type'] ?? '(none)'} '
-          'finalUrl=\${res.request?.url ?? endpoint}',
+          'RESPONSE HTTP ${res.statusCode} elapsed=${elapsedMs}ms '
+          'bytes=${res.bodyBytes.length} contentType=${res.headers['content-type'] ?? '(none)'} '
+          'finalUrl=${res.request?.url ?? endpoint}',
         );
 
         if (res.statusCode != 200) {
           final preview = res.body.length > 600
-              ? '\${res.body.substring(0, 600)}…'
+              ? '${res.body.substring(0, 600)}…'
               : res.body;
           DiagnosticService.instance.warning(
             'OpenSubtitles',
-            'HTTP \${res.statusCode} bodyPreview=\$preview',
+            'HTTP ${res.statusCode} bodyPreview=$preview',
           );
           continue;
         }
@@ -513,15 +513,15 @@ class SubtitleService {
         try {
           final decoded = jsonDecode(res.body);
           final rootShape = decoded is Map
-              ? 'Map keys=\${decoded.keys.take(12).join(',')}'
+              ? 'Map keys=${decoded.keys.take(12).join(',')}'
               : decoded is List
-                  ? 'List length=\${decoded.length}'
+                  ? 'List length=${decoded.length}'
                   : decoded.runtimeType.toString();
           final raw = decoded is Map ? decoded['subtitles'] : null;
           DiagnosticService.instance.info(
             'OpenSubtitles',
-            'JSON root=\$rootShape subtitlesType=\${raw.runtimeType} '
-            'rawCount=\${raw is List ? raw.length : 0}',
+            'JSON root=$rootShape subtitlesType=${raw.runtimeType} '
+            'rawCount=${raw is List ? raw.length : 0}',
           );
           tracks = parseOpenSubtitlesJson(
             res.body,
@@ -529,21 +529,21 @@ class SubtitleService {
           );
           DiagnosticService.instance.info(
             'OpenSubtitles',
-            'PARSED usableTracks=\${tracks.length}',
+            'PARSED usableTracks=${tracks.length}',
           );
           if (tracks.isEmpty) {
             final preview = res.body.length > 1000
-                ? '\${res.body.substring(0, 1000)}…'
+                ? '${res.body.substring(0, 1000)}…'
                 : res.body;
             DiagnosticService.instance.warning(
               'OpenSubtitles',
-              'Parser returned zero tracks. responsePreview=\$preview',
+              'Parser returned zero tracks. responsePreview=$preview',
             );
           }
         } catch (e, stackTrace) {
           DiagnosticService.instance.error(
             'OpenSubtitles',
-            'Response parsing failed: \$e\n\$stackTrace',
+            'Response parsing failed: $e\n$stackTrace',
           );
           continue;
         }
@@ -551,26 +551,26 @@ class SubtitleService {
         if (tracks.isNotEmpty) {
           DiagnosticService.instance.success(
             'OpenSubtitles',
-            'LOOKUP SUCCESS tracks=\${tracks.length} totalElapsed=\${DateTime.now().difference(lookupStarted).inMilliseconds}ms',
+            'LOOKUP SUCCESS tracks=${tracks.length} totalElapsed=${DateTime.now().difference(lookupStarted).inMilliseconds}ms',
           );
           return tracks;
         }
       }
       DiagnosticService.instance.warning(
         'OpenSubtitles',
-        'LOOKUP EMPTY imdb=\$resolvedImdb totalElapsed=\${DateTime.now().difference(lookupStarted).inMilliseconds}ms',
+        'LOOKUP EMPTY imdb=$resolvedImdb totalElapsed=${DateTime.now().difference(lookupStarted).inMilliseconds}ms',
       );
       return const [];
     } on TimeoutException catch (e, stackTrace) {
       DiagnosticService.instance.warning(
         'OpenSubtitles',
-        'LOOKUP TIMEOUT: \$e\n\$stackTrace',
+        'LOOKUP TIMEOUT: $e\n$stackTrace',
       );
       return const [];
     } catch (e, stackTrace) {
       DiagnosticService.instance.error(
         'OpenSubtitles',
-        'LOOKUP FAILED: \$e\n\$stackTrace',
+        'LOOKUP FAILED: $e\n$stackTrace',
       );
       return const [];
     } finally {
