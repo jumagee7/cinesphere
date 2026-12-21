@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:cinesphere/core/models/movie.dart';
+import 'package:cinesphere/core/models/profile.dart';
 import 'package:cinesphere/core/services/stream_resolver_service.dart';
 import 'package:cinesphere/core/services/subtitle_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,6 +25,74 @@ List<int> _xorEncodeBingeBytes(String plain) {
 }
 
 void main() {
+
+  group('Profile Kids catalogue filtering', () {
+    Movie title(String rating, List<String> genres, {bool tv = false}) => Movie(
+          id: '1',
+          tmdbId: 1,
+          title: 'Test',
+          description: '',
+          imageUrl: '',
+          backdropUrl: '',
+          rating: 0,
+          duration: '',
+          genres: genres,
+          badges: const [],
+          year: 2026,
+          ageRating: rating,
+          isTV: tv,
+        );
+
+    final created = DateTime(2026);
+
+    test('Kids allows verified G/PG titles across genres only', () {
+      final profile = Profile(
+        id: 'kids',
+        name: 'Kids',
+        colorSeed: 0,
+        emoji: '🐼',
+        isKids: true,
+        createdAt: created,
+      );
+      expect(profile.allows(title('PG', ['Action'])), isTrue);
+      expect(profile.allows(title('G', ['Animation'])), isTrue);
+      expect(profile.allows(title('', ['Family'])), isFalse);
+      expect(profile.allows(title('PG-13', ['Animation'])), isFalse);
+      expect(profile.allows(title('TV-PG', ['Family'], tv: true)), isTrue);
+      expect(profile.allows(title('TV-14', ['Family'], tv: true)), isFalse);
+    });
+
+    test('Kids Ultra also requires a child-oriented genre', () {
+      final profile = Profile(
+        id: 'ultra',
+        name: 'Kids Ultra',
+        colorSeed: 0,
+        emoji: '🐼',
+        isKids: true,
+        isKidsUltra: true,
+        createdAt: created,
+      );
+      expect(profile.allows(title('PG', ['Animation'])), isTrue);
+      expect(profile.allows(title('G', ['Drama'])), isFalse);
+      expect(profile.allows(title('', ['Family'])), isFalse);
+    });
+
+    test('profile JSON keeps Kids Ultra mode across reloads', () {
+      final profile = Profile(
+        id: 'ultra',
+        name: 'Kids Ultra',
+        colorSeed: 0,
+        emoji: '🐼',
+        isKids: true,
+        isKidsUltra: true,
+        createdAt: created,
+      );
+      final restored = Profile.fromJson(profile.toJson());
+      expect(restored.isKids, isTrue);
+      expect(restored.isKidsUltra, isTrue);
+    });
+  });
+
   group('SubtitleService language matching & track selection', () {
     test('matches ISO-639-1, ISO-639-2, locale tags, and full names', () {
       const enTrack = SubtitleTrack(
