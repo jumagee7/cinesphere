@@ -42,9 +42,9 @@ class StreamSourceClassifier {
   static const _releaseMetadataKeys = {
     'filename', 'file', 'label', 'quality', 'qualitylabel', 'release',
     'releasegroup', 'releasename', 'riptype', 'source', 'sourcename',
-    'sourcetype', 'videosource', 'type', 'name', 'server', 'serverlabel',
-    'resolution', 'title', 'src', 'sourceurl', 'url', 'displayname',
-    'releaseinfo', 'videotype', 'encode',
+    'sourcetype', 'videosource', 'type', 'serverlabel', 'resolution',
+    'displayname', 'releaseinfo', 'videotype', 'videoquality', 'encode',
+    'format', 'tag', 'tags',
   };
 
   // Match release tokens, not arbitrary occurrences of "ts" (common in URLs
