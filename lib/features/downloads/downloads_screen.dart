@@ -1072,9 +1072,17 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(context);
-              delivery.delete(item.id);
+              final deleted = await delivery.delete(item.id);
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(deleted
+                      ? 'Deleted "${item.title}" and its stored files.'
+                      : 'Could not remove every file for "${item.title}". Try again.'),
+                ),
+              );
             },
             style: TextButton.styleFrom(
               minimumSize: const Size(96, 48),
@@ -1113,9 +1121,17 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                     AppTheme.badge.copyWith(color: AppColors.onSurfaceVariant)),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(context);
-              delivery.clearCompleted();
+              final cleared = await delivery.clearCompleted();
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(cleared
+                      ? 'Completed downloads and their files were removed.'
+                      : 'Some download files could not be deleted.'),
+                ),
+              );
             },
             child: Text('Clear',
                 style: AppTheme.badge.copyWith(color: AppColors.secondary)),
