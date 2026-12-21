@@ -122,6 +122,17 @@ class PosterCard extends StatelessWidget {
                         left: 8,
                         child: TechBadge(label: movie.badges.first),
                       ),
+                    // Camera-copy warning is always shown, even when optional badges are disabled.
+                    if (movie.badges.any((b) => b.toUpperCase() == 'CAM'))
+                      Positioned(
+                      top: 46,
+                      right: 8,
+                      child: TechBadge(
+                        label: 'CAM',
+                        bgColor: const Color(0xFF7F1D1D),
+                        textColor: const Color(0xFFFFD6D6),
+                      ),
+                    ),
                     // Watched badge at bottom right
                     if (isWatched)
                       Positioned(
@@ -270,6 +281,17 @@ class LandscapeCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                    // Camera-copy warning is not hidden by the optional badge setting.
+                    if (show.badges.any((b) => b.toUpperCase() == 'CAM'))
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: TechBadge(
+                          label: 'CAM',
+                          bgColor: const Color(0xFF7F1D1D),
+                          textColor: const Color(0xFFFFD6D6),
+                        ),
+                      ),
                     // Play button
                     Positioned.fill(
                       child: Center(
@@ -441,6 +463,17 @@ class LandscapeCardFromMovie extends StatelessWidget {
                         ),
                       ),
                     ),
+                    // Camera-copy warning is not hidden by the optional badge setting.
+                    if (movie.badges.any((b) => b.toUpperCase() == 'CAM'))
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: TechBadge(
+                          label: 'CAM',
+                          bgColor: const Color(0xFF7F1D1D),
+                          textColor: const Color(0xFFFFD6D6),
+                        ),
+                      ),
                     // Play button
                     Positioned.fill(
                       child: Center(
