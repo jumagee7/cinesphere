@@ -50,7 +50,7 @@ class StreamSourceClassifier {
   // Match release tokens, not arbitrary occurrences of "ts" (common in URLs
   // and provider IDs). Includes compact scene spellings: HDCAM, CAMRip, HDTS.
   static final _cameraCopyPattern = RegExp(
-    r'(?:^|[^a-z0-9])(?:hd[\\s._-]*cam(?:[\\s._-]*rip)?|cam(?:[\\s._-]*rip)?|hd[\\s._-]*ts|telesync|tele[\\s._-]*sync)(?:$|[^a-z0-9])',
+    r'(?:^|[^a-z0-9])(?:hd[\s._-]*cam(?:[\s._-]*rip)?|cam(?:[\s._-]*rip)?|hd[\s._-]*ts|telesync|tele[\s._-]*sync)(?:$|[^a-z0-9])',
     caseSensitive: false,
   );
 
