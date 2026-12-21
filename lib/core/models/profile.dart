@@ -10,6 +10,8 @@ class Profile {
   final int colorSeed;
   final String emoji;
   final bool isKids;
+  /// Ultra mode restricts the catalogue to verified child-oriented titles.
+  final bool isKidsUltra;
   final DateTime createdAt;
 
   /// Genres this profile explicitly likes. Empty = no explicit preference
@@ -31,6 +33,7 @@ class Profile {
     required this.colorSeed,
     required this.emoji,
     this.isKids = false,
+    this.isKidsUltra = false,
     required this.createdAt,
     this.preferredGenres = const [],
     this.blockedGenres = const [],
@@ -90,6 +93,7 @@ class Profile {
     int? colorSeed,
     String? emoji,
     bool? isKids,
+    bool? isKidsUltra,
     List<String>? preferredGenres,
     List<String>? blockedGenres,
     String? maxMaturity,
@@ -101,6 +105,7 @@ class Profile {
         colorSeed: colorSeed ?? this.colorSeed,
         emoji: emoji ?? this.emoji,
         isKids: isKids ?? this.isKids,
+        isKidsUltra: isKidsUltra ?? this.isKidsUltra,
         createdAt: createdAt,
         preferredGenres: preferredGenres ?? this.preferredGenres,
         blockedGenres: blockedGenres ?? this.blockedGenres,
@@ -113,6 +118,7 @@ class Profile {
         'colorSeed': colorSeed,
         'emoji': emoji,
         'isKids': isKids,
+        'isKidsUltra': isKidsUltra,
         'createdAt': createdAt.toIso8601String(),
         'preferredGenres': preferredGenres,
         'blockedGenres': blockedGenres,
@@ -125,6 +131,7 @@ class Profile {
         colorSeed: (j['colorSeed'] as num?)?.toInt() ?? 0,
         emoji: j['emoji'] as String? ?? '🎬',
         isKids: j['isKids'] as bool? ?? false,
+        isKidsUltra: j['isKidsUltra'] as bool? ?? false,
         createdAt: DateTime.tryParse(j['createdAt'] as String? ?? '') ??
             DateTime.now(),
         preferredGenres: ((j['preferredGenres'] as List?) ?? const [])
@@ -141,17 +148,30 @@ class Profile {
   /// Whether [movie] is allowed for this profile. Applies blocked genres,
   /// maturity cap, and the kids flag (which is shorthand for maxMaturity=PG).
   bool allows(Movie movie) {
+    final genres = movie.genres.map((g) => g.trim().toLowerCase()).toSet();
     final blockedLower = blockedGenres.map((g) => g.toLowerCase()).toSet();
-    for (final g in movie.genres) {
-      if (blockedLower.contains(g.toLowerCase())) return false;
-    }
+    if (genres.any(blockedLower.contains)) return false;
 
-    final cap = isKids ? 'PG' : maxMaturity;
-    if (cap != null && cap.isNotEmpty) {
-      final capIdx = maturityLadder.indexOf(cap);
-      final movieIdx = maturityLadder.indexOf(movie.ageRating);
-      // Unknown ratings pass through — better to show than to hide everything.
-      if (capIdx >= 0 && movieIdx > capIdx) return false;
+    final rating = movie.ageRating.trim().toUpperCase();
+    final tvSafe = {'TV-Y', 'TV-Y7', 'TV-G', 'TV-PG'};
+    final movieSafe = {'G', 'PG'};
+    final isVerifiedKidsRating =
+        movie.isTV ? tvSafe.contains(rating) : movieSafe.contains(rating);
+    final isSafeForKids =
+        movie.isTV ? tvSafe.contains(rating) : movieSafe.contains(rating);
+
+    if (isKidsUltra) {
+      const childGenres = {'animation', 'family', 'kids', 'children'};
+      if (!genres.any(childGenres.contains) || !isVerifiedKidsRating) {
+        return false;
+      }
+    } else if (isKids) {
+      // Standard Kids accepts any genre, but only verified child-safe ratings.
+      if (!isSafeForKids) return false;
+    } else if (maxMaturity != null && maxMaturity!.isNotEmpty) {
+      final capIdx = maturityLadder.indexOf(maxMaturity!.toUpperCase());
+      final movieIdx = maturityLadder.indexOf(rating);
+      if (capIdx >= 0 && movieIdx >= 0 && movieIdx > capIdx) return false;
     }
     return true;
   }
