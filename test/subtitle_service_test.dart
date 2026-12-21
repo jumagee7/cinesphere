@@ -147,7 +147,9 @@ void main() {
       );
     });
 
-    test('retries season-zero specials as season one when no S00 tracks exist', () async {
+    test(
+      'retries season-zero specials as season one when no S00 tracks exist',
+      () async {
       final requestedUris = <String>[];
       final client = MockClient((req) async {
         requestedUris.add(req.url.toString());
@@ -184,7 +186,9 @@ void main() {
       ]);
       expect(tracks, hasLength(1));
       expect(tracks.first.language, 'eng');
-    });
+      },
+    );
+
     test('fetchExternalSubtitles queries series episode URL cleanly', () async {
       late Uri requestedUri;
       final client = MockClient((req) async {
