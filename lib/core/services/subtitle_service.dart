@@ -60,7 +60,7 @@ class SubtitleService {
       'id': id,
       'language': language.isEmpty ? 'en' : language,
       'key': key,
-      'format': 'srt,vtt,ass',
+      'format': 'srt,vtt',
       if (isTV && season != null && episode != null) ...{
         'season': '$season',
         'episode': '$episode',
@@ -95,7 +95,7 @@ class SubtitleService {
         final url = (item['url'] as String?)?.trim() ?? '';
         if (!url.startsWith('https://') || !seen.add(url)) continue;
         final format = (item['format'] as String?)?.toLowerCase() ?? '';
-        if (!{'srt', 'vtt', 'ass'}.contains(format)) continue;
+        if (!{'srt', 'vtt'}.contains(format)) continue;
         final languageCode = (item['language'] as String?) ??
             (item['display'] as String?) ??
             'en';
