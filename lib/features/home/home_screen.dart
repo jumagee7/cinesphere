@@ -41,6 +41,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _traktSyncing = false;
   bool _heroNavigating = false;
   int _heroPageIndex = 0;
+  String? _kidsFeedProfileKey;
 
   /// Subtree handle for the hero carousel: its `hasFocus` is true whenever a
   /// remote is parked on anything inside, which is what stops auto-rotation.
@@ -259,6 +260,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final canSyncTrakt = context.select((AuthService s) => s.isLoggedIn) &&
         context.select((SettingsService s) => s.syncWatchHistory);
     final provider = context.watch<MovieProvider>();
+    final kidsFeedKey = profile.isKids ? '${profile.id}:${profile.isKidsUltra}' : null;
+    if (kidsFeedKey != _kidsFeedProfileKey) {
+      _kidsFeedProfileKey = kidsFeedKey;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (profile.isKids) {
+          unawaited(provider.loadKidsHome(ultra: profile.isKidsUltra));
+        } else if (provider.homeState != LoadState.loading) {
+          unawaited(provider.loadHome());
+        }
+      });
+    }
     final continueWatchingList = profile.filter(library.continueWatching);
     final tvContinueWatching =
         continueWatchingList.where((m) => m.isTV).toList();
@@ -547,7 +560,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _buildHeroCarousel() {
     final provider = context.watch<MovieProvider>();
-    final movies = provider.featured;
+    final profile = context.watch<ProfileService>().current;
+    final movies = profile.filter(provider.featured);
     final heroHeight = ScreenMetrics.of(context).heroHeight;
 
     if (provider.homeState == LoadState.loading && movies.isEmpty) {
