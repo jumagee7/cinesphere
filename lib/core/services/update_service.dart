@@ -187,9 +187,9 @@ class UpdateService {
         Uri.parse(_releasesList),
         headers: const {'Accept': 'application/vnd.github+json'},
       ).timeout(timeout);
-      if (res.statusCode != 200) return _latestReleaseFallback(timeout, abis);
+      if (res.statusCode != 200) return await _latestReleaseFallback(timeout, abis);
       final list = jsonDecode(res.body);
-      if (list is! List) return _latestReleaseFallback(timeout, abis);
+      if (list is! List) return await _latestReleaseFallback(timeout, abis);
 
       (String, String, String)? best;
       var bestVersion = '';
