@@ -1849,10 +1849,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
-    // Initialize brightness with saved device preference (defaults to 40% =
-    // 0.40). A TV has no swipe control and its panel settings own the picture,
-    // so the player always runs at full brightness there.
-    final savedBrightness = _tvLayout ? 1.0 : settingsService.playerBrightness;
+    // Keep TV playback slightly below maximum brightness to avoid an
+    // unnecessarily lifted picture; handheld devices retain their saved value.
+    final savedBrightness = _tvLayout ? 0.90 : settingsService.playerBrightness;
     _brightness = savedBrightness;
     _brightnessNotifier.value = savedBrightness;
     _gestureHudNotifier.value = (
@@ -3241,12 +3240,25 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _toggleMute() {
+    final unmuting = _muted;
+    final restoreVolume = _volume > 0 ? _volume : 0.5;
     setState(() {
       _muted = !_muted;
-      // Unmuting from silence needs a level to come back to.
-      if (!_muted && _volume == 0) _volume = 0.5;
+      // Unmuting from silence needs a usable level to come back to.
+      if (unmuting) _volume = restoreVolume;
     });
-    if (!_muted && _deviceVolumeMode) DeviceVolume.write(_volume);
+
+    if (unmuting && _deviceVolumeMode) {
+      // The volume listener can deliver the previous zero-volume state after
+      // setVolume() has been requested. Ignore that stale callback so it
+      // cannot immediately put the player back into its muted state.
+      _lastWrittenDeviceVolume = restoreVolume;
+      _lastDeviceVolumeWriteAt = DateTime.now();
+      _ignoreDeviceVolumeUntil =
+          DateTime.now().add(const Duration(milliseconds: 800));
+      unawaited(DeviceVolume.write(restoreVolume));
+    }
+
     _applyControllerVolume();
     HapticFeedback.selectionClick();
     _showControls();
