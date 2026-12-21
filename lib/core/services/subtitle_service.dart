@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:subtitle/subtitle.dart' as sub_pkg;
 
 import 'bingeapi_resolver_service.dart';
@@ -22,6 +23,107 @@ class SubtitleService {
   SubtitleService._();
 
   static const String _openSubtitlesBase = 'https://opensubtitles-v3.strem.io';
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
+  static const String _wyzieKeyName = 'wyzie_subtitles_api_key';
+
+  static Future<String?> getWyzieApiKey() =>
+      _secureStorage.read(key: _wyzieKeyName);
+
+  static Future<void> saveWyzieApiKey(String key) async {
+    final value = key.trim();
+    if (value.isEmpty) {
+      await _secureStorage.delete(key: _wyzieKeyName);
+    } else {
+      await _secureStorage.write(key: _wyzieKeyName, value: value);
+    }
+  }
+
+  /// Wyzie fans out across multiple subtitle providers. Each user supplies
+  /// their own key; no shared key is embedded in the app.
+  static Future<List<SubtitleTrack>> fetchWyzieSubtitles({
+    int tmdbId = 0,
+    String? imdbId,
+    bool isTV = false,
+    int? season,
+    int? episode,
+    String preferredLanguage = 'English',
+    http.Client? client,
+  }) async {
+    final key = await getWyzieApiKey();
+    final id = (imdbId?.trim().isNotEmpty ?? false)
+        ? imdbId!.trim()
+        : (tmdbId > 0 ? '$tmdbId' : '');
+    if (key == null || key.isEmpty || id.isEmpty) return const [];
+
+    final language = canonicalLanguage(preferredLanguage);
+    final query = <String, String>{
+      'id': id,
+      'language': language.isEmpty ? 'en' : language,
+      'key': key,
+      'format': 'srt,vtt',
+      if (isTV && season != null && episode != null) ...{
+        'season': '$season',
+        'episode': '$episode',
+      },
+    };
+    final ownsClient = client == null;
+    final httpClient = client ?? http.Client();
+    try {
+      final uri = Uri.https('sub.wyzie.io', '/search', query);
+      final response = await httpClient.get(uri, headers: const {
+        'Accept': 'application/json',
+        'User-Agent': _userAgent,
+      }).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) {
+        DiagnosticService.instance.warning(
+          'Subtitles',
+          'Wyzie returned HTTP ${response.statusCode}',
+        );
+        return const [];
+      }
+      final decoded = jsonDecode(response.body);
+      final raw = decoded is List
+          ? decoded
+          : decoded is Map
+              ? (decoded['subtitles'] ?? decoded['results'] ?? const [])
+              : const [];
+      if (raw is! List) return const [];
+      final tracks = <SubtitleTrack>[];
+      final seen = <String>{};
+      for (final item in raw) {
+        if (item is! Map) continue;
+        final url = (item['url'] as String?)?.trim() ?? '';
+        if (!url.startsWith('https://') || !seen.add(url)) continue;
+        final format = (item['format'] as String?)?.toLowerCase() ?? '';
+        if (!{'srt', 'vtt'}.contains(format)) continue;
+        final languageCode = (item['language'] as String?) ??
+            (item['display'] as String?) ??
+            'en';
+        final display = (item['display'] as String?) ??
+            displayLanguageName(languageCode);
+        tracks.add(SubtitleTrack(
+          label: '$display (Wyzie)',
+          language: languageCode,
+          url: url,
+        ));
+      }
+      tracks.sort((a, b) {
+        final am = languageMatches(a, preferredLanguage) ? 0 : 1;
+        final bm = languageMatches(b, preferredLanguage) ? 0 : 1;
+        return am.compareTo(bm);
+      });
+      DiagnosticService.instance.info(
+        'Subtitles',
+        'Wyzie returned ${tracks.length} usable subtitle tracks',
+      );
+      return tracks;
+    } catch (e) {
+      DiagnosticService.instance.warning('Subtitles', 'Wyzie lookup failed: $e');
+      return const [];
+    } finally {
+      if (ownsClient) httpClient.close();
+    }
+  }
   static const String _userAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';

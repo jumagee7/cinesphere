@@ -337,6 +337,7 @@ class _ProfilePreferencesSheetState extends State<_ProfilePreferencesSheet> {
   late String? _maturity =
       widget.profile.isKids ? 'PG' : widget.profile.maxMaturity;
   late bool _isKids = widget.profile.isKids;
+  late bool _isKidsUltra = widget.profile.isKidsUltra;
 
   @override
   Widget build(BuildContext context) {
@@ -390,6 +391,38 @@ class _ProfilePreferencesSheetState extends State<_ProfilePreferencesSheet> {
                           if (v) _maturity = 'PG';
                         }),
                       ),
+                      if (_isKids)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Kids filtering level',
+                                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                              const SizedBox(height: 4),
+                              RadioListTile<bool>(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                value: false,
+                                groupValue: _isKidsUltra,
+                                onChanged: (v) => setState(() => _isKidsUltra = v ?? false),
+                                title: const Text('Kids', style: TextStyle(color: Colors.white)),
+                                subtitle: const Text('G/PG movies and TV-Y to TV-PG shows',
+                                    style: TextStyle(color: AppColors.onSurfaceVariant, fontSize: 11)),
+                              ),
+                              RadioListTile<bool>(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                value: true,
+                                groupValue: _isKidsUltra,
+                                onChanged: (v) => setState(() => _isKidsUltra = v ?? true),
+                                title: const Text('Kids Ultra', style: TextStyle(color: Colors.white)),
+                                subtitle: const Text('Verified child-safe ratings plus Animation, Family or Kids genres',
+                                    style: TextStyle(color: AppColors.onSurfaceVariant, fontSize: 11)),
+                              ),
+                            ],
+                          ),
+                        ),
                       const SizedBox(height: 8),
                       Text('Max maturity rating',
                           style: AppTheme.metadata
@@ -491,6 +524,7 @@ class _ProfilePreferencesSheetState extends State<_ProfilePreferencesSheet> {
                     await service.updateProfile(
                       widget.profile.id,
                       isKids: _isKids,
+                      isKidsUltra: _isKids && _isKidsUltra,
                       preferredGenres: _preferred.toList(),
                       blockedGenres: _blocked.toList(),
                       maxMaturity: _maturity,
