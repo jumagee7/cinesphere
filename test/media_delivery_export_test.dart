@@ -87,6 +87,60 @@ void main() {
     return (service, source);
   }
 
+  test('delete removes the file before dropping its queue entry', () async {
+    final (service, source) = await createService(id: 'delete-download');
+
+    final deleted = await service.delete('delete-download');
+
+    expect(deleted, isTrue);
+    expect(await source.exists(), isFalse);
+    expect(service.downloads, isEmpty);
+    expect(
+      (await SharedPreferences.getInstance())
+          .getString('dl_path_delete-download'),
+      isNull,
+    );
+  });
+
+  test('failed SAF deletion keeps the download and URI for retry', () async {
+    const id = 'saf-delete-failure';
+    const uri = 'content://downloads/document/123';
+    const item = DownloadItem(
+      id: id,
+      movieId: id,
+      title: 'SAF delete failure',
+      imageUrl: '',
+      genre: '',
+      duration: '',
+      badge: 'HD',
+      status: DownloadStatus.completed,
+      progress: 1,
+      size: '1 MB',
+    );
+    SharedPreferences.setMockInitialValues({
+      'dl_path_$id': uri,
+      'media_delivery_queue_v1': jsonEncode([item.toJson()]),
+    });
+    final service = MediaDeliveryService(SettingsService());
+    await service.initialize();
+    addTearDown(service.dispose);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storageChannel, (call) async {
+      expect(call.method, 'deleteSafUri');
+      expect(call.arguments, {'uri': uri});
+      return false;
+    });
+
+    final deleted = await service.delete(id);
+
+    expect(deleted, isFalse);
+    expect(service.downloads, hasLength(1));
+    expect(
+      (await SharedPreferences.getInstance()).getString('dl_path_$id'),
+      uri,
+    );
+  });
+
   test('MP4 export keeps the private copy unless deletion is requested',
       () async {
     final (service, source) = await createService(id: 'keep-copy');
