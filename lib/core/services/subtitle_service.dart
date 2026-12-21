@@ -423,8 +423,6 @@ class SubtitleService {
     String preferredLanguage = 'English',
     http.Client? client,
   }) async {
-    // Ignore malformed metadata IDs. Some catalog entries carry an empty or
-    // non-IMDb external ID; resolve the IMDb ID from TMDB instead.
     final lookupStarted = DateTime.now();
     final suppliedImdb = imdbId?.trim();
     var resolvedImdb = suppliedImdb;
@@ -436,13 +434,31 @@ class SubtitleService {
       'language=$preferredLanguage',
     );
     if (resolvedImdb == null ||
-        !RegExp(r'^tt[0-9]+
+        !RegExp(r'^tt[0-9]+$').hasMatch(resolvedImdb)) {
+      DiagnosticService.instance.info(
+        'OpenSubtitles',
+        'IMDb ID missing/invalid; resolving from TMDB id=$tmdbId isTV=$isTV',
+      );
+      resolvedImdb =
+          tmdbId > 0 ? await TmdbService.getImdbId(tmdbId, isTV: isTV) : null;
+    }
+    if (resolvedImdb == null ||
+        !RegExp(r'^tt[0-9]+$').hasMatch(resolvedImdb)) {
+      DiagnosticService.instance.warning(
+        'OpenSubtitles',
+        'LOOKUP ABORTED: no valid IMDb ID. tmdbId=$tmdbId isTV=$isTV '
+        'suppliedImdb=${suppliedImdb ?? '(null)'} resolvedImdb=${resolvedImdb ?? '(null)'}',
+      );
+      return const [];
+    }
+    DiagnosticService.instance.info(
+      'OpenSubtitles',
+      'IMDb ID ready: $resolvedImdb (source=${suppliedImdb == resolvedImdb ? 'catalogue' : 'TMDB lookup'})',
+    );
 
     final ownsClient = client == null;
     final httpClient = client ?? http.Client();
     try {
-      // Some specials are indexed as S01E## even when the catalogue labels
-      // them S00E##. Retry S00 as S01 only when the exact lookup is empty.
       final seasons = isTV
           ? <int>{season ?? 1, if ((season ?? 1) == 0) 1}.toList()
           : <int>[];
@@ -473,20 +489,22 @@ class SubtitleService {
             'User-Agent': _userAgent,
             'Accept': 'application/json',
           },
-        ).timeout(const Duration(seconds: 10));
+        ).timeout(const Duration(seconds: 15));
         final elapsedMs = DateTime.now().difference(requestStarted).inMilliseconds;
-        final contentType = res.headers['content-type'] ?? '(missing)';
         DiagnosticService.instance.info(
           'OpenSubtitles',
-          'RESPONSE status=${res.statusCode} elapsedMs=$elapsedMs '
-          'contentType=$contentType bytes=${res.bodyBytes.length} '
+          'RESPONSE HTTP ${res.statusCode} elapsed=${elapsedMs}ms '
+          'bytes=${res.bodyBytes.length} contentType=${res.headers['content-type'] ?? '(none)'} '
           'finalUrl=${res.request?.url ?? endpoint}',
         );
+
         if (res.statusCode != 200) {
-          final preview = res.body.length > 600 ? res.body.substring(0, 600) : res.body;
+          final preview = res.body.length > 600
+              ? '${res.body.substring(0, 600)}…'
+              : res.body;
           DiagnosticService.instance.warning(
             'OpenSubtitles',
-            'HTTP FAILURE status=${res.statusCode}; bodyPreview=$preview',
+            'HTTP ${res.statusCode} bodyPreview=$preview',
           );
           continue;
         }
@@ -494,13 +512,16 @@ class SubtitleService {
         List<SubtitleTrack> tracks;
         try {
           final decoded = jsonDecode(res.body);
-          final rootType = decoded.runtimeType;
-          final subtitleValue = decoded is Map ? decoded['subtitles'] : null;
-          final entryCount = subtitleValue is List ? subtitleValue.length : -1;
+          final rootShape = decoded is Map
+              ? 'Map keys=${decoded.keys.take(12).join(',')}'
+              : decoded is List
+                  ? 'List length=${decoded.length}'
+                  : decoded.runtimeType.toString();
+          final raw = decoded is Map ? decoded['subtitles'] : null;
           DiagnosticService.instance.info(
             'OpenSubtitles',
-            'JSON SHAPE root=$rootType subtitlesType=${subtitleValue.runtimeType} '
-            'rawEntryCount=$entryCount',
+            'JSON root=$rootShape subtitlesType=${raw.runtimeType} '
+            'rawCount=${raw is List ? raw.length : 0}',
           );
           tracks = parseOpenSubtitlesJson(
             res.body,
@@ -508,23 +529,21 @@ class SubtitleService {
           );
           DiagnosticService.instance.info(
             'OpenSubtitles',
-            'PARSE RESULT usableTracks=${tracks.length} '
-            'preferredLanguage=$preferredLanguage',
+            'PARSED usableTracks=${tracks.length}',
           );
           if (tracks.isEmpty) {
-            final preview = res.body.length > 600 ? res.body.substring(0, 600) : res.body;
+            final preview = res.body.length > 1000
+                ? '${res.body.substring(0, 1000)}…'
+                : res.body;
             DiagnosticService.instance.warning(
               'OpenSubtitles',
-              'EMPTY PARSE: no usable tracks after filtering. '
-              'Response preview=$preview',
+              'Parser returned zero tracks. responsePreview=$preview',
             );
           }
-        } catch (e, stack) {
+        } catch (e, stackTrace) {
           DiagnosticService.instance.error(
             'OpenSubtitles',
-            'JSON/PARSER FAILURE for $endpoint',
-            e,
-            stack,
+            'Response parsing failed: $e\n$stackTrace',
           );
           continue;
         }
@@ -532,862 +551,33 @@ class SubtitleService {
         if (tracks.isNotEmpty) {
           DiagnosticService.instance.success(
             'OpenSubtitles',
-            'LOOKUP SUCCESS: ${tracks.length} tracks for $resolvedImdb '
-            'after ${DateTime.now().difference(lookupStarted).inMilliseconds}ms',
+            'LOOKUP SUCCESS tracks=${tracks.length} totalElapsed=${DateTime.now().difference(lookupStarted).inMilliseconds}ms',
           );
           return tracks;
         }
       }
-
       DiagnosticService.instance.warning(
         'OpenSubtitles',
-        'LOOKUP EMPTY: no usable subtitle tracks for imdb=$resolvedImdb '
-        'type=${isTV ? 'TV' : 'movie'} season=${season ?? '-'} '
-        'episode=${episode ?? '-'} totalMs=${DateTime.now().difference(lookupStarted).inMilliseconds}',
+        'LOOKUP EMPTY imdb=$resolvedImdb totalElapsed=${DateTime.now().difference(lookupStarted).inMilliseconds}ms',
       );
       return const [];
-    } on TimeoutException catch (e, stack) {
+    } on TimeoutException catch (e, stackTrace) {
+      DiagnosticService.instance.warning(
+        'OpenSubtitles',
+        'LOOKUP TIMEOUT: $e\n$stackTrace',
+      );
+      return const [];
+    } catch (e, stackTrace) {
       DiagnosticService.instance.error(
         'OpenSubtitles',
-        'NETWORK TIMEOUT after 10 seconds for imdb=$resolvedImdb',
-        e,
-        stack,
-      );
-      return const [];
-    } catch (e, stack) {
-      DiagnosticService.instance.error(
-        'OpenSubtitles',
-        'NETWORK/LOOKUP EXCEPTION for imdb=$resolvedImdb',
-        e,
-        stack,
+        'LOOKUP FAILED: $e\n$stackTrace',
       );
       return const [];
     } finally {
       if (ownsClient) httpClient.close();
     }
   }
-  /// Parses an OpenSubtitles v3 JSON response into prioritized [SubtitleTrack]s.
-  static List<SubtitleTrack> parseOpenSubtitlesJson(
-    String body, {
-    String preferredLanguage = 'English',
-    int maxPreferred = 6,
-    int maxOtherPerLanguage = 2,
-  }) {
-    final decoded = jsonDecode(body);
-    if (decoded is! Map) return const [];
-    final rawList = decoded['subtitles'];
-    if (rawList is! List || rawList.isEmpty) return const [];
 
-    final entries = <({
-      SubtitleTrack track,
-      String canonicalLang,
-      bool isPreferred,
-      bool isEnglish,
-      bool isUtf8,
-    })>[];
-    final seenUrls = <String>{};
-
-    for (final item in rawList) {
-      if (item is! Map) continue;
-      final url = (item['url'] as String?)?.trim() ?? '';
-      if (!url.startsWith('http') || !seenUrls.add(url)) continue;
-
-      final fileName =
-          ((item['subtitleFileName'] ?? item['movieReleaseName']) as String?)
-                  ?.trim() ??
-              '';
-      final lowerName = fileName.toLowerCase();
-      final lowerUrl = url.toLowerCase();
-      if (lowerName.endsWith('.sub') ||
-          lowerName.endsWith('.idx') ||
-          lowerUrl.endsWith('.sub') ||
-          lowerUrl.endsWith('.idx')) {
-        continue;
-      }
-
-      final rawLang = (item['lang'] as String?)?.trim() ?? 'eng';
-      final display = displayLanguageName(rawLang);
-      final canonical = canonicalLanguage(rawLang);
-      final encoding = (item['SubEncoding'] as String?)?.trim() ?? '';
-      final isUtf8 = encoding.toUpperCase() == 'UTF-8' ||
-          url.contains('subencoding-stremio-utf8');
-
-      final track = SubtitleTrack(
-        label: '$display (OpenSubtitles)',
-        language: rawLang,
-        url: url,
-      );
-
-      entries.add((
-        track: track,
-        canonicalLang: canonical,
-        isPreferred: languageMatches(track, preferredLanguage),
-        isEnglish: canonical == 'en',
-        isUtf8: isUtf8,
-      ));
-    }
-
-    entries.sort((a, b) {
-      if (a.isPreferred != b.isPreferred) return a.isPreferred ? -1 : 1;
-      if (a.isEnglish != b.isEnglish) return a.isEnglish ? -1 : 1;
-      if (a.isUtf8 != b.isUtf8) return a.isUtf8 ? -1 : 1;
-      return a.track.label.compareTo(b.track.label);
-    });
-
-    final perLangCounts = <String, int>{};
-    final result = <SubtitleTrack>[];
-    for (final e in entries) {
-      final cap = e.isPreferred ? maxPreferred : maxOtherPerLanguage;
-      final cur = perLangCounts[e.canonicalLang] ?? 0;
-      if (cur >= cap) continue;
-      perLangCounts[e.canonicalLang] = cur + 1;
-      result.add(e.track);
-    }
-    return result;
-  }
-
-  /// Downloads and parses a [SubtitleTrack] into normalized cue text + type.
-  ///
-  /// Handles:
-  /// - Direct `.vtt` and `.srt` files
-  /// - Multi-segment HLS `.m3u8` VTT playlists (loads **all** segments in
-  ///   concurrent batches, rather than truncating after the first few)
-  /// - BingeAPI XOR-obfuscated `.txt` subtitle playlists when [obfHosts] matches
-  /// - HTML error-page detection (returns `null` rather than broken text)
-  static Future<({String content, sub_pkg.SubtitleType type})?> loadSubtitle(
-    SubtitleTrack track, {
-    Map<String, String>? headers,
-    List<String> obfHosts = const [],
-    http.Client? client,
-  }) async {
-    final rawUrl = track.url.trim();
-    if (rawUrl.isEmpty) return null;
-
-    final ownsClient = client == null;
-    final httpClient = client ?? http.Client();
-    final reqHeaders = <String, String>{
-      'User-Agent': _userAgent,
-      if (headers != null) ...headers,
-    };
-
-    try {
-      final fetched = await _fetchSubtitleText(
-        httpClient,
-        Uri.parse(rawUrl),
-        reqHeaders,
-        obfHosts: obfHosts,
-        timeout: const Duration(seconds: 10),
-      );
-      if (fetched == null || StreamManifestUtils.looksLikeHtml(fetched.body)) {
-        return null;
-      }
-
-      var content = _stripBom(fetched.body);
-      var effectiveUri = fetched.uri;
-
-      // Resolve HLS subtitle playlists (and single-level variant playlists).
-      if (StreamManifestUtils.isValidHlsManifest(content)) {
-        final nestedUri = _firstVariantUri(content, effectiveUri);
-        if (nestedUri != null) {
-          final nested = await _fetchSubtitleText(
-            httpClient,
-            nestedUri,
-            reqHeaders,
-            obfHosts: obfHosts,
-            timeout: const Duration(seconds: 10),
-          );
-          if (nested == null || StreamManifestUtils.looksLikeHtml(nested.body)) {
-            return null;
-          }
-          content = _stripBom(nested.body);
-          effectiveUri = nested.uri;
-        }
-
-        final segmentLines = content
-            .split('\n')
-            .map((l) => l.trim())
-            .where((l) => l.isNotEmpty && !l.startsWith('#'))
-            .toList();
-        if (segmentLines.isEmpty) return null;
-
-        final chunks = await _fetchAllVttSegments(
-          httpClient,
-          effectiveUri,
-          segmentLines,
-          reqHeaders,
-          obfHosts: obfHosts,
-        );
-        final assembled = assembleHlsVttChunks(chunks);
-        if (assembled == null) return null;
-        return (content: assembled, type: sub_pkg.SubtitleType.vtt);
-      }
-
-      final detected = detectSubtitleType(content, rawUrl);
-      if (detected == null) return null;
-
-      // If VTT cues were detected without a `WEBVTT` header, prepend one so
-      // `package:subtitle` parses them reliably.
-      if (detected == sub_pkg.SubtitleType.vtt &&
-          !content.trimLeft().startsWith('WEBVTT')) {
-        content = 'WEBVTT\n\n$content';
-      }
-
-      return (content: content, type: detected);
-    } catch (e) {
-      DiagnosticService.instance.warning(
-        'Subtitles',
-        'Error loading track "${track.label}": $e',
-      );
-      return null;
-    } finally {
-      if (ownsClient) httpClient.close();
-    }
-  }
-
-  /// Combines raw WebVTT segment payloads into a single valid WebVTT document.
-  static String? assembleHlsVttChunks(List<String> chunks) {
-    final buffer = StringBuffer('WEBVTT\n\n');
-    var hasCues = false;
-
-    for (final raw in chunks) {
-      final clean = _stripVttSegmentHeader(_stripBom(raw));
-      if (clean.isEmpty) continue;
-      buffer.writeln(clean);
-      buffer.writeln();
-      hasCues = true;
-    }
-
-    return hasCues ? buffer.toString() : null;
-  }
-
-  /// Infers whether [content] is WebVTT or SRT, returning `null` if HTML or
-  /// unrecognizable garbage.
-  static sub_pkg.SubtitleType? detectSubtitleType(
-    String content,
-    String url,
-  ) {
-    final trimmed = _stripBom(content).trimLeft();
-    if (trimmed.isEmpty || StreamManifestUtils.looksLikeHtml(trimmed)) {
-      return null;
-    }
-    if (trimmed.startsWith('WEBVTT')) {
-      return sub_pkg.SubtitleType.vtt;
-    }
-    if (_srtTimingRe.hasMatch(trimmed)) {
-      return sub_pkg.SubtitleType.srt;
-    }
-    if (_vttTimingRe.hasMatch(trimmed)) {
-      return sub_pkg.SubtitleType.vtt;
-    }
-    final lowerUrl = url.toLowerCase();
-    if (lowerUrl.contains('.srt')) return sub_pkg.SubtitleType.srt;
-    if (lowerUrl.contains('.vtt')) return sub_pkg.SubtitleType.vtt;
-    return null;
-  }
-
-  static Future<({String body, Uri uri})?> _fetchSubtitleText(
-    http.Client client,
-    Uri uri,
-    Map<String, String> headers, {
-    required List<String> obfHosts,
-    required Duration timeout,
-  }) async {
-    final useObf = BingeApiResolverService.isObfuscatedManifestUrl(
-      uri.toString(),
-      obfHosts,
-    );
-    final fetchUri = useObf
-        ? Uri.parse(BingeApiResolverService.rewriteObfuscatedManifestUrl(
-            uri.toString()))
-        : uri;
-
-    final res = await client.get(fetchUri, headers: headers).timeout(timeout);
-    if (res.statusCode != 200) return null;
-
-    if (useObf) {
-      final decoded =
-          BingeApiResolverService.decodeObfuscatedManifestBytes(res.bodyBytes);
-      return (body: decoded, uri: uri);
-    }
-
-    return (
-      body: utf8.decode(res.bodyBytes, allowMalformed: true),
-      uri: fetchUri,
-    );
-  }
-
-  static Uri? _firstVariantUri(String playlistBody, Uri baseUri) {
-    final lines = playlistBody.split('\n').map((l) => l.trim()).toList();
-    for (var i = 0; i < lines.length; i++) {
-      if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
-      for (var j = i + 1; j < lines.length; j++) {
-        final next = lines[j];
-        if (next.isEmpty || next.startsWith('#')) continue;
-        return baseUri.resolve(next);
-      }
-    }
-    return null;
-  }
-
-  static Future<List<String>> _fetchAllVttSegments(
-    http.Client client,
-    Uri playlistUri,
-    List<String> segmentLines,
-    Map<String, String> headers, {
-    required List<String> obfHosts,
-  }) async {
-    final results = List<String?>.filled(segmentLines.length, null);
-    const batchSize = 8;
-
-    for (var start = 0; start < segmentLines.length; start += batchSize) {
-      final end = (start + batchSize) > segmentLines.length
-          ? segmentLines.length
-          : start + batchSize;
-      await Future.wait([
-        for (var idx = start; idx < end; idx++)
-          () async {
-            try {
-              final segUri = playlistUri.resolve(segmentLines[idx]);
-              final fetched = await _fetchSubtitleText(
-                client,
-                segUri,
-                headers,
-                obfHosts: obfHosts,
-                timeout: const Duration(seconds: 8),
-              );
-              if (fetched != null &&
-                  !StreamManifestUtils.looksLikeHtml(fetched.body)) {
-                results[idx] = fetched.body;
-              }
-            } catch (_) {}
-          }(),
-      ]);
-    }
-
-    return results.whereType<String>().toList();
-  }
-
-  static String _stripBom(String input) =>
-      input.startsWith('\uFEFF') ? input.substring(1) : input;
-
-  static String _stripVttSegmentHeader(String segment) {
-    final normalized = segment.replaceAll('\r\n', '\n').trim();
-    if (!normalized.startsWith('WEBVTT')) return normalized;
-
-    final firstBlank = normalized.indexOf('\n\n');
-    if (firstBlank != -1) {
-      final headerBlock = normalized.substring(0, firstBlank);
-      // Only treat the leading block as metadata if it has no cue timing line.
-      if (!headerBlock.contains('-->')) {
-        return normalized.substring(firstBlank + 2).trim();
-      }
-    }
-
-    // Fallback: strip only the first WEBVTT / X-TIMESTAMP-MAP lines.
-    return normalized
-        .replaceFirst(
-          RegExp(r'^WEBVTT[^\n]*\n(?:(?:X-TIMESTAMP-MAP|Kind|Language):[^\n]*\n)*\n*'),
-          '',
-        )
-        .trim();
-  }
-}
-).hasMatch(resolvedImdb)) {
-      DiagnosticService.instance.info(
-        'OpenSubtitles',
-        'IMDb ID missing/invalid; resolving from TMDB id=$tmdbId isTV=$isTV',
-      );
-      resolvedImdb =
-          tmdbId > 0 ? await TmdbService.getImdbId(tmdbId, isTV: isTV) : null;
-    }
-    if (resolvedImdb == null ||
-        !RegExp(r'^tt[0-9]+
-
-    final ownsClient = client == null;
-    final httpClient = client ?? http.Client();
-    try {
-      // Some specials are indexed as S01E## even when the catalogue labels
-      // them S00E##. Retry S00 as S01 only when the exact lookup is empty.
-      final seasons = isTV
-          ? <int>{season ?? 1, if ((season ?? 1) == 0) 1}.toList()
-          : <int>[];
-      final endpoints = isTV
-          ? seasons
-              .map((s) => Uri.parse(
-                    '$_openSubtitlesBase/subtitles/series/$resolvedImdb:$s:${episode ?? 1}.json',
-                  ))
-              .toList()
-          : [
-              Uri.parse('$_openSubtitlesBase/subtitles/movie/$resolvedImdb.json')
-            ];
-
-      for (final endpoint in endpoints) {
-        final res = await httpClient.get(
-          endpoint,
-          headers: const {
-            'User-Agent': _userAgent,
-            'Accept': 'application/json',
-          },
-        ).timeout(const Duration(seconds: 10));
-
-        if (res.statusCode != 200) {
-          DiagnosticService.instance.warning(
-            'Subtitles',
-            'OpenSubtitles returned HTTP ${res.statusCode} for $endpoint',
-          );
-          continue;
-        }
-
-        List<SubtitleTrack> tracks;
-        try {
-          tracks = parseOpenSubtitlesJson(
-            res.body,
-            preferredLanguage: preferredLanguage,
-          );
-        } catch (e) {
-          DiagnosticService.instance.warning(
-            'Subtitles',
-            'Could not parse OpenSubtitles response for $endpoint: $e',
-          );
-          continue;
-        }
-
-        if (tracks.isNotEmpty) {
-          DiagnosticService.instance.info(
-            'Subtitles',
-            'OpenSubtitles returned ${tracks.length} usable tracks for $endpoint',
-          );
-          return tracks;
-        }
-      }
-
-      DiagnosticService.instance.warning(
-        'Subtitles',
-        'No subtitle tracks returned for $resolvedImdb',
-      );
-      return const [];
-    } catch (e) {
-      DiagnosticService.instance.warning(
-        'Subtitles',
-        'OpenSubtitles lookup failed: $e',
-      );
-      return const [];
-    } finally {
-      if (ownsClient) httpClient.close();
-    }
-  }
-  /// Parses an OpenSubtitles v3 JSON response into prioritized [SubtitleTrack]s.
-  static List<SubtitleTrack> parseOpenSubtitlesJson(
-    String body, {
-    String preferredLanguage = 'English',
-    int maxPreferred = 6,
-    int maxOtherPerLanguage = 2,
-  }) {
-    final decoded = jsonDecode(body);
-    if (decoded is! Map) return const [];
-    final rawList = decoded['subtitles'];
-    if (rawList is! List || rawList.isEmpty) return const [];
-
-    final entries = <({
-      SubtitleTrack track,
-      String canonicalLang,
-      bool isPreferred,
-      bool isEnglish,
-      bool isUtf8,
-    })>[];
-    final seenUrls = <String>{};
-
-    for (final item in rawList) {
-      if (item is! Map) continue;
-      final url = (item['url'] as String?)?.trim() ?? '';
-      if (!url.startsWith('http') || !seenUrls.add(url)) continue;
-
-      final fileName =
-          ((item['subtitleFileName'] ?? item['movieReleaseName']) as String?)
-                  ?.trim() ??
-              '';
-      final lowerName = fileName.toLowerCase();
-      final lowerUrl = url.toLowerCase();
-      if (lowerName.endsWith('.sub') ||
-          lowerName.endsWith('.idx') ||
-          lowerUrl.endsWith('.sub') ||
-          lowerUrl.endsWith('.idx')) {
-        continue;
-      }
-
-      final rawLang = (item['lang'] as String?)?.trim() ?? 'eng';
-      final display = displayLanguageName(rawLang);
-      final canonical = canonicalLanguage(rawLang);
-      final encoding = (item['SubEncoding'] as String?)?.trim() ?? '';
-      final isUtf8 = encoding.toUpperCase() == 'UTF-8' ||
-          url.contains('subencoding-stremio-utf8');
-
-      final track = SubtitleTrack(
-        label: '$display (OpenSubtitles)',
-        language: rawLang,
-        url: url,
-      );
-
-      entries.add((
-        track: track,
-        canonicalLang: canonical,
-        isPreferred: languageMatches(track, preferredLanguage),
-        isEnglish: canonical == 'en',
-        isUtf8: isUtf8,
-      ));
-    }
-
-    entries.sort((a, b) {
-      if (a.isPreferred != b.isPreferred) return a.isPreferred ? -1 : 1;
-      if (a.isEnglish != b.isEnglish) return a.isEnglish ? -1 : 1;
-      if (a.isUtf8 != b.isUtf8) return a.isUtf8 ? -1 : 1;
-      return a.track.label.compareTo(b.track.label);
-    });
-
-    final perLangCounts = <String, int>{};
-    final result = <SubtitleTrack>[];
-    for (final e in entries) {
-      final cap = e.isPreferred ? maxPreferred : maxOtherPerLanguage;
-      final cur = perLangCounts[e.canonicalLang] ?? 0;
-      if (cur >= cap) continue;
-      perLangCounts[e.canonicalLang] = cur + 1;
-      result.add(e.track);
-    }
-    return result;
-  }
-
-  /// Downloads and parses a [SubtitleTrack] into normalized cue text + type.
-  ///
-  /// Handles:
-  /// - Direct `.vtt` and `.srt` files
-  /// - Multi-segment HLS `.m3u8` VTT playlists (loads **all** segments in
-  ///   concurrent batches, rather than truncating after the first few)
-  /// - BingeAPI XOR-obfuscated `.txt` subtitle playlists when [obfHosts] matches
-  /// - HTML error-page detection (returns `null` rather than broken text)
-  static Future<({String content, sub_pkg.SubtitleType type})?> loadSubtitle(
-    SubtitleTrack track, {
-    Map<String, String>? headers,
-    List<String> obfHosts = const [],
-    http.Client? client,
-  }) async {
-    final rawUrl = track.url.trim();
-    if (rawUrl.isEmpty) return null;
-
-    final ownsClient = client == null;
-    final httpClient = client ?? http.Client();
-    final reqHeaders = <String, String>{
-      'User-Agent': _userAgent,
-      if (headers != null) ...headers,
-    };
-
-    try {
-      final fetched = await _fetchSubtitleText(
-        httpClient,
-        Uri.parse(rawUrl),
-        reqHeaders,
-        obfHosts: obfHosts,
-        timeout: const Duration(seconds: 10),
-      );
-      if (fetched == null || StreamManifestUtils.looksLikeHtml(fetched.body)) {
-        return null;
-      }
-
-      var content = _stripBom(fetched.body);
-      var effectiveUri = fetched.uri;
-
-      // Resolve HLS subtitle playlists (and single-level variant playlists).
-      if (StreamManifestUtils.isValidHlsManifest(content)) {
-        final nestedUri = _firstVariantUri(content, effectiveUri);
-        if (nestedUri != null) {
-          final nested = await _fetchSubtitleText(
-            httpClient,
-            nestedUri,
-            reqHeaders,
-            obfHosts: obfHosts,
-            timeout: const Duration(seconds: 10),
-          );
-          if (nested == null || StreamManifestUtils.looksLikeHtml(nested.body)) {
-            return null;
-          }
-          content = _stripBom(nested.body);
-          effectiveUri = nested.uri;
-        }
-
-        final segmentLines = content
-            .split('\n')
-            .map((l) => l.trim())
-            .where((l) => l.isNotEmpty && !l.startsWith('#'))
-            .toList();
-        if (segmentLines.isEmpty) return null;
-
-        final chunks = await _fetchAllVttSegments(
-          httpClient,
-          effectiveUri,
-          segmentLines,
-          reqHeaders,
-          obfHosts: obfHosts,
-        );
-        final assembled = assembleHlsVttChunks(chunks);
-        if (assembled == null) return null;
-        return (content: assembled, type: sub_pkg.SubtitleType.vtt);
-      }
-
-      final detected = detectSubtitleType(content, rawUrl);
-      if (detected == null) return null;
-
-      // If VTT cues were detected without a `WEBVTT` header, prepend one so
-      // `package:subtitle` parses them reliably.
-      if (detected == sub_pkg.SubtitleType.vtt &&
-          !content.trimLeft().startsWith('WEBVTT')) {
-        content = 'WEBVTT\n\n$content';
-      }
-
-      return (content: content, type: detected);
-    } catch (e) {
-      DiagnosticService.instance.warning(
-        'Subtitles',
-        'Error loading track "${track.label}": $e',
-      );
-      return null;
-    } finally {
-      if (ownsClient) httpClient.close();
-    }
-  }
-
-  /// Combines raw WebVTT segment payloads into a single valid WebVTT document.
-  static String? assembleHlsVttChunks(List<String> chunks) {
-    final buffer = StringBuffer('WEBVTT\n\n');
-    var hasCues = false;
-
-    for (final raw in chunks) {
-      final clean = _stripVttSegmentHeader(_stripBom(raw));
-      if (clean.isEmpty) continue;
-      buffer.writeln(clean);
-      buffer.writeln();
-      hasCues = true;
-    }
-
-    return hasCues ? buffer.toString() : null;
-  }
-
-  /// Infers whether [content] is WebVTT or SRT, returning `null` if HTML or
-  /// unrecognizable garbage.
-  static sub_pkg.SubtitleType? detectSubtitleType(
-    String content,
-    String url,
-  ) {
-    final trimmed = _stripBom(content).trimLeft();
-    if (trimmed.isEmpty || StreamManifestUtils.looksLikeHtml(trimmed)) {
-      return null;
-    }
-    if (trimmed.startsWith('WEBVTT')) {
-      return sub_pkg.SubtitleType.vtt;
-    }
-    if (_srtTimingRe.hasMatch(trimmed)) {
-      return sub_pkg.SubtitleType.srt;
-    }
-    if (_vttTimingRe.hasMatch(trimmed)) {
-      return sub_pkg.SubtitleType.vtt;
-    }
-    final lowerUrl = url.toLowerCase();
-    if (lowerUrl.contains('.srt')) return sub_pkg.SubtitleType.srt;
-    if (lowerUrl.contains('.vtt')) return sub_pkg.SubtitleType.vtt;
-    return null;
-  }
-
-  static Future<({String body, Uri uri})?> _fetchSubtitleText(
-    http.Client client,
-    Uri uri,
-    Map<String, String> headers, {
-    required List<String> obfHosts,
-    required Duration timeout,
-  }) async {
-    final useObf = BingeApiResolverService.isObfuscatedManifestUrl(
-      uri.toString(),
-      obfHosts,
-    );
-    final fetchUri = useObf
-        ? Uri.parse(BingeApiResolverService.rewriteObfuscatedManifestUrl(
-            uri.toString()))
-        : uri;
-
-    final res = await client.get(fetchUri, headers: headers).timeout(timeout);
-    if (res.statusCode != 200) return null;
-
-    if (useObf) {
-      final decoded =
-          BingeApiResolverService.decodeObfuscatedManifestBytes(res.bodyBytes);
-      return (body: decoded, uri: uri);
-    }
-
-    return (
-      body: utf8.decode(res.bodyBytes, allowMalformed: true),
-      uri: fetchUri,
-    );
-  }
-
-  static Uri? _firstVariantUri(String playlistBody, Uri baseUri) {
-    final lines = playlistBody.split('\n').map((l) => l.trim()).toList();
-    for (var i = 0; i < lines.length; i++) {
-      if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
-      for (var j = i + 1; j < lines.length; j++) {
-        final next = lines[j];
-        if (next.isEmpty || next.startsWith('#')) continue;
-        return baseUri.resolve(next);
-      }
-    }
-    return null;
-  }
-
-  static Future<List<String>> _fetchAllVttSegments(
-    http.Client client,
-    Uri playlistUri,
-    List<String> segmentLines,
-    Map<String, String> headers, {
-    required List<String> obfHosts,
-  }) async {
-    final results = List<String?>.filled(segmentLines.length, null);
-    const batchSize = 8;
-
-    for (var start = 0; start < segmentLines.length; start += batchSize) {
-      final end = (start + batchSize) > segmentLines.length
-          ? segmentLines.length
-          : start + batchSize;
-      await Future.wait([
-        for (var idx = start; idx < end; idx++)
-          () async {
-            try {
-              final segUri = playlistUri.resolve(segmentLines[idx]);
-              final fetched = await _fetchSubtitleText(
-                client,
-                segUri,
-                headers,
-                obfHosts: obfHosts,
-                timeout: const Duration(seconds: 8),
-              );
-              if (fetched != null &&
-                  !StreamManifestUtils.looksLikeHtml(fetched.body)) {
-                results[idx] = fetched.body;
-              }
-            } catch (_) {}
-          }(),
-      ]);
-    }
-
-    return results.whereType<String>().toList();
-  }
-
-  static String _stripBom(String input) =>
-      input.startsWith('\uFEFF') ? input.substring(1) : input;
-
-  static String _stripVttSegmentHeader(String segment) {
-    final normalized = segment.replaceAll('\r\n', '\n').trim();
-    if (!normalized.startsWith('WEBVTT')) return normalized;
-
-    final firstBlank = normalized.indexOf('\n\n');
-    if (firstBlank != -1) {
-      final headerBlock = normalized.substring(0, firstBlank);
-      // Only treat the leading block as metadata if it has no cue timing line.
-      if (!headerBlock.contains('-->')) {
-        return normalized.substring(firstBlank + 2).trim();
-      }
-    }
-
-    // Fallback: strip only the first WEBVTT / X-TIMESTAMP-MAP lines.
-    return normalized
-        .replaceFirst(
-          RegExp(r'^WEBVTT[^\n]*\n(?:(?:X-TIMESTAMP-MAP|Kind|Language):[^\n]*\n)*\n*'),
-          '',
-        )
-        .trim();
-  }
-}
-).hasMatch(resolvedImdb)) {
-      DiagnosticService.instance.warning(
-        'OpenSubtitles',
-        'LOOKUP ABORTED: no valid IMDb ID. tmdbId=$tmdbId isTV=$isTV '
-        'suppliedImdb=${suppliedImdb ?? '(null)'} resolvedImdb=${resolvedImdb ?? '(null)'}',
-      );
-      return const [];
-    }
-    DiagnosticService.instance.info(
-      'OpenSubtitles',
-      'IMDb ID ready: $resolvedImdb (source=${suppliedImdb == resolvedImdb ? 'catalogue' : 'TMDB lookup'})',
-    );
-
-    final ownsClient = client == null;
-    final httpClient = client ?? http.Client();
-    try {
-      // Some specials are indexed as S01E## even when the catalogue labels
-      // them S00E##. Retry S00 as S01 only when the exact lookup is empty.
-      final seasons = isTV
-          ? <int>{season ?? 1, if ((season ?? 1) == 0) 1}.toList()
-          : <int>[];
-      final endpoints = isTV
-          ? seasons
-              .map((s) => Uri.parse(
-                    '$_openSubtitlesBase/subtitles/series/$resolvedImdb:$s:${episode ?? 1}.json',
-                  ))
-              .toList()
-          : [
-              Uri.parse('$_openSubtitlesBase/subtitles/movie/$resolvedImdb.json')
-            ];
-
-      for (final endpoint in endpoints) {
-        final res = await httpClient.get(
-          endpoint,
-          headers: const {
-            'User-Agent': _userAgent,
-            'Accept': 'application/json',
-          },
-        ).timeout(const Duration(seconds: 10));
-
-        if (res.statusCode != 200) {
-          DiagnosticService.instance.warning(
-            'Subtitles',
-            'OpenSubtitles returned HTTP ${res.statusCode} for $endpoint',
-          );
-          continue;
-        }
-
-        List<SubtitleTrack> tracks;
-        try {
-          tracks = parseOpenSubtitlesJson(
-            res.body,
-            preferredLanguage: preferredLanguage,
-          );
-        } catch (e) {
-          DiagnosticService.instance.warning(
-            'Subtitles',
-            'Could not parse OpenSubtitles response for $endpoint: $e',
-          );
-          continue;
-        }
-
-        if (tracks.isNotEmpty) {
-          DiagnosticService.instance.info(
-            'Subtitles',
-            'OpenSubtitles returned ${tracks.length} usable tracks for $endpoint',
-          );
-          return tracks;
-        }
-      }
-
-      DiagnosticService.instance.warning(
-        'Subtitles',
-        'No subtitle tracks returned for $resolvedImdb',
-      );
-      return const [];
-    } catch (e) {
-      DiagnosticService.instance.warning(
-        'Subtitles',
-        'OpenSubtitles lookup failed: $e',
-      );
-      return const [];
-    } finally {
-      if (ownsClient) httpClient.close();
-    }
-  }
   /// Parses an OpenSubtitles v3 JSON response into prioritized [SubtitleTrack]s.
   static List<SubtitleTrack> parseOpenSubtitlesJson(
     String body, {
