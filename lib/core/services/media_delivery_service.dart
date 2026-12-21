@@ -298,6 +298,7 @@ class MediaDeliveryService extends ChangeNotifier {
   final List<String> _pendingIds = [];
   final Set<String> _activeIds = {};
   final Map<String, Future<void>> _runningTasks = {};
+  final Map<String, DownloadStorageTarget> _downloadStorageTargets = {};
   final Map<String, int> _lastProgressNotifyMs = {};
 
   int maxConcurrentDownloads = 3;
@@ -909,6 +910,10 @@ class MediaDeliveryService extends ChangeNotifier {
   }) async {
     final item = _byId(id);
     if (item == null) return;
+    // Capture the destination before any network work. Settings may change
+    // while a download is active; cleanup must target the original directory.
+    final storageTarget = _storageTarget;
+    _downloadStorageTargets[id] = storageTarget;
 
     if (kIsWeb) {
       throw Exception('Downloads are not supported on web.');
@@ -983,7 +988,7 @@ class MediaDeliveryService extends ChangeNotifier {
       headers: stream.headers,
       obfHosts: stream.obfHosts,
       initialMasterPlaylist: stream.masterPlaylist,
-      storageTarget: _storageTarget,
+      storageTarget: storageTarget,
       onProgress: onProgress,
       isCancelledOrPaused: () {
         final check = _byId(id);
@@ -1018,7 +1023,7 @@ class MediaDeliveryService extends ChangeNotifier {
           season: item.season,
           episode: item.episode,
           episodeTitle: item.episodeTitle,
-          storageTarget: _storageTarget,
+          storageTarget: storageTarget,
           onProgress: (p) {
             final cur = _byId(id);
             if (cur != null && cur.status == DownloadStatus.converting) {
@@ -1136,7 +1141,7 @@ class MediaDeliveryService extends ChangeNotifier {
           episode: item.episode,
           episodeTitle: item.episodeTitle,
           savedPath: savedPath,
-          storageTarget: _storageTarget,
+          storageTarget: _downloadStorageTargets.remove(id) ?? _storageTarget,
         );
       } else if (!kIsWeb && savedPath != null && savedPath.isNotEmpty) {
         if (savedPath.startsWith('content://')) {
