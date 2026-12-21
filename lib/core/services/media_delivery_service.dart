@@ -1125,7 +1125,17 @@ class MediaDeliveryService extends ChangeNotifier {
         // _run handles transfer errors; deletion must still clean artifacts.
       }
     }
-    return _deleteFromDisk(id, item);
+    final deleted = await _deleteFromDisk(id, item);
+    if (!deleted) {
+      // Keep a visible retry path when the OS/SAF provider refused deletion.
+      _downloads.add(item.copyWith(
+        status: DownloadStatus.failed,
+        speed: null,
+      ));
+      await _save();
+      notifyListeners();
+    }
+    return deleted;
   }
 
   /// Removes a download's bytes from disk. The recorded path is deleted when
@@ -1171,15 +1181,21 @@ class MediaDeliveryService extends ChangeNotifier {
 
   Future<bool> clearCompleted() async {
     final cleared = _downloads.where((d) => d.isComplete).toList();
-    _downloads.removeWhere((d) => d.status == DownloadStatus.completed);
-    await _save();
-    notifyListeners();
 
-    // Wait for physical cleanup so the UI can report whether storage was
-    // actually reclaimed rather than merely removing the queue entries.
+    // Keep rows visible until their files are actually gone. Failed deletions
+    // remain in the queue with their saved path so users can retry them.
     final results = await Future.wait(
       cleared.map((item) => _deleteFromDisk(item.id, item)),
     );
+    final deletedIds = <String>{
+      for (var i = 0; i < cleared.length; i++)
+        if (results[i]) cleared[i].id,
+    };
+    _downloads.removeWhere(
+      (item) => item.isComplete && deletedIds.contains(item.id),
+    );
+    await _save();
+    notifyListeners();
     return results.every((deleted) => deleted);
   }
 
