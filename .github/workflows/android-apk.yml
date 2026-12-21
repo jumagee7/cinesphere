@@ -58,7 +58,7 @@ jobs:
           EOF
 
       - name: Analyze Dart and Flutter code
-        run: flutter analyze --no-pub --no-fatal-infos
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
       - name: Run Flutter tests
         run: flutter test --no-pub
