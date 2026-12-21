@@ -150,7 +150,7 @@ void main() {
     test(
       'retries season-zero specials as season one when no S00 tracks exist',
       () async {
-          final requestedUris = <String>[];
+        final requestedUris = <String>[];
         final client = MockClient((req) async {
           requestedUris.add(req.url.toString());
           if (req.url.path.contains(':0:1.json')) {
@@ -188,7 +188,6 @@ void main() {
         expect(tracks.first.language, 'eng');
       },
     );
-
     test('fetchExternalSubtitles queries series episode URL cleanly', () async {
       late Uri requestedUri;
       final client = MockClient((req) async {
