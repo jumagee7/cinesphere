@@ -223,6 +223,37 @@ class TraktService {
     );
   }
 
+  /// Removes a movie or an entire show from Trakt watch history.
+  /// Trakt's sync/history/remove endpoint accepts TMDB and IMDb identifiers.
+  static Future<bool> removeFromWatchHistory(
+    String token, {
+    int? tmdbId,
+    String? imdbId,
+    String? title,
+    required bool isTv,
+  }) async {
+    final ids = <String, dynamic>{
+      if (tmdbId != null && tmdbId > 0) 'tmdb': tmdbId,
+      if (imdbId != null && imdbId.trim().isNotEmpty) 'imdb': imdbId.trim(),
+    };
+    if (ids.isEmpty) {
+      throw ArgumentError('A TMDB or IMDb ID is required to remove Trakt history.');
+    }
+    final entry = <String, dynamic>{
+      if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+      'ids': ids,
+    };
+    final body = isTv
+        ? <String, dynamic>{'shows': [entry]}
+        : <String, dynamic>{'movies': [entry]};
+    final res = await http.post(
+      Uri.parse('$_baseUrl/sync/history/remove'),
+      headers: _authHeaders(token),
+      body: jsonEncode(body),
+    );
+    return res.statusCode >= 200 && res.statusCode < 300;
+  }
+
   static Future<List<dynamic>> getWatchedMovies(String token) {
     return _getList(
       Uri.parse('$_baseUrl/sync/watched/movies?extended=full'),
