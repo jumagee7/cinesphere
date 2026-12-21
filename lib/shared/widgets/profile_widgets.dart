@@ -634,41 +634,43 @@ class _ProfileRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final color =
         HSVColor.fromAHSV(1, profile.colorSeed.toDouble(), 0.65, 0.9).toColor();
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+
+    final row = Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      decoration: BoxDecoration(
+        color: isActive && !managing
+            ? AppColors.surfaceContainerHighest.withValues(alpha: 0.65)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isActive && !managing
+              ? color.withValues(alpha: 0.55)
+              : Colors.transparent,
+        ),
+      ),
       child: Row(
         children: [
-          TvFocusable(
-            onSelect: managing ? null : onTap,
-            semanticLabel: profile.name,
-            enabled: !managing,
-            scale: 1.08,
-            borderRadius: 22,
-            child: GestureDetector(
-              onTap: managing ? null : onTap,
-              child: Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: isActive ? color : color.withValues(alpha: 0.4),
-                    width: isActive ? 2.5 : 1.5,
-                  ),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      color.withValues(alpha: isActive ? 0.5 : 0.25),
-                      AppColors.surfaceContainerHighest,
-                    ],
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: Text(profile.emoji,
-                    style: const TextStyle(fontSize: 20)),
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isActive ? color : color.withValues(alpha: 0.4),
+                width: isActive ? 2.5 : 1.5,
+              ),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  color.withValues(alpha: isActive ? 0.5 : 0.25),
+                  AppColors.surfaceContainerHighest,
+                ],
               ),
             ),
+            alignment: Alignment.center,
+            child: Text(profile.emoji, style: const TextStyle(fontSize: 20)),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -746,6 +748,23 @@ class _ProfileRow extends StatelessWidget {
             Icon(Icons.check_circle_rounded, color: color, size: 20),
         ],
       ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: managing
+          ? row
+          : TvFocusable(
+              onSelect: onTap,
+              semanticLabel: 'Switch to ${profile.name} profile',
+              scale: 1.02,
+              borderRadius: 18,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onTap,
+                child: row,
+              ),
+            ),
     );
   }
 }
