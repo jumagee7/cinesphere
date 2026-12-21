@@ -54,7 +54,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   // The url is an APK direct-download when it ends in .apk; otherwise it
   // links to the GitHub releases page and we can't do an in-app install.
   bool get _canDownload =>
-      _isAndroid && widget.update.url.toLowerCase().endsWith('.apk');
+      _isAndroid && UpdateService.isDirectApkUrl(widget.update.url);
 
   @override
   void dispose() {

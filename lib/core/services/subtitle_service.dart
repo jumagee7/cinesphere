@@ -321,54 +321,86 @@ class SubtitleService {
     String preferredLanguage = 'English',
     http.Client? client,
   }) async {
+    // Ignore malformed metadata IDs. Some catalog entries carry an empty or
+    // non-IMDb external ID; resolve the IMDb ID from TMDB instead.
     var resolvedImdb = imdbId?.trim();
-    if ((resolvedImdb == null || resolvedImdb.isEmpty) && tmdbId > 0) {
-      resolvedImdb = await TmdbService.getImdbId(tmdbId, isTV: isTV);
+    if (resolvedImdb == null ||
+        !RegExp(r'^tt[0-9]+$').hasMatch(resolvedImdb)) {
+      resolvedImdb =
+          tmdbId > 0 ? await TmdbService.getImdbId(tmdbId, isTV: isTV) : null;
     }
     if (resolvedImdb == null ||
-        resolvedImdb.isEmpty ||
-        !resolvedImdb.startsWith('tt')) {
+        !RegExp(r'^tt[0-9]+$').hasMatch(resolvedImdb)) {
+      DiagnosticService.instance.warning(
+        'Subtitles',
+        'Subtitle lookup skipped: no valid IMDb ID (TMDB ID: $tmdbId)',
+      );
       return const [];
-    }
-
-    final Uri endpoint;
-    if (isTV) {
-      final s = season ?? 1;
-      final e = episode ?? 1;
-      endpoint = Uri.parse(
-        '$_openSubtitlesBase/subtitles/series/$resolvedImdb:$s:$e.json',
-      );
-    } else {
-      endpoint = Uri.parse(
-        '$_openSubtitlesBase/subtitles/movie/$resolvedImdb.json',
-      );
     }
 
     final ownsClient = client == null;
     final httpClient = client ?? http.Client();
     try {
-      final res = await httpClient.get(
-        endpoint,
-        headers: const {'User-Agent': _userAgent, 'Accept': 'application/json'},
-      ).timeout(const Duration(seconds: 10));
+      // Some specials are indexed as S01E## even when the catalogue labels
+      // them S00E##. Retry S00 as S01 only when the exact lookup is empty.
+      final seasons = isTV
+          ? <int>{season ?? 1, if ((season ?? 1) == 0) 1}.toList()
+          : <int>[];
+      final endpoints = isTV
+          ? seasons
+              .map((s) => Uri.parse(
+                    '$_openSubtitlesBase/subtitles/series/$resolvedImdb:$s:${episode ?? 1}.json',
+                  ))
+              .toList()
+          : [
+              Uri.parse('$_openSubtitlesBase/subtitles/movie/$resolvedImdb.json')
+            ];
 
-      if (res.statusCode != 200) {
-        DiagnosticService.instance.warning(
-          'Subtitles',
-          'OpenSubtitles returned HTTP ${res.statusCode} for $resolvedImdb',
-        );
-        return const [];
+      for (final endpoint in endpoints) {
+        final res = await httpClient.get(
+          endpoint,
+          headers: const {
+            'User-Agent': _userAgent,
+            'Accept': 'application/json',
+          },
+        ).timeout(const Duration(seconds: 10));
+
+        if (res.statusCode != 200) {
+          DiagnosticService.instance.warning(
+            'Subtitles',
+            'OpenSubtitles returned HTTP ${res.statusCode} for $endpoint',
+          );
+          continue;
+        }
+
+        List<SubtitleTrack> tracks;
+        try {
+          tracks = parseOpenSubtitlesJson(
+            res.body,
+            preferredLanguage: preferredLanguage,
+          );
+        } catch (e) {
+          DiagnosticService.instance.warning(
+            'Subtitles',
+            'Could not parse OpenSubtitles response for $endpoint: $e',
+          );
+          continue;
+        }
+
+        if (tracks.isNotEmpty) {
+          DiagnosticService.instance.info(
+            'Subtitles',
+            'OpenSubtitles returned ${tracks.length} usable tracks for $endpoint',
+          );
+          return tracks;
+        }
       }
 
-      final tracks = parseOpenSubtitlesJson(
-        res.body,
-        preferredLanguage: preferredLanguage,
-      );
-      DiagnosticService.instance.info(
+      DiagnosticService.instance.warning(
         'Subtitles',
-        'OpenSubtitles returned ${tracks.length} usable tracks for $resolvedImdb',
+        'No subtitle tracks returned for $resolvedImdb',
       );
-      return tracks;
+      return const [];
     } catch (e) {
       DiagnosticService.instance.warning(
         'Subtitles',
@@ -379,7 +411,6 @@ class SubtitleService {
       if (ownsClient) httpClient.close();
     }
   }
-
   /// Parses an OpenSubtitles v3 JSON response into prioritized [SubtitleTrack]s.
   static List<SubtitleTrack> parseOpenSubtitlesJson(
     String body, {

@@ -336,7 +336,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   _RippleSide? _rippleSide;
 
   Timer? _scrobbleTimer;
+  DateTime? _lastLocalProgressPersistAt;
   bool _traktStopSent = false;
+  bool _traktScrobbleInFlight = false;
   DateTime? _lastTraktScrobbleAt;
   double _lastTraktScrobbleProgress = -1;
   bool _traktExitSyncScheduled = false;
@@ -444,8 +446,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   ];
 
   VideoQuality _quality = VideoQuality.auto; // user preference
-  // On TV we start lower and climb; on other devices the link type is set by
-  // the connectivity check that fires shortly after init.
+  // Connectivity establishes the non-TV starting ceiling shortly after init.
+  // TV Auto has its own explicit 1080p start target below.
   VideoQuality _linkQuality = VideoQuality.hd720; // ceiling from link type
   VideoQuality _servedQuality = VideoQuality.hd720; // variant served now
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
@@ -453,6 +455,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   DateTime? _lastQualitySampleAt;
   DateTime? _bufferingSince;
   DateTime _qualityGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _seekQualityGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastQualitySwitch = DateTime.fromMillisecondsSinceEpoch(0);
   int _slowSamples = 0;
   int _fastSamples = 0;
@@ -564,12 +567,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   VideoQuality get _proxyQualityTarget =>
       _usesNativeVideoTrackSelection ? VideoQuality.auto : _servedQuality;
 
-  /// The concrete rung Auto playback starts on. TV boxes open at 720p — their
-  /// decoders are the least consistent — and the throughput sampler promotes
-  /// toward 1080p once the link proves it can sustain the rung. Phones follow
-  /// the connectivity ceiling directly.
+  /// Auto starts at 1080p on TV as it does on Android phones. The adaptive
+  /// sampler can still step down after sustained, genuine network pressure.
   VideoQuality get _autoStartQuality =>
-      _tvLayout ? VideoQuality.hd720 : _linkQuality;
+      _tvLayout ? VideoQuality.fullHd1080 : _linkQuality;
 
   /// True when current playback is served from local offline storage or downloaded media.
   bool get _isCurrentSourceOffline =>
@@ -932,8 +933,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // the stall detector will react if playback actually breaks.
     // In native Auto HLS ABR mode, ExoPlayer adapts bitrate smoothly at
     // segment boundaries — do not tear down and recreate the controller.
-    // TV is excluded: it opens Auto at 720p and the throughput sampler earns
-    // the climb to 1080p, rather than jumping straight to the link ceiling.
+    // TV is excluded because it uses the proxy-controlled quality ladder and
+    // starts at its explicit 1080p target; the sampler handles later downgrades.
     if (_quality == VideoQuality.auto &&
         _isNetworkPlayback &&
         _supportsQualitySelection &&
@@ -942,6 +943,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         linkQuality != VideoQuality.sd480) {
       _setServedQuality(linkQuality);
     }
+  }
+
+  /// A seek causes temporary buffering and an atypical throughput sample.
+  /// Treat it as a position change, not evidence of a weak connection.
+  void _suppressQualityForSeek() {
+    final until = DateTime.now().add(const Duration(seconds: 12));
+    if (until.isAfter(_seekQualityGraceUntil)) _seekQualityGraceUntil = until;
+    if (until.isAfter(_qualityGraceUntil)) _qualityGraceUntil = until;
+    _slowSamples = 0;
+    _fastSamples = 0;
+    _bufferingSince = null;
+    // Discard bytes accumulated before/during the seek. The next sample must
+    // represent steady playback at the new position.
+    StreamProxyService.instance.takeRelayedBytes();
+    _lastQualitySampleAt = DateTime.now();
   }
 
   void _startQualitySampling() {
@@ -980,7 +996,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _isSwitchingStream) {
       return;
     }
-    if (_isScrubbing || now.isBefore(_qualityGraceUntil) || elapsedSec < 1) {
+    if (_isScrubbing ||
+        now.isBefore(_seekQualityGraceUntil) ||
+        now.isBefore(_qualityGraceUntil) ||
+        elapsedSec < 1) {
       return;
     }
 
@@ -1041,7 +1060,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _controllerReplacementInProgress ||
         _swappingSource ||
         _isSwitchingStream ||
-        now.isBefore(_qualityGraceUntil)) {
+        now.isBefore(_qualityGraceUntil) ||
+        now.isBefore(_seekQualityGraceUntil)) {
       _bufferingSince = null;
       return;
     }
@@ -1590,8 +1610,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _wantsPlayback = false;
         await c.pause();
       case 'rewind':
+        _suppressQualityForSeek();
         await c.seekTo(_clampSeek(c.value.position - _theme.skipStep));
       case 'forward':
+        _suppressQualityForSeek();
         await c.seekTo(_clampSeek(c.value.position + _theme.skipStep));
     }
     _syncPipState();
@@ -2687,14 +2709,26 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _startScrobbling() {
     _scrobbleTimer?.cancel();
+    _lastLocalProgressPersistAt = null;
     _scrobbleTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       final c = _controller;
       if (c == null || !c.value.isInitialized || !c.value.isPlaying) return;
       final dur = c.value.duration.inMilliseconds;
-      if (dur == 0) return;
+      if (dur <= 0) return;
       final progress = (c.value.position.inMilliseconds / dur).clamp(0.0, 1.0);
-      _persistProgress(c);
-      _scrobble(progress);
+
+      // Keep Trakt's 10-second playback heartbeat, but don't rewrite local
+      // SharedPreferences records at the same frequency. Local progress is
+      // checkpointed every 30 seconds; exit/source-switch paths still force
+      // their own final checkpoint.
+      final now = DateTime.now();
+      final lastPersist = _lastLocalProgressPersistAt;
+      if (lastPersist == null ||
+          now.difference(lastPersist) >= const Duration(seconds: 30)) {
+        _lastLocalProgressPersistAt = now;
+        _persistProgress(c);
+      }
+      unawaited(_scrobble(progress));
     });
   }
 
@@ -2749,11 +2783,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final lib =
           _libraryService ?? (mounted ? context.read<LibraryService>() : null);
       if (progress >= LibraryService.watchedThreshold) {
-        lib?.markWatched(
-          target,
-          season: _seasonNumber,
-          episode: _episodeNumber,
-        );
+        final alreadyWatched = lib?.isWatched(
+              target,
+              season: _seasonNumber,
+              episode: _episodeNumber,
+            ) ??
+            false;
+        if (!alreadyWatched) {
+          lib?.markWatched(
+            target,
+            season: _seasonNumber,
+            episode: _episodeNumber,
+          );
+        }
       } else {
         lib?.updateWatchProgress(target, progress);
       }
@@ -2782,31 +2824,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<void> _scrobble(double progress) async {
-    if (!mounted) return;
+    if (!mounted || _traktScrobbleInFlight) return;
     final targetMovie = _progressTarget;
-    if (targetMovie != null) {
-      final lib = _libraryService ?? context.read<LibraryService>();
-      if (progress >= LibraryService.watchedThreshold) {
-        lib.markWatched(
-          targetMovie,
-          season: targetMovie is TVShow ? targetMovie.season : null,
-          episode: targetMovie is TVShow ? targetMovie.episode : null,
-        );
-      } else {
-        lib.updateWatchProgress(targetMovie, progress);
-      }
-      final completedDl = _delivery?.findCompletedDownload(
-        widget.movie.id,
-        season: _seasonNumber,
-        episode: _episodeNumber,
-      );
-      if (completedDl != null) {
-        _delivery?.updateDownloadWatchProgress(
-          completedDl.id,
-          progress >= LibraryService.watchedThreshold ? 1.0 : progress,
-        );
-      }
+    if (targetMovie == null) return;
+    // Local library/download progress is persisted by _persistProgress().
+    // Keeping this method Trakt-only avoids duplicate local writes every tick.
+    // Never let a slow Trakt request overlap the next 10-second heartbeat.
+    _traktScrobbleInFlight = true;
+    try {
       await _sendTraktProgress(targetMovie, progress);
+    } finally {
+      _traktScrobbleInFlight = false;
     }
   }
 
@@ -3086,12 +3114,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final clamped = target < Duration.zero
         ? Duration.zero
         : (target > c.value.duration ? c.value.duration : target);
+    _suppressQualityForSeek();
     c.seekTo(clamped);
     _persistProgress(c);
     _showControls();
   }
 
   void _seekTo(Duration position) {
+    _suppressQualityForSeek();
     _controller?.seekTo(position);
     _persistProgress(_controller);
     _showControls();
@@ -3130,6 +3160,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _skipIntro() {
     HapticFeedback.selectionClick();
+    _suppressQualityForSeek();
     final introEnd = _introSegments?.intro?.endMs;
     final durationMs = _controller?.value.duration.inMilliseconds ?? 0;
     final safeEnd =
