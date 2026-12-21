@@ -1158,16 +1158,18 @@ class MediaDeliveryService extends ChangeNotifier {
     }
   }
 
-  void clearCompleted() {
+  Future<bool> clearCompleted() async {
     final cleared = _downloads.where((d) => d.isComplete).toList();
     _downloads.removeWhere((d) => d.status == DownloadStatus.completed);
-    for (final item in cleared) {
-      // The dialog promises freed storage; dropping only the list row would
-      // leave every file behind.
-      unawaited(_deleteFromDisk(item.id, item).then<void>((_) {}));
-    }
-    _save();
+    await _save();
     notifyListeners();
+
+    // Wait for physical cleanup so the UI can report whether storage was
+    // actually reclaimed rather than merely removing the queue entries.
+    final results = await Future.wait(
+      cleared.map((item) => _deleteFromDisk(item.id, item)),
+    );
+    return results.every((deleted) => deleted);
   }
 
   void addOnCompleteCallback(void Function(DownloadCompletion) cb) =>
