@@ -68,6 +68,34 @@ void main() {
         closeTo(0.30, 0.001));
   });
 
+  test('watch history removal mirrors to Trakt before deleting local entries',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final library = LibraryService();
+    await library.initialize();
+    await library.addToHistory(_episode(1, 1));
+    await library.addToHistory(_episode(1, 2));
+    await library.updateWatchProgress(_episode(1, 2), 0.4);
+
+    Movie? requested;
+    library.onHistoryRemoved = (movie) async {
+      requested = movie;
+      return false;
+    };
+    expect(await library.removeFromHistory(_episode(1, 1)), isFalse);
+    expect(library.history, hasLength(2));
+    expect(library.continueWatching, hasLength(1));
+
+    library.onHistoryRemoved = (movie) async {
+      requested = movie;
+      return true;
+    };
+    expect(await library.removeFromHistory(_episode(1, 1)), isTrue);
+    expect(requested?.title, 'Breaking Bad');
+    expect(library.history, isEmpty);
+    expect(library.continueWatching, isEmpty);
+  });
+
   test('LibraryService deduplicates legacy duplicate series cards on load',
       () async {
     SharedPreferences.setMockInitialValues({
