@@ -168,7 +168,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _moveHeroPage(int delta) async {
     if (_heroNavigating || !_heroController.hasClients) return;
-    final count = context.read<MovieProvider>().featured.length;
+    final profile = context.read<ProfileService>().current;
+    final count = profile.filter(context.read<MovieProvider>().featured).length;
     if (count < 2) return;
     final current = _heroController.page?.round() ?? _heroPageIndex;
     final next = (current + delta).clamp(0, count - 1);
@@ -205,7 +206,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (_heroFocusNode.hasFocus) return;
 
       final provider = context.read<MovieProvider>();
-      final movies = provider.featured;
+      final profile = context.watch<ProfileService>().current;
+    final movies = profile.filter(provider.featured);
       if (movies.length <= 1) return;
 
       final currentPage = _heroController.page?.round() ?? 0;
@@ -257,7 +259,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final canSyncTrakt = context.select((AuthService s) => s.isLoggedIn) &&
         context.select((SettingsService s) => s.syncWatchHistory);
     final provider = context.watch<MovieProvider>();
-    final continueWatchingList = library.continueWatching;
+    final continueWatchingList = profile.filter(library.continueWatching);
     final tvContinueWatching =
         continueWatchingList.where((m) => m.isTV).toList();
 
@@ -265,16 +267,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // the page itself must keep more rows alive in TV layout.
     final tvLayout = context.select((SettingsService s) => s.useTvLayout);
 
-    final topRated = personalize
+    final topRated = profile.filter(personalize
         ? library.personalize(provider.topRated, profile: profile)
-        : provider.topRated;
-    final trending = _pick(provider.trending, provider.popular);
-    final newReleases = provider.nowPlaying;
-    final popularTV = _pick(provider.popularTV, provider.trendingTV);
-    final trendingTV = _pick(provider.trendingTV, provider.popularTV);
-    final genreItems = provider.genreResults.isNotEmpty
+        : provider.topRated);
+    final trending = profile.filter(_pick(provider.trending, provider.popular));
+    final newReleases = profile.filter(provider.nowPlaying);
+    final popularTV = profile.filter(_pick(provider.popularTV, provider.trendingTV));
+    final trendingTV = profile.filter(_pick(provider.trendingTV, provider.popularTV));
+    final genreItems = profile.filter(provider.genreResults.isNotEmpty
         ? provider.genreResults
-        : _fallbackGenreMovies(provider);
+        : _fallbackGenreMovies(provider));
 
     return Scaffold(
       backgroundColor: AppColors.background,
