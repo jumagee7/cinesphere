@@ -66,8 +66,8 @@ class _TvKeyboardState extends State<TvKeyboard> {
     ['z', 'x', 'c', 'v', 'b', 'n', 'm'],
   ];
 
-  static const double _keyHeight = 42;
-  static const double _keyGap = 6;
+  static const double _keyHeight = 32;
+  static const double _keyGap = 4;
   static const double _keyRadius = 8;
 
   /// Keeps the D-pad inside the keyboard. Rising to the tab scope would let one
@@ -148,7 +148,7 @@ class _TvKeyboardState extends State<TvKeyboard> {
             child: SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final keyWidth = (constraints.maxWidth -
@@ -158,7 +158,7 @@ class _TvKeyboardState extends State<TvKeyboard> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         _buildHeader(),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 6),
                         _buildLetterRow(_digits, keyWidth, opensWithRing: true),
                         const SizedBox(height: _keyGap),
                         for (final row in _letterRows) ...[
@@ -192,7 +192,7 @@ class _TvKeyboardState extends State<TvKeyboard> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: AppTheme.cardTitle.copyWith(
-              fontSize: 16,
+              fontSize: 14,
               color: empty ? AppColors.onSurfaceVariant : AppColors.white,
             ),
           ),
@@ -201,7 +201,7 @@ class _TvKeyboardState extends State<TvKeyboard> {
         Text(
           'OK types · Back closes',
           style: AppTheme.metadata.copyWith(
-            fontSize: 11,
+            fontSize: 10,
             color: AppColors.onSurfaceVariant,
           ),
         ),
@@ -305,7 +305,7 @@ class _TvKeyboardState extends State<TvKeyboard> {
             maxLines: 1,
             overflow: TextOverflow.clip,
             style: AppTheme.cardTitle.copyWith(
-              fontSize: primary ? 14 : 15,
+              fontSize: primary ? 12 : 13,
               color: AppColors.white,
             ),
           ),
