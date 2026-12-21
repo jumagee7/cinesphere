@@ -40,40 +40,49 @@ class AudioTrackOption {
 
 class StreamSourceClassifier {
   static const _releaseMetadataKeys = {
-    'filename',
-    'file',
-    'label',
-    'quality',
-    'qualitylabel',
-    'release',
-    'releasegroup',
-    'releasename',
-    'riptype',
-    'source',
-    'sourcename',
-    'sourcetype',
-    'videosource',
+    'filename', 'file', 'label', 'quality', 'qualitylabel', 'release',
+    'releasegroup', 'releasename', 'riptype', 'source', 'sourcename',
+    'sourcetype', 'videosource', 'type', 'serverlabel', 'resolution',
+    'displayname', 'releaseinfo', 'videotype', 'videoquality', 'encode',
+    'format', 'tag', 'tags',
   };
 
+  // Match release tokens, not arbitrary occurrences of "ts" (common in URLs
+  // and provider IDs). Includes compact scene spellings: HDCAM, CAMRip, HDTS.
   static final _cameraCopyPattern = RegExp(
     r'(?:^|[^a-z0-9])(?:hd[\s._-]*cam(?:[\s._-]*rip)?|cam(?:[\s._-]*rip)?|hd[\s._-]*ts|telesync|tele[\s._-]*sync)(?:$|[^a-z0-9])',
     caseSensitive: false,
   );
 
   static bool isCameraCopy(Iterable<Map<String, dynamic>> metadata) {
-    for (final record in metadata) {
-      for (final entry in record.entries) {
-        final key = entry.key.toLowerCase().replaceAll(
-              RegExp(r'[^a-z0-9]'),
-              '',
-            );
-        final value = entry.value;
-        if (_releaseMetadataKeys.contains(key) &&
-            value is String &&
-            _cameraCopyPattern.hasMatch(value)) {
-          return true;
+    bool inspect(Object? value, {int depth = 0}) {
+      if (value == null || depth > 4) return false;
+      if (value is String) return _cameraCopyPattern.hasMatch(value);
+      if (value is Map) {
+        for (final entry in value.entries) {
+          final key = entry.key.toString().toLowerCase().replaceAll(
+                RegExp(r'[^a-z0-9]'), '',
+              );
+          if (_releaseMetadataKeys.contains(key) &&
+              inspect(entry.value, depth: depth + 1)) {
+            return true;
+          }
+          if (const {'data', 'stream', 'result', 'metadata', 'sources'}
+                  .contains(key) &&
+              inspect(entry.value, depth: depth + 1)) {
+            return true;
+          }
+        }
+      } else if (value is Iterable) {
+        for (final item in value) {
+          if (inspect(item, depth: depth + 1)) return true;
         }
       }
+      return false;
+    }
+
+    for (final record in metadata) {
+      if (inspect(record)) return true;
     }
     return false;
   }
