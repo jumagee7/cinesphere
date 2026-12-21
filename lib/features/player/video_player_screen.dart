@@ -446,8 +446,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   ];
 
   VideoQuality _quality = VideoQuality.auto; // user preference
-  // On TV we start lower and climb; on other devices the link type is set by
-  // the connectivity check that fires shortly after init.
+  // Connectivity establishes the non-TV starting ceiling shortly after init.
+  // TV Auto has its own explicit 1080p start target below.
   VideoQuality _linkQuality = VideoQuality.hd720; // ceiling from link type
   VideoQuality _servedQuality = VideoQuality.hd720; // variant served now
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
@@ -933,8 +933,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // the stall detector will react if playback actually breaks.
     // In native Auto HLS ABR mode, ExoPlayer adapts bitrate smoothly at
     // segment boundaries — do not tear down and recreate the controller.
-    // TV is excluded: it opens Auto at 720p and the throughput sampler earns
-    // the climb to 1080p, rather than jumping straight to the link ceiling.
+    // TV is excluded because it uses the proxy-controlled quality ladder and
+    // starts at its explicit 1080p target; the sampler handles later downgrades.
     if (_quality == VideoQuality.auto &&
         _isNetworkPlayback &&
         _supportsQualitySelection &&
