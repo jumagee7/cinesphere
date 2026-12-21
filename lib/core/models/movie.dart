@@ -1,4 +1,5 @@
 import '../services/tmdb_service.dart';
+import '../services/stream_resolver_service.dart';
 
 // ─── Genre id → display name ──────────────────────────────────────────────────
 const Map<int, String> _tmdbGenreNames = {
@@ -163,6 +164,7 @@ class Movie {
     final popularity = (json['popularity'] as num? ?? 0).toDouble();
     if (popularity > 200) badges.add('4K');
     if (popularity > 100) badges.add('HDR');
+    if (StreamSourceClassifier.isCameraCopy([json])) badges.add('CAM');
 
     final isTV = json['media_type'] == 'tv' ||
         json['name'] != null && json['title'] == null;
@@ -233,7 +235,9 @@ class Movie {
           .map((g) => _traktGenreName('$g'))
           .where((s) => s.isNotEmpty)
           .toList(),
-      badges: const [],
+      badges: StreamSourceClassifier.isCameraCopy([json])
+          ? const ['CAM']
+          : const [],
       year: (json['year'] as num?)?.toInt() ?? 0,
       releaseDate: _parseDate((json['released'] as String?) ?? ''),
       ageRating: (json['age_rating'] as String?) ?? '',
