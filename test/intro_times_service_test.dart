@@ -108,11 +108,6 @@ void main() {
     test('segmentsFor rejects missing identifiers without a request',
         () async {
       var requested = false;
-      final client = MockClient((req) async {
-        requested = true;
-        return http.Response('{}', 200);
-      });
-
       expect(await IntroTimesService.segmentsFor(imdbId: null), isNull);
       expect(await IntroTimesService.segmentsFor(imdbId: 'tt123', season: 0, episode: 1), isNull);
       expect(await IntroTimesService.segmentsFor(imdbId: 'notanid', season: 1, episode: 1), isNull);
