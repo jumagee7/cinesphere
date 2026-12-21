@@ -143,7 +143,16 @@ class Movie {
         ageRating = cert ?? '';
       }
     }
-    if (ageRating.isEmpty) ageRating = 'PG-13';
+    // Missing certifications stay unknown. Guessing PG-13 (or PG) makes
+    // profile controls unreliable and can incorrectly expose restricted titles.
+    if (ageRating.isEmpty && json['content_ratings'] is Map) {
+      final ratings = json['content_ratings']['results'] as List?;
+      final us = ratings?.firstWhere(
+        (r) => r is Map && r['iso_3166_1'] == 'US',
+        orElse: () => null,
+      );
+      if (us is Map) ageRating = (us['rating'] as String?)?.trim() ?? '';
+    }
 
     // IMDB id (from external_ids sub-response)
     final imdbId = json['imdb_id'] as String? ??
