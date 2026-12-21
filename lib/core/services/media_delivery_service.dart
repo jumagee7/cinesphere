@@ -898,6 +898,12 @@ class MediaDeliveryService extends ChangeNotifier {
       }
     } finally {
       _activeIds.remove(id);
+      // Completed files have a persisted final path and no staging folder.
+      // Keep the captured target for paused/failed downloads and for a delete
+      // that removed the queue row while this task was still shutting down.
+      if (_byId(id)?.isComplete == true) {
+        _downloadStorageTargets.remove(id);
+      }
       _pump();
       notifyListeners();
     }
