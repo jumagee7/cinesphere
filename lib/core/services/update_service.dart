@@ -58,6 +58,11 @@ class UpdateService {
       );
     }
 
+    // Android must only be prompted when an installable APK asset was found.
+    // A generic releases-page fallback sends users to GitHub instead of showing
+    // the in-app Download action.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) return null;
+
     final mainVersion = await _mainVersion(timeout);
     if (mainVersion == null || !isNewer(mainVersion, current)) return null;
     return AppUpdate(
@@ -182,9 +187,9 @@ class UpdateService {
         Uri.parse(_releasesList),
         headers: const {'Accept': 'application/vnd.github+json'},
       ).timeout(timeout);
-      if (res.statusCode != 200) return null;
+      if (res.statusCode != 200) return _latestReleaseFallback(timeout, abis);
       final list = jsonDecode(res.body);
-      if (list is! List) return null;
+      if (list is! List) return _latestReleaseFallback(timeout, abis);
 
       (String, String, String)? best;
       var bestVersion = '';
@@ -204,7 +209,32 @@ class UpdateService {
           bestVersion = version;
         }
       }
-      return best;
+      return best ?? await _latestReleaseFallback(timeout, abis);
+    } catch (_) {
+      return _latestReleaseFallback(timeout, abis);
+    }
+  }
+
+  /// Retry through GitHub's latest-release endpoint if release listing fails.
+  /// Only a direct APK asset is accepted; Android never falls back to a web page.
+  static Future<(String, String, String)?> _latestReleaseFallback(
+    Duration timeout,
+    List<String> abis,
+  ) async {
+    try {
+      final res = await http.get(
+        Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
+        headers: const {'Accept': 'application/vnd.github+json'},
+      ).timeout(timeout);
+      if (res.statusCode != 200) return null;
+      final entry = jsonDecode(res.body);
+      if (entry is! Map || entry['draft'] == true || entry['prerelease'] == true) {
+        return null;
+      }
+      final apk = _bestApkUrl(entry['assets'] as List?, abis);
+      final tag = (entry['tag_name'] as String? ?? '').trim();
+      if (apk == null || tag.isEmpty) return null;
+      return (_cleanVersion(tag), (entry['body'] as String? ?? '').trim(), apk);
     } catch (_) {
       return null;
     }
@@ -271,6 +301,10 @@ class UpdateService {
       return null;
     }
   }
+
+  /// Recognises direct APK links even when a query string is present.
+  static bool isDirectApkUrl(String value) =>
+      Uri.tryParse(value)?.path.toLowerCase().endsWith('.apk') ?? false;
 
   static String _cleanVersion(String raw) =>
       raw.trim().replaceFirst(RegExp(r'^[vV]'), '').split('+').first;
