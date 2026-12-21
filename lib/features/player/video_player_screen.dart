@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:isolate';
 import 'dart:ui' show FontFeature, FrameTiming, ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -41,6 +40,22 @@ import '../../core/utils/file_player_helper_native.dart'
 import '../../core/utils/web_fullscreen_stub.dart'
     if (dart.library.js_interop) '../../core/utils/web_fullscreen_web.dart'
     as web_fullscreen;
+
+/// Parses subtitle text on a worker isolate. This callback must remain top-level:
+/// passing an instance-method closure here can capture the player State (and
+/// its Timer/controllers), which are not sendable across isolate boundaries.
+Future<List<sub_pkg.Subtitle>> _parseSubtitleContent(
+  ({String content, sub_pkg.SubtitleType type}) input,
+) async {
+  final controller = sub_pkg.SubtitleController(
+    provider: sub_pkg.SubtitleProvider.fromString(
+      data: input.content,
+      type: input.type,
+    ),
+  );
+  await controller.initial();
+  return controller.subtitles;
+}
 
 typedef _PlaybackProgress = ({
   Duration position,
@@ -3461,18 +3476,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         // Parsing thousands of cues with regexes on the UI isolate freezes the
         // whole app for seconds on TV boxes — run it on a worker isolate and
         // keep only the sorted cue list (plain sendable data).
-        final content = loaded.content;
         final type = loaded.type;
-        final cues = await Isolate.run(() async {
-          final ctrl = sub_pkg.SubtitleController(
-            provider: sub_pkg.SubtitleProvider.fromString(
-              data: content,
-              type: type,
-            ),
-          );
-          await ctrl.initial();
-          return ctrl.subtitles;
-        });
+        // Use a top-level callback with an explicit sendable payload. Never
+        // pass a closure created in this State method to compute/Isolate.run.
+        final cues = await compute(
+          _parseSubtitleContent,
+          (content: loaded.content, type: type),
+          debugLabel: 'subtitle-parser',
+        );
         if (!mounted || seq != _subtitleLoadSeq) return;
 
         if (cues.isNotEmpty) {
