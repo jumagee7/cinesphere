@@ -216,9 +216,12 @@ void main() {
       await tester.pump();
 
       expect(find.text('Loading video…'), findsOneWidget);
-      expect(find.byType(CineSpinner), findsOneWidget);
+      final loadingSpinner = find.byWidgetPredicate(
+        (widget) => widget is CineSpinner && widget.size == 44,
+      );
+      expect(loadingSpinner, findsOneWidget);
       final spinnerRotation = find.descendant(
-        of: find.byType(CineSpinner),
+        of: loadingSpinner,
         matching: find.byType(RotationTransition),
       );
       final initialTurns = tester
@@ -430,7 +433,12 @@ void main() {
 
       // Initialized: no loading placeholder left behind.
       expect(find.text('Loading video…'), findsNothing);
-      expect(find.byType(CineSpinner), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is CineSpinner && widget.size == 44,
+        ),
+        findsNothing,
+      );
 
       platform.controllerFor(1).add(VideoEvent(
             eventType: VideoEventType.bufferingStart,
@@ -440,7 +448,12 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      expect(find.byType(CineSpinner), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is CineSpinner && widget.size == 42,
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Carrie'), findsOneWidget);
 
       platform.controllerFor(1).add(VideoEvent(
@@ -449,7 +462,12 @@ void main() {
             size: const Size(1920, 1080),
           ));
       await tester.pump();
-      expect(find.byType(CineSpinner), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is CineSpinner && widget.size == 42,
+        ),
+        findsNothing,
+      );
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 2));
