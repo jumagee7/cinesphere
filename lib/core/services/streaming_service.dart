@@ -8,6 +8,7 @@ import 'diagnostic_service.dart';
 import 'js_scraper_bridge.dart';
 import 'settings_service.dart';
 import 'stream_resolver_service.dart';
+import 'camera_copy_status_service.dart';
 import 'tmdb_service.dart';
 import 'vixsrc_resolver_service.dart';
 
@@ -39,7 +40,11 @@ class StreamingService {
     bool useCache,
     String key,
     ResolvedStream stream,
+    int tmdbId,
   ) {
+    if (stream.isCameraCopy && tmdbId > 0) {
+      CameraCopyStatusService.instance.markCameraCopy(tmdbId);
+    }
     if (useCache) {
       _cache[key] = _CachedResolution(
         stream,
@@ -132,7 +137,7 @@ class StreamingService {
       );
       if (directStream != null && _isUsableStream(directStream, excludeUrls)) {
         _dlog('Stream resolved by fastest direct resolver');
-        return _remember(useCache, cacheKey, directStream);
+        return _remember(useCache, cacheKey, directStream, tmdbId);
       }
     } else {
       final bingeStream = await resolveBingeApi();
@@ -144,7 +149,7 @@ class StreamingService {
       final directStream = await resolveVixSrc();
       if (directStream != null && _isUsableStream(directStream, excludeUrls)) {
         _dlog('Stream resolved via VixSrc direct resolver');
-        return _remember(useCache, cacheKey, directStream);
+        return _remember(useCache, cacheKey, directStream, tmdbId);
       }
     }
 
@@ -178,7 +183,7 @@ class StreamingService {
     if (stream != null && stream.url.isNotEmpty) {
       _dlog('⚡ Stream resolved via WebView interceptor: ${stream.url}',
           level: LogLevel.success);
-      return _remember(useCache, cacheKey, stream);
+      return _remember(useCache, cacheKey, stream, tmdbId);
     }
 
     // 4. JS Scraper fallback — used when WebView finds nothing (web platform,
@@ -195,7 +200,7 @@ class StreamingService {
         if (s.url.isNotEmpty && !excludeUrls.contains(s.url)) {
           _dlog('⚡ Stream resolved via JS Scraper fallback: ${s.url}',
               level: LogLevel.success);
-          return _remember(useCache, cacheKey, s);
+          return _remember(useCache, cacheKey, s, tmdbId);
         }
       }
     } catch (e) {
