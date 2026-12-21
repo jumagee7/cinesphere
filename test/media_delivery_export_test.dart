@@ -97,6 +97,7 @@ void main() {
       expect(call.arguments, {
         'sourcePath': source.path,
         'fileName': 'Export test.mp4',
+        'subfolders': <String>[],
       });
       methodCalls++;
       return 'content://downloads/exported.mp4';
