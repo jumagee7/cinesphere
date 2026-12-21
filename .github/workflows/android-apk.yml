@@ -11,6 +11,7 @@ on:
         default: false
   push:
     branches:
+      - main
       - apk-build
     tags:
       - 'v*'
