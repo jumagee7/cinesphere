@@ -1,9 +1,6 @@
 /* Vyro download links.
- *
- * Primary source: ./latest.json — a same-origin file updated on every
- * release, so no CORS or GitHub API rate limits. Fallback: the GitHub API
- * (asset names embed the version, so /releases/latest/download/ can't be
- * used directly).
+ * Prefer the same-origin release manifest. The API fallback also resolves
+ * direct APK asset URLs; the page never links visitors to a repository page.
  */
 (function () {
   'use strict';
@@ -47,7 +44,7 @@
     });
     if (anyMissing && versionNote) {
       versionNote.textContent =
-        'Some downloads unavailable — grab the APKs from the releases page.';
+        'Some downloads are temporarily unavailable. Please try again shortly.';
     }
     return anyMissing;
   }
@@ -60,18 +57,18 @@
 
   function applyManifest(manifest) {
     var assets = manifest.assets || {};
-    wire(links.tvArm64, assets['armeabi-v7a']);
+    wire(links.tvArm64, assets['arm64-v8a']);
     wire(links.mobileArm64, assets['arm64-v8a']);
-    wire(links.tvV7a, assets['arm64-v8a']);
+    wire(links.tvV7a, assets['armeabi-v7a']);
     wire(links.mobileV7a, assets['armeabi-v7a']);
     showVersion('Latest release: ' + (manifest.tag || 'latest'));
   }
 
   function applyRelease(release) {
     var assets = release.assets || [];
-    wire(links.tvArm64, assetFor(assets, 'armeabi-v7a'));
+    wire(links.tvArm64, assetFor(assets, 'arm64-v8a'));
     wire(links.mobileArm64, assetFor(assets, 'arm64-v8a'));
-    wire(links.tvV7a, assetFor(assets, 'arm64-v8a'));
+    wire(links.tvV7a, assetFor(assets, 'armeabi-v7a'));
     wire(links.mobileV7a, assetFor(assets, 'armeabi-v7a'));
     showVersion('Latest release: ' + release.tag_name);
   }
@@ -80,7 +77,7 @@
     markUnavailable();
     if (versionNote) {
       versionNote.textContent =
-        'Could not reach GitHub — grab the APK from the releases page instead.';
+        'The latest download information is temporarily unavailable. Please try again shortly.';
     }
   }
 
