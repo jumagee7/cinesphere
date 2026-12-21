@@ -455,6 +455,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   DateTime? _lastQualitySampleAt;
   DateTime? _bufferingSince;
   DateTime _qualityGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _seekQualityGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastQualitySwitch = DateTime.fromMillisecondsSinceEpoch(0);
   int _slowSamples = 0;
   int _fastSamples = 0;
@@ -566,12 +567,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   VideoQuality get _proxyQualityTarget =>
       _usesNativeVideoTrackSelection ? VideoQuality.auto : _servedQuality;
 
-  /// The concrete rung Auto playback starts on. TV boxes open at 720p — their
-  /// decoders are the least consistent — and the throughput sampler promotes
-  /// toward 1080p once the link proves it can sustain the rung. Phones follow
-  /// the connectivity ceiling directly.
+  /// Auto starts at 1080p on TV as it does on Android phones. The adaptive
+  /// sampler can still step down after sustained, genuine network pressure.
   VideoQuality get _autoStartQuality =>
-      _tvLayout ? VideoQuality.hd720 : _linkQuality;
+      _tvLayout ? VideoQuality.fullHd1080 : _linkQuality;
 
   /// True when current playback is served from local offline storage or downloaded media.
   bool get _isCurrentSourceOffline =>
@@ -946,6 +945,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
+  /// A seek causes temporary buffering and an atypical throughput sample.
+  /// Treat it as a position change, not evidence of a weak connection.
+  void _suppressQualityForSeek() {
+    final until = DateTime.now().add(const Duration(seconds: 12));
+    if (until.isAfter(_seekQualityGraceUntil)) _seekQualityGraceUntil = until;
+    if (until.isAfter(_qualityGraceUntil)) _qualityGraceUntil = until;
+    _slowSamples = 0;
+    _fastSamples = 0;
+    _bufferingSince = null;
+    // Discard bytes accumulated before/during the seek. The next sample must
+    // represent steady playback at the new position.
+    StreamProxyService.instance.takeRelayedBytes();
+    _lastQualitySampleAt = DateTime.now();
+  }
+
   void _startQualitySampling() {
     _qualitySampleTimer?.cancel();
     if (!_supportsQualitySelection) return;
@@ -982,7 +996,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _isSwitchingStream) {
       return;
     }
-    if (_isScrubbing || now.isBefore(_qualityGraceUntil) || elapsedSec < 1) {
+    if (_isScrubbing ||
+        now.isBefore(_seekQualityGraceUntil) ||
+        now.isBefore(_qualityGraceUntil) ||
+        elapsedSec < 1) {
       return;
     }
 
@@ -1043,7 +1060,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _controllerReplacementInProgress ||
         _swappingSource ||
         _isSwitchingStream ||
-        now.isBefore(_qualityGraceUntil)) {
+        now.isBefore(_qualityGraceUntil) ||
+        now.isBefore(_seekQualityGraceUntil)) {
       _bufferingSince = null;
       return;
     }
@@ -1592,8 +1610,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _wantsPlayback = false;
         await c.pause();
       case 'rewind':
+        _suppressQualityForSeek();
         await c.seekTo(_clampSeek(c.value.position - _theme.skipStep));
       case 'forward':
+        _suppressQualityForSeek();
         await c.seekTo(_clampSeek(c.value.position + _theme.skipStep));
     }
     _syncPipState();
@@ -3094,12 +3114,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final clamped = target < Duration.zero
         ? Duration.zero
         : (target > c.value.duration ? c.value.duration : target);
+    _suppressQualityForSeek();
     c.seekTo(clamped);
     _persistProgress(c);
     _showControls();
   }
 
   void _seekTo(Duration position) {
+    _suppressQualityForSeek();
     _controller?.seekTo(position);
     _persistProgress(_controller);
     _showControls();
@@ -3138,6 +3160,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _skipIntro() {
     HapticFeedback.selectionClick();
+    _suppressQualityForSeek();
     final introEnd = _introSegments?.intro?.endMs;
     final durationMs = _controller?.value.duration.inMilliseconds ?? 0;
     final safeEnd =
