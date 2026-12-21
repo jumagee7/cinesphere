@@ -1023,10 +1023,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
 
     int bytesPerSec;
-    if (StreamProxyService.instance.isRunning) {
-      if (relayed <= 0) return; // buffered ahead; no fresh evidence
+    if (StreamProxyService.instance.isRunning && relayed > 0) {
       bytesPerSec = (relayed / elapsedSec).round();
     } else {
+      // A zero proxy-byte sample can mean the proxy is serving its existing
+      // buffer, not that the connection is slow. Use the device network
+      // counter in that case so Auto can detect recovery while buffered media
+      // is being consumed and avoid getting stuck at a downgraded rung.
       bytesPerSec = await PlatformMediaChannel.getNetworkSpeed();
       if (!mounted || bytesPerSec <= 0) return;
     }
