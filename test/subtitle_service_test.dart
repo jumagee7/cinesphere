@@ -147,6 +147,44 @@ void main() {
       );
     });
 
+    test('retries season-zero specials as season one when no S00 tracks exist', () async {
+      final requestedUris = <String>[];
+      final client = MockClient((req) async {
+        requestedUris.add(req.url.toString());
+        if (req.url.path.contains(':0:1.json')) {
+          return http.Response(jsonEncode({'subtitles': []}), 200);
+        }
+        return http.Response(
+          jsonEncode({
+            'subtitles': [
+              {
+                'id': 's1',
+                'url': 'https://subs5.strem.io/en/file/s1',
+                'lang': 'eng',
+                'SubEncoding': 'UTF-8',
+                'subtitleFileName': 'Special.srt',
+              }
+            ],
+          }),
+          200,
+        );
+      });
+
+      final tracks = await SubtitleService.fetchExternalSubtitles(
+        imdbId: 'tt0903747',
+        isTV: true,
+        season: 0,
+        episode: 1,
+        client: client,
+      );
+
+      expect(requestedUris, [
+        'https://opensubtitles-v3.strem.io/subtitles/series/tt0903747:0:1.json',
+        'https://opensubtitles-v3.strem.io/subtitles/series/tt0903747:1:1.json',
+      ]);
+      expect(tracks, hasLength(1));
+      expect(tracks.first.language, 'eng');
+    });
     test('fetchExternalSubtitles queries series episode URL cleanly', () async {
       late Uri requestedUri;
       final client = MockClient((req) async {
