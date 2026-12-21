@@ -1295,6 +1295,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           (visible: true, kind: _GestureKind.volume, value: clamped);
     }
     if ((clamped - _volume).abs() < 0.005 && _muted == (clamped == 0)) return;
+    // A hardware volume-up event must also unmute the video controller.
+    // Updating only the UI/player state leaves the controller at zero volume
+    // when playback originally started muted.
     if (_controlsVisible) {
       setState(() {
         _volume = clamped;
@@ -1304,6 +1307,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _volume = clamped;
       _muted = clamped == 0;
     }
+    _applyControllerVolume();
   }
 
   /// Pushes [_volume]/[_muted] to the stream. In device mode the stream stays
