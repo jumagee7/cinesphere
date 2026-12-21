@@ -15,6 +15,7 @@ import '../../core/services/profile_service.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/device_form.dart';
 import '../../core/models/movie.dart';
+import '../../core/models/profile.dart';
 import '../../core/providers/movie_provider.dart' show MovieProvider, LoadState;
 import '../../shared/widgets/app_widgets.dart';
 import '../../shared/widgets/cine_artwork.dart';
