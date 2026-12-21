@@ -284,25 +284,14 @@ class LandscapeCard extends StatelessWidget {
                     // Camera-copy warning is not hidden by the optional badge setting.
                     if (show.badges.any((b) => b.toUpperCase() == 'CAM'))
                       Positioned(
-                      top: 8,
-                      left: 8,
-                      child: TechBadge(
-                        label: 'CAM',
-                        bgColor: Color(0xFF7F1D1D),
-                        textColor: Color(0xFFFFD6D6),
+                        top: 8,
+                        left: 8,
+                        child: TechBadge(
+                          label: 'CAM',
+                          bgColor: const Color(0xFF7F1D1D),
+                          textColor: const Color(0xFFFFD6D6),
+                        ),
                       ),
-                    ),
-                    // Camera-copy warning is not hidden by the optional badge setting.
-                    if (movie.badges.any((b) => b.toUpperCase() == 'CAM'))
-                      Positioned(
-                      top: 8,
-                      left: 8,
-                      child: TechBadge(
-                        label: 'CAM',
-                        bgColor: Color(0xFF7F1D1D),
-                        textColor: Color(0xFFFFD6D6),
-                      ),
-                    ),
                     // Play button
                     Positioned.fill(
                       child: Center(
@@ -474,6 +463,17 @@ class LandscapeCardFromMovie extends StatelessWidget {
                         ),
                       ),
                     ),
+                    // Camera-copy warning is not hidden by the optional badge setting.
+                    if (movie.badges.any((b) => b.toUpperCase() == 'CAM'))
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: TechBadge(
+                          label: 'CAM',
+                          bgColor: const Color(0xFF7F1D1D),
+                          textColor: const Color(0xFFFFD6D6),
+                        ),
+                      ),
                     // Play button
                     Positioned.fill(
                       child: Center(
