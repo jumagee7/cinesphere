@@ -160,7 +160,7 @@ class Profile {
     final isSafeForKids =
         movie.isTV ? tvSafe.contains(rating) : movieSafe.contains(rating);
 
-    if (isKidsUltra) {
+    if (isKids && isKidsUltra) {
       const childGenres = {'animation', 'family', 'kids', 'children'};
       if (!genres.any(childGenres.contains) || !isVerifiedKidsRating) {
         return false;
@@ -170,7 +170,14 @@ class Profile {
       if (!isSafeForKids) return false;
     } else if (maxMaturity != null && maxMaturity!.isNotEmpty) {
       final capIdx = maturityLadder.indexOf(maxMaturity!.toUpperCase());
-      final movieIdx = maturityLadder.indexOf(rating);
+      final normalizedRating = switch (rating) {
+        'TV-Y' || 'TV-Y7' || 'TV-G' => 'G',
+        'TV-PG' => 'PG',
+        'TV-14' => 'PG-13',
+        'TV-MA' => 'R',
+        _ => rating,
+      };
+      final movieIdx = maturityLadder.indexOf(normalizedRating);
       if (capIdx >= 0 && movieIdx >= 0 && movieIdx > capIdx) return false;
     }
     return true;
