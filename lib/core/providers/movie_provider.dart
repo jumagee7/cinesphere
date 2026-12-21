@@ -224,7 +224,7 @@ class MovieProvider extends ChangeNotifier {
   /// Standard Kids accepts US G/PG and TV-Y through TV-PG; Kids Ultra also
   /// limits discovery to Animation and Family genres.
   Future<void> loadKidsHome({bool ultra = false}) async {
-    if (isOffline || homeState == LoadState.loading) return;
+    if (homeState == LoadState.loading) return;
     homeState = LoadState.loading;
     homeError = null;
     notifyListeners();
