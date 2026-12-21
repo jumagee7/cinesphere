@@ -338,6 +338,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Timer? _scrobbleTimer;
   DateTime? _lastLocalProgressPersistAt;
   bool _traktStopSent = false;
+  bool _traktScrobbleInFlight = false;
   DateTime? _lastTraktScrobbleAt;
   double _lastTraktScrobbleProgress = -1;
   bool _traktExitSyncScheduled = false;
@@ -2762,11 +2763,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final lib =
           _libraryService ?? (mounted ? context.read<LibraryService>() : null);
       if (progress >= LibraryService.watchedThreshold) {
-        lib?.markWatched(
-          target,
-          season: _seasonNumber,
-          episode: _episodeNumber,
-        );
+        final alreadyWatched = lib?.isWatched(
+              target,
+              season: _seasonNumber,
+              episode: _episodeNumber,
+            ) ??
+            false;
+        if (!alreadyWatched) {
+          lib?.markWatched(
+            target,
+            season: _seasonNumber,
+            episode: _episodeNumber,
+          );
+        }
       } else {
         lib?.updateWatchProgress(target, progress);
       }
@@ -2795,12 +2804,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<void> _scrobble(double progress) async {
-    if (!mounted) return;
+    if (!mounted || _traktScrobbleInFlight) return;
     final targetMovie = _progressTarget;
     if (targetMovie == null) return;
     // Local library/download progress is persisted by _persistProgress().
     // Keeping this method Trakt-only avoids duplicate local writes every tick.
-    await _sendTraktProgress(targetMovie, progress);
+    // Never let a slow Trakt request overlap the next 10-second heartbeat.
+    _traktScrobbleInFlight = true;
+    try {
+      await _sendTraktProgress(targetMovie, progress);
+    } finally {
+      _traktScrobbleInFlight = false;
+    }
   }
 
   Future<void> _sendTraktProgress(
