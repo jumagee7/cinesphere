@@ -322,13 +322,94 @@ class SubtitleService {
     http.Client? client,
   }) async {
     // Ignore malformed metadata IDs. Some catalog entries carry an empty or
-    // non-IMDb external ID; in that case resolve the IMDb ID from TMDB instead
-    // of abandoning subtitle discovery.
+    // non-IMDb external ID; resolve the IMDb ID from TMDB instead.
     var resolvedImdb = imdbId?.trim();
+    if (resolvedImdb == null || !RegExp(r'^tt[0-9]+$').hasMatch(resolvedImdb)) {
+      resolvedImdb =
+          tmdbId > 0 ? await TmdbService.getImdbId(tmdbId, isTV: isTV) : null;
+    }
     if (resolvedImdb == null ||
-        !RegExp(r'^tt\\d+
-  }
+        !RegExp(r'^tt[0-9]+$').hasMatch(resolvedImdb)) {
+      DiagnosticService.instance.warning(
+        'Subtitles',
+        'Subtitle lookup skipped: no valid IMDb ID (TMDB ID: $tmdbId)',
+      );
+      return const [];
+    }
 
+    final ownsClient = client == null;
+    final httpClient = client ?? http.Client();
+    try {
+      // Some specials are indexed as S01E## even when the catalogue labels
+      // them S00E##. Retry S00 as S01 only when the exact lookup is empty.
+      final seasons = isTV
+          ? <int>{season ?? 1, if ((season ?? 1) == 0) 1}.toList()
+          : <int>[];
+      final endpoints = isTV
+          ? seasons
+              .map((s) => Uri.parse(
+                    '$_openSubtitlesBase/subtitles/series/$resolvedImdb:$s:${episode ?? 1}.json',
+                  ))
+              .toList()
+          : [
+              Uri.parse('$_openSubtitlesBase/subtitles/movie/$resolvedImdb.json')
+            ];
+
+      for (final endpoint in endpoints) {
+        final res = await httpClient.get(
+          endpoint,
+          headers: const {
+            'User-Agent': _userAgent,
+            'Accept': 'application/json',
+          },
+        ).timeout(const Duration(seconds: 10));
+
+        if (res.statusCode != 200) {
+          DiagnosticService.instance.warning(
+            'Subtitles',
+            'OpenSubtitles returned HTTP ${res.statusCode} for $endpoint',
+          );
+          continue;
+        }
+
+        List<SubtitleTrack> tracks;
+        try {
+          tracks = parseOpenSubtitlesJson(
+            res.body,
+            preferredLanguage: preferredLanguage,
+          );
+        } catch (e) {
+          DiagnosticService.instance.warning(
+            'Subtitles',
+            'Could not parse OpenSubtitles response for $endpoint: $e',
+          );
+          continue;
+        }
+
+        if (tracks.isNotEmpty) {
+          DiagnosticService.instance.info(
+            'Subtitles',
+            'OpenSubtitles returned ${tracks.length} usable tracks for $endpoint',
+          );
+          return tracks;
+        }
+      }
+
+      DiagnosticService.instance.warning(
+        'Subtitles',
+        'No subtitle tracks returned for $resolvedImdb',
+      );
+      return const [];
+    } catch (e) {
+      DiagnosticService.instance.warning(
+        'Subtitles',
+        'OpenSubtitles lookup failed: $e',
+      );
+      return const [];
+    } finally {
+      if (ownsClient) httpClient.close();
+    }
+  }
   /// Parses an OpenSubtitles v3 JSON response into prioritized [SubtitleTrack]s.
   static List<SubtitleTrack> parseOpenSubtitlesJson(
     String body, {
