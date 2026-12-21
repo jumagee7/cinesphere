@@ -11,6 +11,23 @@ import 'package:cinesphere/core/services/settings_service.dart';
 import 'package:cinesphere/core/theme/screen_metrics.dart';
 
 void main() {
+  const wakelockChannel =
+      'dev.flutter.pigeon.wakelock_plus_platform_interface.WakelockPlusApi.toggle';
+
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler(
+      wakelockChannel,
+      (message) async =>
+          const StandardMessageCodec().encodeMessage(<Object?>[null]),
+    );
+  });
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler(wakelockChannel, null);
+  });
+
   group('detectDeviceForm', () {
     test('a phone is a phone', () {
       expect(detectDeviceForm(const Size(360, 800), 3), DeviceForm.phone);
