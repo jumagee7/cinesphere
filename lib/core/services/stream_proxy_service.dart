@@ -133,6 +133,15 @@ class StreamProxyService {
 
   bool get isRunning => _server != null;
   bool get isLocalMode => _localEntryFile != null;
+
+  /// Exact variant heights discovered in the active HLS master playlist.
+  /// Empty until the proxy has parsed the current stream manifest.
+  List<int> get availableResolutions => _knownVariants
+      .map((variant) => variant.height)
+      .where((height) => height > 0)
+      .toSet()
+      .toList()
+    ..sort((a, b) => b.compareTo(a));
   Duration get slowRequestThreshold => _slowRequestThreshold;
   ProxyRequestStats get requestStats => ProxyRequestStats(
         totalRequests: _requestCount,
