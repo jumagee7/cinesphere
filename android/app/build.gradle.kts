@@ -21,9 +21,7 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.majumaink.cinesphere"
-    // permission_handler_android currently requires Android API 37 at compile time.
-    // This does not change targetSdk or runtime behavior.
-    compileSdk = 37
+    compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
