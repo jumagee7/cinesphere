@@ -421,6 +421,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ].map((l) => DropdownMenuItem(value: l, child: Text(l))).toList(),
           onChanged: (v) => s.setSubtitleLanguage(v!),
         ),
+        _SliderTile(
+          icon: Icons.sync_alt_rounded,
+          title: 'Subtitle Delay',
+          subtitle: '${(s.subtitleDelayMs / 1000).toStringAsFixed(1)}s • Negative = earlier, positive = later',
+          value: s.subtitleDelayMs / 1000.0,
+          min: -10,
+          max: 10,
+          divisions: 40,
+          onChanged: (v) => s.setSubtitleDelayMs((v * 1000).round()),
+        ),
         _DropdownTile<SubtitleSize>(
           icon: Icons.format_size_rounded,
           title: 'Subtitle Size',
