@@ -2891,31 +2891,50 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     try {
       if (isWatchedProgress) {
         if (!_traktStopSent) {
-          _traktStopSent = true;
-          _lastTraktScrobbleAt = now;
-          _lastTraktScrobbleProgress = progress;
-          await TraktService.scrobbleStop(
+          final accepted = await TraktService.scrobbleStop(
             token,
-            title: widget.movie.title,
-            imdbId: widget.movie.imdbId,
-            tmdbId: widget.movie.tmdbId,
+            title: targetMovie.title,
+            imdbId: targetMovie.imdbId,
+            tmdbId: targetMovie.tmdbId,
             season: season,
             episode: episode,
             progress: (progress * 100).clamp(80.0, 100.0),
           );
+          if (!accepted) {
+            diagnostics.DiagnosticService.instance.error(
+              'Trakt',
+              'Trakt rejected the completion scrobble for "${targetMovie.title}".',
+            );
+            return;
+          }
+          // Only suppress future stop calls after Trakt confirms acceptance.
+          _traktStopSent = true;
+          _lastTraktScrobbleAt = DateTime.now();
+          _lastTraktScrobbleProgress = progress;
+          diagnostics.DiagnosticService.instance.success(
+            'Trakt',
+            'Completion scrobble accepted for "${targetMovie.title}".',
+          );
         }
       } else {
-        _lastTraktScrobbleAt = now;
-        _lastTraktScrobbleProgress = progress;
-        await TraktService.pausePlayback(
+        final accepted = await TraktService.pausePlayback(
           token,
-          title: widget.movie.title,
-          imdbId: widget.movie.imdbId,
-          tmdbId: widget.movie.tmdbId,
+          title: targetMovie.title,
+          imdbId: targetMovie.imdbId,
+          tmdbId: targetMovie.tmdbId,
           season: season,
           episode: episode,
           progress: (progress * 100).clamp(0.0, 99.9),
         );
+        if (!accepted) {
+          diagnostics.DiagnosticService.instance.warning(
+            'Trakt',
+            'Progress checkpoint was not accepted for "${targetMovie.title}".',
+          );
+          return;
+        }
+        _lastTraktScrobbleAt = DateTime.now();
+        _lastTraktScrobbleProgress = progress;
       }
       if (refreshOnComplete &&
           !_traktExitSyncScheduled &&
@@ -2923,8 +2942,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _traktExitSyncScheduled = true;
         await _libraryService?.syncFromTrakt(token, history: true);
       }
-    } catch (_) {
-      // Scrobbling is best-effort.
+    } catch (error, stackTrace) {
+      diagnostics.DiagnosticService.instance.error(
+        'Trakt',
+        'Scrobble request failed for "${targetMovie.title}".',
+        error,
+        stackTrace,
+      );
     }
   }
 
