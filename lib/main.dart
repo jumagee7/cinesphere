@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -32,6 +33,20 @@ void main() async {
   // The fullscreen player opts into immersive mode only while it is active.
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   MediaKit.ensureInitialized();
+
+  // Google Cast discovery is independent of the authenticated Cinesphere LAN
+  // handoff service initialized below.
+  try {
+    GoogleCastContext.instance.setSharedInstanceWithOptions(
+      GoogleCastOptionsAndroid(
+        appId: GoogleCastDiscoveryCriteria.kDefaultApplicationId,
+        stopCastingOnAppTerminated: false,
+      ),
+    );
+    GoogleCastDiscoveryManager.instance.startDiscovery();
+  } catch (error) {
+    debugPrint('[GoogleCast] Initialization failed: $error');
+  }
 
   // Initialize diagnostic telemetry hub early
   await DiagnosticService.instance.initialize();
