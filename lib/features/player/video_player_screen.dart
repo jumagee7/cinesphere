@@ -3539,7 +3539,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           setState(() {
             _subtitleCues = cues;
             _selectedSubtitleTrack = track;
-            _setCurrentSubtitleText('');
+            // Apply the cue at the current playback position immediately.
+            // This avoids waiting for the next subtitle-sync tick when a track
+            // finishes loading after playback has already started.
+            final position = _controller?.value.position ?? Duration.zero;
+            final currentCue = _subtitleCueAt(position);
+            final rawText = currentCue?.data ?? '';
+            final initialText = rawText
+                .replaceAll(RegExp(r'<[^>]*>'), '')
+                .replaceAll('&nbsp;', ' ')
+                .trim();
+            _setCurrentSubtitleText(initialText);
           });
           _subtitleSheetVersion.value++;
           diagnostics.DiagnosticService.instance.success(
@@ -5849,12 +5859,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           return IgnorePointer(
             child: Center(
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 6,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.82),
+                  // Restore the original black caption surface, but keep it
+                  // strongly transparent so the video remains visible.
+                  color: Colors.black.withValues(alpha: 0.35),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
@@ -5866,11 +5875,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     fontWeight: FontWeight.w600,
                     height: 1.3,
                     shadows: const [
-                      Shadow(
-                        color: Colors.black,
-                        blurRadius: 4,
-                        offset: Offset(1, 1),
-                      ),
+                      Shadow(color: Colors.black, blurRadius: 5, offset: Offset(1, 1)),
+                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(-1, -1)),
+                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(1, -1)),
+                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(-1, 1)),
                     ],
                   ),
                 ),
