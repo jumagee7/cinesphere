@@ -1,7 +1,7 @@
 name: cinesphere
 description: A premium movie & TV streaming app with Trakt integration.
 publish_to: 'none'
-version: 1.0.27+29
+version: 1.0.28+30
 environment:
   sdk: '>=3.0.0 <4.0.0'
 
