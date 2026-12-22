@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/device_video_file.dart';
+import 'diagnostic_service.dart';
 
 /// Platform channel wrapper for native Android multimedia features (PiP, TrafficStats, Video Preview scrubbing).
 class PlatformMediaChannel {
@@ -223,7 +224,13 @@ class PlatformMediaChannel {
           'expectedDurationMs': expectedDurationMs,
       });
       return res ?? false;
-    } catch (_) {
+    } catch (error, stackTrace) {
+      DiagnosticService.instance.error(
+        'PlatformMediaChannel',
+        'Native Android MP4 remux call failed.',
+        error,
+        stackTrace,
+      );
       return false;
     } finally {
       await progressSub?.cancel();
