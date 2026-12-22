@@ -56,6 +56,7 @@ class StreamProxyService {
   int _startRequestId = 0;
   final http.Client _client = http.Client();
   VideoQuality _qualityTarget = VideoQuality.auto;
+  int? _qualityTargetHeightOverride;
   String? _audioTargetLanguage;
   String? _initialManifest;
   List<String> _obfHosts = const [];
@@ -188,6 +189,13 @@ class StreamProxyService {
   void setQualityTarget(VideoQuality quality) {
     _qualityTarget = quality;
     _log('StreamProxy quality target set to: ${quality.name}');
+  }
+
+  /// Pins an exact height discovered in the active master playlist.
+  void setQualityTargetHeight(int height) {
+    _qualityTargetHeightOverride = height > 0 ? height : null;
+    _qualityTarget = VideoQuality.sd480;
+    _log('StreamProxy exact quality target set to: ${height}p');
   }
 
   /// Marks whether the player pinned a concrete quality. This only changes the
@@ -1364,8 +1372,8 @@ class StreamProxyService {
     } else if (_qualityTarget == VideoQuality.highest) {
       variants.sort((a, b) => b.height.compareTo(a.height));
     } else {
-      int targetHeight = 1080;
-      switch (_qualityTarget) {
+      int targetHeight = _qualityTargetHeightOverride ?? 1080;
+      if (_qualityTargetHeightOverride == null) switch (_qualityTarget) {
         case VideoQuality.uhd4k:
           targetHeight = 2160;
           break;
