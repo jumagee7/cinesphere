@@ -808,9 +808,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   EdgeInsets _playerSnackBarMargin() {
     final media = MediaQuery.of(context);
-    final side = ((media.size.width - 420) / 2).clamp(16.0, 10000.0);
+    final side = ((media.size.width - 420) / 2).clamp(16.0, 10000.0).toDouble();
     final bottom = (media.size.height - media.padding.top - 96)
-        .clamp(0.0, 10000.0);
+        .clamp(0.0, 10000.0)
+        .toDouble();
     return EdgeInsets.fromLTRB(side, media.padding.top + 8, side, bottom);
   }
 
@@ -3822,7 +3823,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _changeSubtitleDelay(int deltaMs) {
-    final next = (_subtitleDelayMs + deltaMs).clamp(-10000, 10000);
+    final next = (_subtitleDelayMs + deltaMs).clamp(-10000, 10000).toInt();
     setState(() => _subtitleDelayMs = next);
     context.read<SettingsService>().setSubtitleDelayMs(next);
     _subtitleSheetVersion.value++;
