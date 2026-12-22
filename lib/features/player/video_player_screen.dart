@@ -5707,14 +5707,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           if (text.isEmpty) return const SizedBox.shrink();
           return IgnorePointer(
             child: Center(
-              child: Container(
+              child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
                   vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.82),
-                  borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   text,
