@@ -307,6 +307,35 @@ void main() {
     expect(library.continueWatching.single.watchProgress, closeTo(0.42, 0.001));
   });
 
+  test(
+      'successful Trakt sync preserves locally checkpointed movies missing from remote playback',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final library = LibraryService();
+    await library.initialize();
+    await library.updateWatchProgress(_movie, 0.42);
+
+    final synced = await library.syncFromTrakt(
+      'fake-token',
+      fetchPlaybackOverride: (_) async => const [],
+      fetchShowHistoryOverride: (_) async => const [],
+      fetchMovieHistoryOverride: (_) async => const [],
+      fetchWatchedMoviesOverride: (_) async => const [],
+      fetchWatchedShowsOverride: (_) async => const [],
+      fetchTmdbDetailsOverride: (_, {required bool isTv}) async => null,
+    );
+
+    expect(synced, isTrue);
+    expect(library.continueWatching, hasLength(1));
+    expect(library.continueWatching.single.title, _movie.title);
+    expect(library.continueWatching.single.watchProgress, closeTo(0.42, 0.001));
+
+    final reloaded = LibraryService();
+    await reloaded.initialize();
+    expect(reloaded.continueWatching, hasLength(1));
+    expect(reloaded.continueWatching.single.title, _movie.title);
+  });
+
   test('sync imports all watched TV episodes and movies from Trakt', () async {
     SharedPreferences.setMockInitialValues({});
     final library = LibraryService();
