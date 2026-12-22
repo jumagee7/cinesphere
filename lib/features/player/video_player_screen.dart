@@ -2939,8 +2939,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (refreshOnComplete &&
           !_traktExitSyncScheduled &&
           settings.syncWatchHistory) {
-        _traktExitSyncScheduled = true;
-        await _libraryService?.syncFromTrakt(token, history: true);
+        final synced =
+            await _libraryService?.syncFromTrakt(token, history: true) ?? false;
+        if (synced) {
+          _traktExitSyncScheduled = true;
+        } else {
+          diagnostics.DiagnosticService.instance.warning(
+            'TraktSync',
+            'Post-playback watch-history refresh failed; a later sync will retry.',
+          );
+        }
       }
     } catch (error, stackTrace) {
       diagnostics.DiagnosticService.instance.error(
