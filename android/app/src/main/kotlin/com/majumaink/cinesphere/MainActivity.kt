@@ -297,8 +297,8 @@ class MainActivity : FlutterFragmentActivity() {
                 // Remuxing a feature-length file takes seconds; keep the UI
                 // thread free and answer once the muxer is done.
                 Thread {
-                    val ok = try {
-                        TsMuxer.mux(
+                    try {
+                        val ok = TsMuxer.mux(
                             videoPath = videoPath,
                             audioPath = audioPath,
                             outputPath = outputPath,
@@ -317,10 +317,21 @@ class MainActivity : FlutterFragmentActivity() {
                                 }
                             }
                         )
+                        runOnUiThread {
+                            if (ok) result.success(true)
+                            else result.error(
+                                "MUX_FAILED",
+                                "TsMuxer returned false without producing a completed MP4.",
+                                null
+                            )
+                        }
                     } catch (e: Exception) {
-                        false
+                        val detail = "${e.javaClass.simpleName}: ${e.message ?: "No native error message"}"
+                        val stack = android.util.Log.getStackTraceString(e)
+                        runOnUiThread {
+                            result.error("MUX_EXCEPTION", detail, stack)
+                        }
                     }
-                    runOnUiThread { result.success(ok) }
                 }.start()
             } else {
                 result.notImplemented()
