@@ -318,9 +318,31 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                         )
                     } catch (e: Exception) {
-                        false
+                        android.util.Log.e("CineMp4Export", "Native remux crashed", e)
+                        runOnUiThread {
+                            result.error("MUX_EXCEPTION", e.message ?: e.javaClass.simpleName, null)
+                        }
+                        return@Thread
                     }
-                    runOnUiThread { result.success(ok) }
+                    if (ok) {
+                        runOnUiThread { result.success(true) }
+                    } else {
+                        val videoCount = videoSegments?.size ?: 0
+                        val audioCount = audioSegments?.size ?: 0
+                        android.util.Log.e(
+                            "CineMp4Export",
+                            "Remux returned false: videoSegments=$videoCount audioSegments=$audioCount " +
+                                "expectedDurationMs=$expectedDurationMs outputExists=${File(outputPath).exists()} " +
+                                "outputBytes=${File(outputPath).let { if (it.exists()) it.length() else 0L }}"
+                        )
+                        runOnUiThread {
+                            result.error(
+                                "MUX_RETURNED_FALSE",
+                                "Native muxer could not produce a valid MP4. videoSegments=$videoCount, audioSegments=$audioCount. Check TsMuxer log for track/codec/duration details.",
+                                null
+                            )
+                        }
+                    }
                 }.start()
             } else {
                 result.notImplemented()
