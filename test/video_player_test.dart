@@ -366,6 +366,59 @@ void main() {
     });
   });
 
+  testWidgets('Auto HLS leaves native track selection adaptive', (tester) async {
+    await asAndroid(() async {
+      platform.videoTrackSupportAvailable = true;
+      platform.videoTracks = const [
+        VideoTrack(
+          id: '0_0',
+          isSelected: false,
+          width: 854,
+          height: 480,
+          bitrate: 500000,
+        ),
+        VideoTrack(
+          id: '0_1',
+          isSelected: true,
+          width: 1280,
+          height: 720,
+          bitrate: 1500000,
+        ),
+        VideoTrack(
+          id: '0_2',
+          isSelected: false,
+          width: 1920,
+          height: 1080,
+          bitrate: 3000000,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _playerApp(
+          _episode,
+          videoUrl: 'https://media.example/master.m3u8',
+          quality: VideoQuality.auto,
+        ),
+      );
+      await settle(tester);
+
+      expect(
+        platform.selectedVideoTracks,
+        isNotEmpty,
+        reason: 'Auto must explicitly enable native adaptive track selection.',
+      );
+      expect(
+        platform.selectedVideoTracks.last,
+        isNull,
+        reason: 'Auto must not pin the initial 1080p/720p track.',
+      );
+      expect(platform.createdOptions, hasLength(1));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
   testWidgets('volume slider is not present in the player controls',
       (tester) async {
     await asIOS(() async {
