@@ -12,6 +12,7 @@ import '../../core/services/library_service.dart';
 import '../../core/services/settings_service.dart';
 import '../player/trailer_screen.dart';
 import '../../core/services/media_delivery_service.dart';
+import '../../core/services/camera_copy_status_service.dart';
 import '../../core/services/media_orchestrator_service.dart';
 import '../../shared/widgets/app_widgets.dart';
 import '../../shared/widgets/cine_artwork.dart';
@@ -1131,29 +1132,46 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Badges row
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              ...movie.badges.map((b) => TechBadge(label: b)),
-              TechBadge(
-                label: movie.ageRating,
-                bgColor: AppColors.outlineVariant,
-              ),
-              if (isWatched)
-                const TechBadge(
-                  label: 'Watched',
-                  bgColor: Color(0xFF166534),
-                  textColor: Color(0xFF4ADE80),
-                )
-              else if (progress != null && progress > 0.01)
-                TechBadge(
-                  label: '${(progress * 100).round()}% Watched',
-                  bgColor: AppColors.secondary.withValues(alpha: 0.2),
-                  textColor: AppColors.secondary,
-                ),
-            ],
+          // Badges row reacts to provider detections made during playback.
+          AnimatedBuilder(
+            animation: CameraCopyStatusService.instance,
+            builder: (context, _) {
+              final hasCamBadge =
+                  movie.badges.any((b) => b.toUpperCase() == 'CAM') ||
+                  CameraCopyStatusService.instance.isCameraCopy(movie.tmdbId);
+              return Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ...movie.badges
+                      .where((b) => b.toUpperCase() != 'CAM' || hasCamBadge)
+                      .map((b) => TechBadge(label: b)),
+                  if (hasCamBadge &&
+                      !movie.badges.any((b) => b.toUpperCase() == 'CAM'))
+                    const TechBadge(
+                      label: 'CAM',
+                      bgColor: Color(0xFF7F1D1D),
+                      textColor: Color(0xFFFFD6D6),
+                    ),
+                  TechBadge(
+                    label: movie.ageRating,
+                    bgColor: AppColors.outlineVariant,
+                  ),
+                  if (isWatched)
+                    const TechBadge(
+                      label: 'Watched',
+                      bgColor: Color(0xFF166534),
+                      textColor: Color(0xFF4ADE80),
+                    )
+                  else if (progress != null && progress > 0.01)
+                    TechBadge(
+                      label: '${(progress * 100).round()}% Watched',
+                      bgColor: AppColors.secondary.withValues(alpha: 0.2),
+                      textColor: AppColors.secondary,
+                    ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 12),
           // Title

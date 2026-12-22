@@ -18,6 +18,7 @@ import '../../core/services/device_volume.dart';
 import '../../core/services/library_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/services/media_delivery_service.dart';
+import '../../core/services/camera_copy_status_service.dart';
 import '../../core/services/platform_media_channel.dart';
 import '../../core/services/stream_resolver_service.dart'
     show AudioTrackOption, SubtitleTrack;
@@ -1828,6 +1829,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _activeHeaders = widget.headers;
     _activeCdn = widget.cdn;
     _activeIsCameraCopy = widget.isCameraCopy;
+    if (widget.isCameraCopy && !_isSeriesPlayback) {
+      CameraCopyStatusService.instance.markCameraCopy(widget.movie.tmdbId);
+    }
     _activeSubtitles = widget.subtitles;
     _activeObfHosts = widget.obfHosts;
     _pendingManifest = widget.masterPlaylist;
@@ -4756,7 +4760,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _activeHeaders = source.headers;
     _activeCdn = source.cdn;
     _activeIsCameraCopy = source.isCameraCopy;
-    if (_isSeriesPlayback) _episodeCamFlags[episode] = source.isCameraCopy;
+    if (_isSeriesPlayback) {
+      _episodeCamFlags[episode] = source.isCameraCopy;
+    } else if (source.isCameraCopy) {
+      CameraCopyStatusService.instance.markCameraCopy(widget.movie.tmdbId);
+    }
     _activeSubtitles = source.subtitles;
     _activeObfHosts = source.obfHosts;
     _pendingManifest = source.masterPlaylist;

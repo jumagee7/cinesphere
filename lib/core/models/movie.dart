@@ -167,7 +167,9 @@ class Movie {
     final popularity = (json['popularity'] as num? ?? 0).toDouble();
     if (popularity > 200) badges.add('4K');
     if (popularity > 100) badges.add('HDR');
-    if (StreamSourceClassifier.isCameraCopy([json])) badges.add('CAM');
+    if (StreamSourceClassifier.isCameraCopy([json])) {
+      badges.add('CAM');
+    }
 
     final isTV = json['media_type'] == 'tv' ||
         json['name'] != null && json['title'] == null;
