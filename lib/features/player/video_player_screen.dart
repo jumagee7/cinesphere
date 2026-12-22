@@ -4084,7 +4084,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                 contentId: uri.toString(),
                                 contentUrl: uri,
                                 contentType: mime,
-                                streamType: CastMediaStreamType.buffered,
+                                streamType: widget.isLive
+                                    ? CastMediaStreamType.live
+                                    : CastMediaStreamType.buffered,
                                 metadata: GoogleCastMovieMediaMetadata(
                                   title: widget.movie.title,
                                   images: widget.movie.imageUrl.isEmpty
