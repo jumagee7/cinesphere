@@ -788,7 +788,6 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                       top: 16,
                       left: 16,
                       child: TvFocusable(
-                        autofocus: true,
                         onSelect: () => Navigator.of(context).pop(),
                         semanticLabel: 'Back',
                         borderRadius: 18,
@@ -1340,6 +1339,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         required VoidCallback onPressed,
         bool highlighted = false,
         bool busy = false,
+        bool autofocus = false,
       }) {
         return SizedBox(
           width: double.infinity,
@@ -1347,6 +1347,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           child: TvButton(
             onSelect: onPressed,
             semanticLabel: label,
+            autofocus: autofocus,
             borderRadius: 999,
             child: highlighted
                 ? FilledButton.icon(
@@ -1392,6 +1393,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             icon: movieWatched ? Icons.replay_rounded : Icons.play_arrow_rounded,
             onPressed: watchNow,
             highlighted: true,
+            autofocus: true,
           ),
           const SizedBox(height: 8),
           actionButton(
