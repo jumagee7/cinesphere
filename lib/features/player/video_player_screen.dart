@@ -142,6 +142,9 @@ class CinePlayerTheme {
 /// so every card in the catalog has something to show; pass [videoUrl] or
 /// [assetPath] to override.
 class VideoPlayerScreen extends StatefulWidget {
+  static int _activePlaybackInstances = 0;
+  static bool get hasActivePlayback => _activePlaybackInstances > 0;
+
   final Movie movie;
   final String? videoUrl;
   final String? assetPath;
@@ -1823,13 +1826,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   SettingsService? _settingsService;
   AuthService? _authService;
 
-  static int _activePlaybackInstances = 0;
-  static bool get hasActivePlayback => _activePlaybackInstances > 0;
-
   @override
   void initState() {
     super.initState();
-    _activePlaybackInstances++;
+    VideoPlayerScreen._activePlaybackInstances++;
     _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
     WidgetsBinding.instance.addTimingsCallback(_onFrameTimings);
     final settingsService = context.read<SettingsService>();
@@ -5711,7 +5711,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   @override
   void dispose() {
-    if (_activePlaybackInstances > 0) _activePlaybackInstances--;
+    if (VideoPlayerScreen._activePlaybackInstances > 0) {
+      VideoPlayerScreen._activePlaybackInstances--;
+    }
     WidgetsBinding.instance.removeTimingsCallback(_onFrameTimings);
     _logUiFrameSummary();
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
