@@ -37,6 +37,8 @@ object TsMuxer {
         // Multi-segment inputs (especially fMP4 init+fragment files) must be
         // muxed segment-by-segment. Falling back to videoPath here can silently
         // export only the first fragment as a short but apparently valid MP4.
+        Log.i(TAG, "Starting MP4 remux: videoSegments=${videoSegments?.size ?: 0}, " +
+            "audioSegments=${audioSegments?.size ?: 0}, expectedDurationMs=$expectedDurationMs")
         val multiSegmentTs = !videoSegments.isNullOrEmpty() && videoSegments.size > 1
         val muxSuccess = if (multiSegmentTs) {
             muxSegmentLists(
@@ -58,7 +60,16 @@ object TsMuxer {
         // MediaMuxer already writes a valid MP4. Avoid the hand-written atom
         // relocation pass: it can drop top-level atoms or destroy the original
         // when a rename fails. The MP4 remains playable with moov at the end.
-        return muxSuccess && File(outputPath).exists() && File(outputPath).length() > 0L
+        val output = File(outputPath)
+        val validOutput = muxSuccess && output.exists() && output.length() > 0L
+        if (!validOutput) {
+            Log.e(TAG, "Remux failed validation: muxSuccess=$muxSuccess exists=${output.exists()} " +
+                "bytes=${if (output.exists()) output.length() else 0L}, " +
+                "videoSegments=${videoSegments?.size ?: 0}, audioSegments=${audioSegments?.size ?: 0}")
+        } else {
+            Log.i(TAG, "Remux complete: bytes=${output.length()}")
+        }
+        return validOutput
     }
 
     private fun muxSingleFiles(
@@ -79,7 +90,7 @@ object TsMuxer {
 
             val video = openTrack(videoPath, "video/", extractors)
             if (video == null) {
-                Log.w(TAG, "No video track found in $videoPath")
+                Log.e(TAG, "No video track found in input file (file exists=${File(videoPath).exists()}, bytes=${File(videoPath).let { if (it.exists()) it.length() else 0L }})")
                 return false
             }
             val videoOut = muxer.addTrack(video.second)
@@ -210,7 +221,7 @@ object TsMuxer {
                     break
                 }
             }
-            if (videoProbe == null) return false
+            if (videoProbe == null) { Log.e(TAG, "No readable video track found in any of ${videoSegments.size} staged segments"); return false }
             probeVideoExt = videoProbe.first
             val videoStepDefaultUs = estimateStepUs(videoProbe.second, isAudio = false)
 
