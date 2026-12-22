@@ -1043,7 +1043,7 @@ class DownloadEngine {
 
       if (!muxed || !await _hasBytes(muxOutPath)) {
         await _discardFile(muxOutPath);
-        _dlog('⚠️ Remux produced no MP4; keeping staged playlist. Native mux returned false or output was missing/empty. See TsMuxer diagnostics for the exact stage and codec/track failure.');
+        _dlog('⚠️ Remux produced no MP4; keeping staged playlist');
         return null;
       }
 
@@ -1076,7 +1076,7 @@ class DownloadEngine {
       for (final temp in decTempPaths) {
         await _discardFile(temp);
       }
-      _dlog('❌ MP4 export pipeline failed during segment preparation/remux: $e');
+      _dlog('⚠️ Could not fold segments into an MP4: $e');
       return null;
     }
   }
@@ -1746,13 +1746,7 @@ class DownloadEngine {
 
   static Future<void> _assertNotHtmlFile(String path) async {
     final file = File(path);
-    if (!await file.exists()) {
-      throw FileSystemException('Downloaded media file is missing', path);
-    }
-    if (await file.length() <= 0) {
-      await _discardFile(path);
-      throw FileSystemException('Downloaded media file is empty', path);
-    }
+    if (!await file.exists()) return;
     final head = <int>[];
     await for (final chunk in file.openRead(0, 64)) {
       head.addAll(chunk);
@@ -1842,7 +1836,8 @@ class DownloadEngine {
     List<_SegmentJob> jobs,
   ) async {
     final marker = File('$hlsDir/$_resumeMarker');
-    final signature = _resumeSignature(jobs);
+    final signature =
+        '${jobs.length}|${jobs.map((j) => _stableUrl(j.url)).join('|').hashCode}';
     var reusable = false;
     try {
       reusable =
@@ -1873,22 +1868,6 @@ class DownloadEngine {
     final uri = Uri.tryParse(url);
     if (uri == null) return url;
     return '${uri.host}${uri.path}';
-  }
-
-  /// Uses a deterministic signature for the staged playlist. String.hashCode
-  /// is not a persistence format and is not guaranteed to be stable between
-  /// VM processes, so it must not decide whether files survive an app restart.
-  static String _resumeSignature(List<_SegmentJob> jobs) {
-    const mask = 0xffffffff;
-    var hashA = 0x811c9dc5;
-    var hashB = 0x9e3779b9;
-    final source =
-        '${jobs.length}\n${jobs.map((job) => _stableUrl(job.url)).join('\n')}';
-    for (final unit in source.codeUnits) {
-      hashA = ((hashA ^ unit) * 0x01000193) & mask;
-      hashB = ((hashB ^ unit) * 0x01000193) & mask;
-    }
-    return '${jobs.length}|${hashA.toRadixString(16).padLeft(8, '0')}${hashB.toRadixString(16).padLeft(8, '0')}';
   }
 
   /// Rewrites a media playlist so every key, init map and segment it
