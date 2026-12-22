@@ -38,6 +38,8 @@ class UpdateService {
   static const String _releasesPage = 'https://github.com/$repo/releases';
   static const String _mainPubspec =
       'https://raw.githubusercontent.com/$repo/main/pubspec.yaml';
+  static const String _releaseManifest =
+      'https://raw.githubusercontent.com/$repo/main/docs/latest.json';
 
   static const MethodChannel _installChannel =
       MethodChannel('cinesphere/install');
@@ -45,7 +47,9 @@ class UpdateService {
   static Future<AppUpdate?> check(
       {Duration timeout = const Duration(seconds: 8)}) async {
     final current = await _currentVersion();
-    if (current == null) return null;
+    if (current == null) {
+      throw StateError('Could not read the installed app version.');
+    }
 
     final release = await _latestRelease(timeout, await deviceAbis());
     if (release != null) {
@@ -61,7 +65,9 @@ class UpdateService {
     // Android must only be prompted when an installable APK asset was found.
     // A generic releases-page fallback sends users to GitHub instead of showing
     // the in-app Download action.
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) return null;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      throw StateError('Could not verify the latest Android release.');
+    }
 
     final mainVersion = await _mainVersion(timeout);
     if (mainVersion == null || !isNewer(mainVersion, current)) return null;
@@ -226,15 +232,53 @@ class UpdateService {
         Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
         headers: const {'Accept': 'application/vnd.github+json'},
       ).timeout(timeout);
-      if (res.statusCode != 200) return null;
-      final entry = jsonDecode(res.body);
-      if (entry is! Map || entry['draft'] == true || entry['prerelease'] == true) {
-        return null;
+      if (res.statusCode == 200) {
+        final entry = jsonDecode(res.body);
+        if (entry is Map && entry['draft'] != true && entry['prerelease'] != true) {
+          final apk = _bestApkUrl(entry['assets'] as List?, abis);
+          final tag = (entry['tag_name'] as String? ?? '').trim();
+          if (apk != null && tag.isNotEmpty) {
+            return (_cleanVersion(tag), (entry['body'] as String? ?? '').trim(), apk);
+          }
+        }
       }
-      final apk = _bestApkUrl(entry['assets'] as List?, abis);
-      final tag = (entry['tag_name'] as String? ?? '').trim();
-      if (apk == null || tag.isEmpty) return null;
-      return (_cleanVersion(tag), (entry['body'] as String? ?? '').trim(), apk);
+    } catch (_) {
+      // Continue to the static manifest below.
+    }
+    return await _latestManifest(timeout, abis);
+  }
+
+  /// Static manifest is hosted with the site and avoids depending solely on
+  /// GitHub's rate-limited Releases API. It contains direct ABI-specific APK URLs.
+  static Future<(String, String, String)?> _latestManifest(
+    Duration timeout,
+    List<String> abis,
+  ) async {
+    try {
+      final response = await http.get(Uri.parse(_releaseManifest)).timeout(timeout);
+      if (response.statusCode != 200) return null;
+      final data = jsonDecode(response.body);
+      if (data is! Map) return null;
+      final tag = (data['tag'] as String? ?? '').trim();
+      final assets = data['assets'];
+      if (tag.isEmpty || assets is! Map) return null;
+
+      String? apk;
+      for (final abi in abis) {
+        final value = assets[abi];
+        if (value is String && value.trim().isNotEmpty) {
+          apk = value.trim();
+          break;
+        }
+      }
+      apk ??= assets['arm64-v8a'] is String
+          ? (assets['arm64-v8a'] as String)
+          : null;
+      apk ??= assets['armeabi-v7a'] is String
+          ? (assets['armeabi-v7a'] as String)
+          : null;
+      if (apk == null || !isDirectApkUrl(apk)) return null;
+      return (_cleanVersion(tag), '', apk);
     } catch (_) {
       return null;
     }
