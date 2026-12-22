@@ -37,15 +37,48 @@ object TsMuxer {
         // Multi-segment inputs (especially fMP4 init+fragment files) must be
         // muxed segment-by-segment. Falling back to videoPath here can silently
         // export only the first fragment as a short but apparently valid MP4.
-        val multiSegmentTs = !videoSegments.isNullOrEmpty() && videoSegments.size > 1
-        val muxSuccess = if (multiSegmentTs) {
-            muxSegmentLists(
-                videoSegments!!,
+        val multiSegmentInput = !videoSegments.isNullOrEmpty() && videoSegments.size > 1
+        val muxSuccess = if (multiSegmentInput) {
+            val segments = videoSegments!!
+            val segmentedSuccess = muxSegmentLists(
+                segments,
                 audioSegments,
                 outputPath,
                 expectedDurationMs,
                 onProgress
             )
+            if (segmentedSuccess) {
+                true
+            } else {
+                // MPEG-TS extractors on some Android vendor builds fail to
+                // expose samples from individual short HLS chunks even though
+                // the exact same chunks are readable after concatenation.
+                // The Dart pipeline supplies a concatenated TS file for TS
+                // playlists, but for fMP4 it points at the first materialized
+                // fragment. Only retry the concatenated path when it is a
+                // distinct file; duration validation prevents exporting a
+                // truncated fallback.
+                val firstSegment = segments.firstOrNull()
+                val hasConcatenatedFallback = firstSegment != null &&
+                    runCatching {
+                        File(videoPath).canonicalFile != File(firstSegment).canonicalFile
+                    }.getOrDefault(videoPath != firstSegment)
+                if (hasConcatenatedFallback) {
+                    Log.w(
+                        TAG,
+                        "Segment-by-segment remux failed; retrying concatenated input " +
+                            "(segments=${segments.size}, expectedDurationMs=$expectedDurationMs)"
+                    )
+                    muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)
+                } else {
+                    Log.e(
+                        TAG,
+                        "Segment remux failed and no safe concatenated fallback exists " +
+                            "(segments=${segments.size}, videoPath=$videoPath)"
+                    )
+                    false
+                }
+            }
         } else if (muxSingleFiles(videoPath, audioPath, outputPath, expectedDurationMs)) {
             true
         } else if (!videoSegments.isNullOrEmpty()) {
