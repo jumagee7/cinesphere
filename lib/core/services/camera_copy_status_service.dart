@@ -10,8 +10,7 @@ class CameraCopyStatusService extends ChangeNotifier {
   final Set<int> _cameraCopyIds = <int>{};
   bool _loaded = false;
   bool isCameraCopy(int tmdbId) =>
-      StreamSourceClassifier.isKnownCameraCopyId(tmdbId) ||
-      (tmdbId > 0 && _cameraCopyIds.contains(tmdbId));
+      tmdbId > 0 && _cameraCopyIds.contains(tmdbId);
   Future<void> _load() async {
     try {
       final preferences = await SharedPreferences.getInstance();
