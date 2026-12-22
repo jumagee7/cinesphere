@@ -846,11 +846,11 @@ class DownloadEngine {
         preserveStaging: preserveStaging,
         onProgress: onProgress,
       );
-    } catch (e) {
+    } catch (e, stackTrace) {
       _dlog(
         'Segmented download conversion failed before remux completed.',
         level: LogLevel.error,
-        details: 'Error: $e\\nStack:\\n$stackTrace',
+        details: 'Error: $e\nStack:\n$stackTrace',
       );
       return null;
     }
@@ -1080,12 +1080,11 @@ class DownloadEngine {
       _dlog(
         'Failed while preparing or remuxing HLS segments into MP4.',
         level: LogLevel.error,
-        details: 'Error: $e\\nStack:\\n$stackTrace',
+        details: 'Error: $e\nStack:\n$stackTrace',
       );
       for (final temp in decTempPaths) {
         await _discardFile(temp);
       }
-      _dlog('⚠️ Could not fold segments into an MP4: $e');
       return null;
     }
   }
