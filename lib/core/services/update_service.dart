@@ -51,7 +51,14 @@ class UpdateService {
       throw StateError('Could not read the installed app version.');
     }
 
-    final release = await _latestRelease(timeout, await deviceAbis());
+    final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final abis = await deviceAbis();
+    // Never guess arm64 when ABI detection fails: a 32-bit device would be
+    // offered an APK Android cannot install. Fail visibly and retry later.
+    if (android && abis.isEmpty) {
+      throw StateError('Could not determine this device\'s supported APK architecture.');
+    }
+    final release = await _latestRelease(timeout, abis);
     if (release != null) {
       if (!isNewer(release.$1, current)) return null;
       return AppUpdate(
@@ -266,23 +273,27 @@ class UpdateService {
       String? apk;
       for (final abi in abis) {
         final value = assets[abi];
-        if (value is String && value.trim().isNotEmpty) {
+        if (value is String && isDirectApkUrl(value.trim())) {
           apk = value.trim();
           break;
         }
       }
-      apk ??= assets['arm64-v8a'] is String
-          ? (assets['arm64-v8a'] as String)
-          : null;
-      apk ??= assets['armeabi-v7a'] is String
-          ? (assets['armeabi-v7a'] as String)
-          : null;
-      if (apk == null || !isDirectApkUrl(apk)) return null;
+      // A universal APK is safe when ABI detection is unavailable. Never
+      // substitute arm64/ARMv7 for a different or unknown architecture.
+      final universal = assets['universal'];
+      if (apk == null && universal is String && isDirectApkUrl(universal.trim())) {
+        apk = universal.trim();
+      }
+      if (apk == null) return null;
       return (_cleanVersion(tag), '', apk);
     } catch (_) {
       return null;
     }
   }
+
+  @visibleForTesting
+  static String? selectApkUrlForTesting(List assets, List<String> deviceAbis) =>
+      _bestApkUrl(assets, deviceAbis);
 
   /// Whether a release asset [name] (already lowercased) targets [abi].
   static bool _assetMatchesAbi(String name, String abi) {
@@ -306,7 +317,6 @@ class UpdateService {
 
     final apks = <String, String>{}; // lowercased asset name -> download url
     String? universal;
-    String? anyApk;
     for (final asset in assets) {
       if (asset is! Map) continue;
       final name = (asset['name'] as String? ?? '').toLowerCase();
@@ -315,7 +325,6 @@ class UpdateService {
         continue;
       }
       apks[name] = download;
-      anyApk ??= download;
       if (name.contains('universal')) universal ??= download;
     }
 
@@ -324,13 +333,9 @@ class UpdateService {
         if (_assetMatchesAbi(entry.key, abi)) return entry.value;
       }
     }
-    // Nothing reported (non-Android, or the channel failed): a universal APK is
-    // still correct everywhere, and arm64 is the widest single-ABI guess.
-    if (universal != null) return universal;
-    for (final entry in apks.entries) {
-      if (entry.key.contains('arm64')) return entry.value;
-    }
-    return anyApk;
+    // No exact ABI match: only a universal APK is safe. Returning null makes
+    // the caller use the manifest fallback or show a recoverable check error.
+    return universal;
   }
 
   static Future<String?> _mainVersion(Duration timeout) async {
