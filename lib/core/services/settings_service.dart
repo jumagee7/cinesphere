@@ -136,6 +136,8 @@ class SettingsService extends ChangeNotifier {
   bool _subtitlesEnabled = false;
   String _subtitleLanguage = 'English';
   SubtitleSize _subtitleSize = SubtitleSize.medium;
+  int _subtitleDelayMs = 0;
+  String _selectedSubtitleTrackUrl = '';
 
   /// Preferred audio rendition language code (e.g. "en"). Empty = auto.
   String _audioLanguage = '';
@@ -206,6 +208,8 @@ class SettingsService extends ChangeNotifier {
   bool get subtitlesEnabled => _subtitlesEnabled;
   String get subtitleLanguage => _subtitleLanguage;
   SubtitleSize get subtitleSize => _subtitleSize;
+  int get subtitleDelayMs => _subtitleDelayMs;
+  String get selectedSubtitleTrackUrl => _selectedSubtitleTrackUrl;
   String get audioLanguage => _audioLanguage;
   bool get downloadOnWifiOnly => _downloadOnWifiOnly;
   bool get autoDownloadNextEpisode => _autoDownloadNextEpisode;
@@ -315,6 +319,8 @@ class SettingsService extends ChangeNotifier {
     _subtitlesEnabled = p.getBool('subtitlesEnabled') ?? false;
     _subtitleLanguage = p.getString('subtitleLanguage') ?? 'English';
     _subtitleSize = SubtitleSize.values[p.getInt('subtitleSize') ?? 1];
+    _subtitleDelayMs = p.getInt('subtitleDelayMs') ?? 0;
+    _selectedSubtitleTrackUrl = p.getString('selectedSubtitleTrackUrl') ?? '';
     _audioLanguage = p.getString('audioLanguage') ?? '';
     _downloadOnWifiOnly = p.getBool('downloadOnWifiOnly') ?? true;
     _autoDownloadNextEpisode = p.getBool('autoDownloadNextEpisode') ?? false;
@@ -477,6 +483,17 @@ class SettingsService extends ChangeNotifier {
   void setSubtitleSize(SubtitleSize v) {
     _subtitleSize = v;
     _persistInt('subtitleSize', v.index);
+  }
+
+  void setSubtitleDelayMs(int value) {
+    _subtitleDelayMs = value.clamp(-10000, 10000).toInt();
+    _persistInt('subtitleDelayMs', _subtitleDelayMs);
+    notifyListeners();
+  }
+
+  void setSelectedSubtitleTrackUrl(String value) {
+    _selectedSubtitleTrackUrl = value;
+    _persistString('selectedSubtitleTrackUrl', value);
   }
 
   void setAudioLanguage(String v) {

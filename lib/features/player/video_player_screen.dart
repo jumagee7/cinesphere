@@ -339,6 +339,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   final double _customZoomScale = 1.0;
   bool _rotationLocked = false;
   bool _subtitlesOn = false;
+  int _subtitleDelayMs = 0;
   String _currentSubtitleText = '';
   final ValueNotifier<String> _displaySubtitleNotifier = ValueNotifier('');
   List<sub_pkg.Subtitle>? _subtitleCues;
@@ -465,6 +466,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   ];
 
   VideoQuality _quality = VideoQuality.auto; // user preference
+  int? _manualResolutionHeight;
   // Connectivity establishes the non-TV starting ceiling shortly after init.
   // TV Auto has its own explicit 1080p start target below.
   VideoQuality _linkQuality = VideoQuality.hd720; // ceiling from link type
@@ -657,7 +659,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// for the manifest, and whether the user pinned it so prefetch runs its
   /// sustained read-ahead instead of the adaptive lookahead.
   void _applyProxyQuality() {
-    StreamProxyService.instance
+    final proxy = StreamProxyService.instance;
+    if (_manualResolutionHeight case final height?) {
+      proxy.setQualityTargetHeight(height);
+      proxy.setQualityPinned(true);
+      return;
+    }
+    proxy
       ..setQualityTarget(_proxyQualityTarget)
       ..setQualityPinned(_qualityLocked);
   }
@@ -798,12 +806,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return match == null ? null : int.tryParse(match.group(1)!);
   }
 
+  EdgeInsets _playerSnackBarMargin() {
+    final media = MediaQuery.of(context);
+    final side = ((media.size.width - 420) / 2).clamp(16.0, 10000.0).toDouble();
+    final bottom = (media.size.height - media.padding.top - 96)
+        .clamp(0.0, 10000.0)
+        .toDouble();
+    return EdgeInsets.fromLTRB(side, media.padding.top + 8, side, bottom);
+  }
+
   void _showQualityNote(String text) {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
-    messenger.showSnackBar(
-      SnackBar(
+    messenger.showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
         content: Text(text,
             style: const TextStyle(color: Colors.white, fontSize: 13)),
         duration: const Duration(seconds: 3),
@@ -817,8 +834,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted || !_activeIsCameraCopy) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
-    messenger.showSnackBar(
-      SnackBar(
+    messenger.showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
         content: const Text(
           'Provider labels this as a camera recording; picture or audio may be poor.',
         ),
@@ -1744,8 +1761,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted) return;
       setState(() => _isSwitchingStream = false);
 
-      messenger.showSnackBar(
-        SnackBar(
+      messenger.showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
           content: Text(
             'Switched to ${nextSource.cdn ?? "Next Server"}',
             style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -1758,8 +1775,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() => _isSwitchingStream = false);
-      messenger.showSnackBar(
-        SnackBar(
+      messenger.showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
           content: Text(
             'Could not find an alternative stream: $e',
             style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -1804,6 +1821,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
     _speed = _theme.defaultSpeed.clamp(0.25, 4.0);
     _subtitlesOn = _theme.subtitlesOn || settingsService.subtitlesEnabled;
+    _subtitleDelayMs = settingsService.subtitleDelayMs;
     _quality = settingsService.streamQuality;
     _activeUrl = widget.videoUrl;
     _activeAsset = widget.assetPath;
@@ -2423,6 +2441,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   sub_pkg.Subtitle? _subtitleCueAt(Duration position) {
     final cues = _subtitleCues;
     if (cues == null || cues.isEmpty) return null;
+    // Positive delay moves subtitles later; negative delay brings them earlier.
+    position -= Duration(milliseconds: _subtitleDelayMs);
     var lo = 0;
     var hi = cues.length - 1;
     while (lo <= hi) {
@@ -3193,8 +3213,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _setSkipIntroVisible(false);
     _skipIntroDismissed = true;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
         content: Text('Intro skipped',
             style: TextStyle(color: Colors.white, fontSize: 13)),
         duration: Duration(seconds: 2),
@@ -3333,8 +3353,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (messenger == null) return;
     messenger
       ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
+      ..showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
           content: Text(
             _fitModeLabel,
             style: const TextStyle(
@@ -3375,9 +3395,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _setupInitialSubtitles() {
-    final prefLang = context.read<SettingsService>().subtitleLanguage;
+    final settings = context.read<SettingsService>();
+    final prefLang = settings.subtitleLanguage;
     if (_activeSubtitles.isNotEmpty) {
-      final track = SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
+      final savedUrl = settings.selectedSubtitleTrackUrl;
+      SubtitleTrack? savedTrack;
+      if (savedUrl.isNotEmpty) {
+        for (final candidate in _activeSubtitles) {
+          if (candidate.url == savedUrl) {
+            savedTrack = candidate;
+            break;
+          }
+        }
+      }
+      final track = savedTrack ?? SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
       if (track != null) {
         unawaited(_loadSubtitleTrack(track, allowFallback: true));
       }
@@ -3442,7 +3473,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _activeSubtitles = merged;
 
         if (_subtitleCues == null) {
-          final best = SubtitleService.pickBestTrack(merged, prefLang);
+          final savedUrl = context.read<SettingsService>().selectedSubtitleTrackUrl;
+          SubtitleTrack? savedTrack;
+          if (savedUrl.isNotEmpty) {
+            for (final candidate in merged) {
+              if (candidate.url == savedUrl) {
+                savedTrack = candidate;
+                break;
+              }
+            }
+          }
+          final best = savedTrack ?? SubtitleService.pickBestTrack(merged, prefLang);
           if (best != null) {
             unawaited(_loadSubtitleTrack(best, allowFallback: true));
           }
@@ -3468,6 +3509,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final attempted = <String>{...?triedUrls, track.url};
 
     setState(() => _selectedSubtitleTrack = track);
+    context.read<SettingsService>().setSelectedSubtitleTrackUrl(track.url);
     _subtitleSheetVersion.value++;
 
     final loaded = await SubtitleService.loadSubtitle(
@@ -3690,8 +3732,30 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       const Text('Off', style: TextStyle(color: Colors.white)),
                   onTap: () {
                     setState(() => _subtitlesOn = false);
+                    context.read<SettingsService>().setSubtitlesEnabled(false);
                     Navigator.pop(ctx);
                   },
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.sync_alt_rounded, color: AppColors.onSurfaceVariant, size: 18),
+                      const SizedBox(width: 10),
+                      const Expanded(child: Text('Subtitle delay', style: TextStyle(color: Colors.white))),
+                      IconButton(
+                        tooltip: 'Earlier by 0.5 seconds',
+                        onPressed: () => _changeSubtitleDelay(-500),
+                        icon: const Icon(Icons.remove_circle_outline_rounded, color: Colors.white70),
+                      ),
+                      Text('${_subtitleDelayMs > 0 ? '+' : ''}${(_subtitleDelayMs / 1000).toStringAsFixed(1)}s', style: const TextStyle(color: Colors.white)),
+                      IconButton(
+                        tooltip: 'Later by 0.5 seconds',
+                        onPressed: () => _changeSubtitleDelay(500),
+                        icon: const Icon(Icons.add_circle_outline_rounded, color: Colors.white70),
+                      ),
+                    ],
+                  ),
                 ),
                 if (_activeSubtitles.isEmpty)
                   Padding(
@@ -3742,7 +3806,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           onTap: () {
                             Navigator.pop(ctx);
                             setState(() => _subtitlesOn = true);
-                            _loadSubtitleTrack(track);
+                            context.read<SettingsService>().setSubtitlesEnabled(true);
+                            unawaited(_loadSubtitleTrack(track));
                           },
                         );
                       },
@@ -3757,10 +3822,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
+  void _changeSubtitleDelay(int deltaMs) {
+    final next = (_subtitleDelayMs + deltaMs).clamp(-10000, 10000).toInt();
+    setState(() => _subtitleDelayMs = next);
+    context.read<SettingsService>().setSubtitleDelayMs(next);
+    _subtitleSheetVersion.value++;
+    _setCurrentSubtitleText('');
+  }
+
   void _toggleSubtitles() {
     HapticFeedback.selectionClick();
     final next = !_subtitlesOn;
     setState(() => _subtitlesOn = next);
+    context.read<SettingsService>().setSubtitlesEnabled(next);
     _setCurrentSubtitleText(_currentSubtitleText);
     if (next && _subtitleCues == null) {
       final prefLang = context.read<SettingsService>().subtitleLanguage;
@@ -3772,8 +3846,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
     }
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
         content: Text(
           next
               ? 'Subtitles enabled (${_selectedSubtitleTrack?.label ?? context.read<SettingsService>().subtitleLanguage})'
@@ -3872,6 +3946,57 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _showControls();
   }
 
+  Future<void> _applyExactResolution(int height) async {
+    if (height <= 0 || !_isNetworkPlayback) return;
+    final controller = _controller;
+    if (controller == null) return;
+    final settings = context.read<SettingsService>();
+    final mapped = height >= 1800
+        ? VideoQuality.uhd4k
+        : height >= 900
+            ? VideoQuality.fullHd1080
+            : height >= 650
+                ? VideoQuality.hd720
+                : VideoQuality.sd480;
+    setState(() {
+      _manualResolutionHeight = height;
+      _quality = mapped;
+      _servedQuality = mapped;
+    });
+    settings.setStreamQuality(mapped);
+    _qualityGraceUntil = DateTime.now().add(const Duration(seconds: 8));
+    if (controller.value.size.height.round() == height &&
+        !controller.isVideoTrackSupportAvailable()) {
+      _showQualityNote('Already playing at ${height}p');
+      return;
+    }
+    if (controller.isVideoTrackSupportAvailable()) {
+      try {
+        final tracks = await controller.getVideoTracks();
+        VideoTrack? match;
+        for (final track in tracks) {
+          if (_videoTrackHeight(track) == height) {
+            match = track;
+            break;
+          }
+        }
+        if (match != null) {
+          await controller.selectVideoTrack(match);
+          _showQualityNote('Resolution set to ${height}p');
+          return;
+        }
+      } catch (error) {
+        diagnostics.DiagnosticService.instance.warning(
+          'VideoPlayer', 'Could not select native ${height}p track: $error');
+      }
+    }
+    StreamProxyService.instance
+      ..setQualityTargetHeight(height)
+      ..setQualityPinned(true);
+    await _reloadAtCurrentPosition(reason: 'exact resolution $height p');
+    _showQualityNote('Resolution set to ${height}p');
+  }
+
   Future<void> _pickQuality() async {
     _hideTimer?.cancel();
     final settingsService = context.read<SettingsService>();
@@ -3882,6 +4007,26 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       episode: _episodeNumber,
     );
     final isOffline = _isCurrentSourceOffline;
+
+    final availableHeights = <int>{
+      ...StreamProxyService.instance.availableResolutions,
+    };
+    final activeController = _controller;
+    if (activeController != null &&
+        activeController.isVideoTrackSupportAvailable()) {
+      try {
+        final tracks = await activeController.getVideoTracks();
+        for (final track in tracks) {
+          final height = _videoTrackHeight(track);
+          if (height != null && height > 0) availableHeights.add(height);
+        }
+      } catch (_) {}
+    }
+    final currentHeight = activeController?.value.size.height.round() ?? 0;
+    if (availableHeights.isEmpty && currentHeight > 0) {
+      availableHeights.add(currentHeight);
+    }
+    final sortedHeights = availableHeights.toList()..sort((a, b) => b.compareTo(a));
 
     final result = await showModalBottomSheet<_QualityOption>(
       context: context,
@@ -3984,15 +4129,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       ctx, const _QualityOption.quality(VideoQuality.auto)),
                 ),
                 const Divider(color: Colors.white12, height: 1),
-                ...[
-                  VideoQuality.highest,
-                  VideoQuality.uhd4k,
-                  VideoQuality.fullHd1080,
-                  VideoQuality.hd720,
-                  VideoQuality.sd480,
-                ].map(
-                  (q) {
-                    final isSelected = !isOffline && _quality == q;
+                ...sortedHeights.map(
+                  (height) {
+                    final isSelected = !isOffline &&
+                        (_manualResolutionHeight == height ||
+                            (_manualResolutionHeight == null && currentHeight == height));
                     return ListTile(
                       dense: true,
                       leading: Icon(
@@ -4003,7 +4144,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         size: 20,
                       ),
                       title: Text(
-                        q.label,
+                        height == 1080 ? '1080p Full HD' : '${height}p',
                         style: TextStyle(
                           color: isSelected ? _theme.accent : Colors.white,
                           fontWeight:
@@ -4011,21 +4152,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         ),
                       ),
                       subtitle: Text(
-                        q == VideoQuality.highest
-                            ? 'Best track the stream offers • No cap'
-                            : (q == VideoQuality.uhd4k
-                                ? 'Ultra High Definition • Highest quality'
-                                : (q == VideoQuality.fullHd1080
-                                    ? 'High definition • Crisp detail'
-                                    : (q == VideoQuality.hd720
-                                        ? 'Standard HD • Smooth streaming'
-                                        : 'Standard definition • Lower data usage'))),
+                        'Available in this stream${height == currentHeight ? ' • Current' : ''}',
                         style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.6),
                             fontSize: 11),
                       ),
-                      onTap: () =>
-                          Navigator.pop(ctx, _QualityOption.quality(q)),
+                      onTap: () => Navigator.pop(
+                          ctx, _QualityOption.resolution(height)),
                     );
                   },
                 ),
@@ -4042,12 +4175,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return;
     }
 
+    if (result.resolutionHeight != null) {
+      await _applyExactResolution(result.resolutionHeight!);
+      _showControls();
+      return;
+    }
+
     if (result.isOffline) {
       final dl = result.downloadItem ?? completedDownload;
       if (isOffline) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Already playing downloaded ${_qualityShortName(dl?.quality ?? _servedQuality)} file',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -4079,8 +4218,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           initialPosition: currentPos,
         );
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Switched to offline download (${_qualityShortName(dl.quality)})',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -4096,6 +4235,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return;
     }
 
+    _manualResolutionHeight = null;
+    StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
     final selectedQuality = result.quality;
     if (selectedQuality == null) {
       _showControls();
@@ -4106,8 +4247,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (completedDownload != null &&
           completedDownload.quality == selectedQuality) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Already playing downloaded ${_qualityShortName(selectedQuality)} file (Offline)',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -4159,8 +4300,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
         if (mounted) {
           setState(() => _isSwitchingStream = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Switched to ${selectedQuality.label} (Online Stream)',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -4178,8 +4319,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         );
         if (mounted) {
           setState(() => _isSwitchingStream = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Cannot switch resolution: No internet connection. Continuing offline playback.',
                 style: TextStyle(color: Colors.white, fontSize: 13),
@@ -4224,8 +4365,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
             content: Text(
               selectedQuality == VideoQuality.auto
                   ? 'Quality set to Auto (Smooth adaptive streaming)'
@@ -4287,8 +4428,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         final copyText = _activeUrl ?? _resolvedCdn!;
                         Clipboard.setData(ClipboardData(text: copyText));
                         Navigator.pop(ctx);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
                             content: Text('Stream URL copied to clipboard'),
                             behavior: SnackBarBehavior.floating,
                           ),
@@ -4449,8 +4590,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       style: TextStyle(color: AppColors.onSurfaceVariant)),
                   onTap: () {
                     Navigator.pop(ctx);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        margin: _playerSnackBarMargin(),
                         content: Text(
                           'Sleep timer coming soon',
                           style: TextStyle(color: Colors.white, fontSize: 13),
@@ -6973,14 +7114,22 @@ class _QualityOption {
   final VideoQuality? quality;
   final bool isOffline;
   final DownloadItem? downloadItem;
+  final int? resolutionHeight;
 
   const _QualityOption.quality(this.quality)
       : isOffline = false,
-        downloadItem = null;
+        downloadItem = null,
+        resolutionHeight = null;
+
+  const _QualityOption.resolution(this.resolutionHeight)
+      : isOffline = false,
+        downloadItem = null,
+        quality = null;
 
   const _QualityOption.offline(this.downloadItem)
       : isOffline = true,
-        quality = null;
+        quality = null,
+        resolutionHeight = null;
 }
 
 enum _RippleSide { left, right }

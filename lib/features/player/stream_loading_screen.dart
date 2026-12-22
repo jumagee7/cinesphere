@@ -64,6 +64,7 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
       _autoRetryCount = 0;
     }
     if (!mounted) return;
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     setState(() {
       _hasError = false;
       _error = null;
@@ -207,6 +208,10 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
         st,
       );
       if (!mounted) return;
+      // Stream resolution failures show an actionable error surface, not a
+      // fullscreen video. Restore system bars so Android navigation remains
+      // available while the user retries or leaves the screen.
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       setState(() {
         _hasError = true;
         _error = e.toString();

@@ -56,6 +56,7 @@ class StreamProxyService {
   int _startRequestId = 0;
   final http.Client _client = http.Client();
   VideoQuality _qualityTarget = VideoQuality.auto;
+  int? _qualityTargetHeightOverride;
   String? _audioTargetLanguage;
   String? _initialManifest;
   List<String> _obfHosts = const [];
@@ -133,6 +134,15 @@ class StreamProxyService {
 
   bool get isRunning => _server != null;
   bool get isLocalMode => _localEntryFile != null;
+
+  /// Exact variant heights discovered in the active HLS master playlist.
+  /// Empty until the proxy has parsed the current stream manifest.
+  List<int> get availableResolutions => _knownVariants
+      .map((variant) => variant.height)
+      .where((height) => height > 0)
+      .toSet()
+      .toList()
+    ..sort((a, b) => b.compareTo(a));
   Duration get slowRequestThreshold => _slowRequestThreshold;
   ProxyRequestStats get requestStats => ProxyRequestStats(
         totalRequests: _requestCount,
@@ -177,8 +187,16 @@ class StreamProxyService {
 
   /// Configures target quality for HLS streams (e.g. 1080p, 720p, 480p, auto).
   void setQualityTarget(VideoQuality quality) {
+    _qualityTargetHeightOverride = null;
     _qualityTarget = quality;
     _log('StreamProxy quality target set to: ${quality.name}');
+  }
+
+  /// Pins an exact height discovered in the active master playlist.
+  void setQualityTargetHeight(int height) {
+    _qualityTargetHeightOverride = height > 0 ? height : null;
+    _qualityTarget = VideoQuality.sd480;
+    _log('StreamProxy exact quality target set to: ${height}p');
   }
 
   /// Marks whether the player pinned a concrete quality. This only changes the
@@ -1355,8 +1373,8 @@ class StreamProxyService {
     } else if (_qualityTarget == VideoQuality.highest) {
       variants.sort((a, b) => b.height.compareTo(a.height));
     } else {
-      int targetHeight = 1080;
-      switch (_qualityTarget) {
+      int targetHeight = _qualityTargetHeightOverride ?? 1080;
+      if (_qualityTargetHeightOverride == null) switch (_qualityTarget) {
         case VideoQuality.uhd4k:
           targetHeight = 2160;
           break;

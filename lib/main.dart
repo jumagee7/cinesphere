@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:media_kit/media_kit.dart';
 import 'app.dart';
@@ -23,6 +24,9 @@ final _navigatorKey = GlobalKey<NavigatorState>();
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Keep Android navigation available on startup and on non-player screens.
+  // The fullscreen player opts into immersive mode only while it is active.
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   MediaKit.ensureInitialized();
 
   // Initialize diagnostic telemetry hub early
