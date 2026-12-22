@@ -144,6 +144,17 @@ jobs:
         run: |
           v=${{ steps.version.outputs.value }}
           tag="v$v"
+          # Older concurrent builds must never roll the public update pointer
+          # backwards after a newer APK has already been published.
+          if [ -f docs/latest.json ]; then
+            current_tag=$(python3 -c 'import json; print(json.load(open("docs/latest.json")).get("tag", ""))')
+            current_version="${current_tag#v}"
+            newest_version=$(printf '%s\\n%s\\n' "$current_version" "$v" | sort -V | tail -n1)
+            if [ -n "$current_version" ] && [ "$newest_version" != "$v" ]; then
+              echo "Skipping stale manifest update: $tag is older than $current_tag."
+              exit 0
+            fi
+          fi
           manifest=$(cat <<EOF
           {
             "tag": "$tag",
