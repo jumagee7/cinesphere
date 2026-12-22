@@ -4250,6 +4250,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return;
     }
 
+    _manualResolutionHeight = null;
+    StreamProxyService.instance.setQualityTarget(_proxyQualityTarget);
     final selectedQuality = result.quality;
     if (selectedQuality == null) {
       _showControls();
