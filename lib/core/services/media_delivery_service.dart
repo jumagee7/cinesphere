@@ -509,9 +509,11 @@ class MediaDeliveryService extends ChangeNotifier {
 
     final isSegmented = sourcePath.toLowerCase().endsWith('.m3u8');
     String? temporaryMp4;
+    var exportStage = 'initialization';
     try {
       var mp4Path = sourcePath;
       if (isSegmented) {
+        exportStage = 'HLS-to-MP4 conversion';
         final tempDir = await getTemporaryDirectory();
         final safeId = id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
         temporaryMp4 =
@@ -548,6 +550,7 @@ class MediaDeliveryService extends ChangeNotifier {
         episode: item.episode,
         episodeTitle: item.episodeTitle,
       );
+      exportStage = 'copying MP4 into Android Downloads';
       final location = await PlatformMediaChannel.exportMp4ToDownloads(
         sourcePath: mp4Path,
         fileName: fileName,
@@ -556,6 +559,7 @@ class MediaDeliveryService extends ChangeNotifier {
 
       var sourceDeleted = false;
       if (deleteAfterExport) {
+        exportStage = 'deleting the original download';
         sourceDeleted = await _deleteFromDisk(id, item);
         if (sourceDeleted) {
           _downloads.removeWhere((download) => download.id == id);
@@ -563,10 +567,24 @@ class MediaDeliveryService extends ChangeNotifier {
           notifyListeners();
         }
       }
+      DiagnosticService.instance.log(
+        'DownloadExport',
+        'MP4 export completed successfully for "${item.title}".',
+        level: LogLevel.success,
+        details: 'Stage: completed; destination: $location',
+      );
       return DownloadExportResult(
         location: location,
         sourceDeleted: sourceDeleted,
       );
+    } catch (error, stackTrace) {
+      DiagnosticService.instance.error(
+        'DownloadExport',
+        'MP4 export failed during $exportStage for "${item.title}".',
+        error,
+        stackTrace,
+      );
+      rethrow;
     } finally {
       if (temporaryMp4 != null) {
         try {
