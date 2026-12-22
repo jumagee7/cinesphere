@@ -343,7 +343,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   final ValueNotifier<String> _displaySubtitleNotifier = ValueNotifier('');
   List<sub_pkg.Subtitle>? _subtitleCues;
   SubtitleTrack? _selectedSubtitleTrack;
-  int _subtitleAdvanceMs = 0;
+  int _subtitleAdvanceMs = 300;
   int _subtitleLoadSeq = 0;
   bool _loadingExternalSubs = false;
   bool _externalSubsFetched = false;
@@ -3699,9 +3699,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           IconButton(
                             tooltip: 'Reset subtitle timing',
                             visualDensity: VisualDensity.compact,
-                            onPressed: _subtitleAdvanceMs == 0
+                            onPressed: _subtitleAdvanceMs == 300
                                 ? null
-                                : () => setState(() => _subtitleAdvanceMs = 0),
+                                : () => setState(() => _subtitleAdvanceMs = 300),
                             icon: const Icon(Icons.restart_alt_rounded, size: 18),
                           ),
                         ],
