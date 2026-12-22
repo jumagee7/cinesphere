@@ -848,6 +848,28 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                         ],
                       ),
                     ),
+                    Positioned(
+                      left: 18,
+                      right: 18,
+                      bottom: 18,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.black.withValues(alpha: 0.0),
+                              Colors.black.withValues(alpha: 0.88),
+                            ],
+                          ),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 28, 10, 10),
+                          child: _buildActions(movie, library),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -906,8 +928,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                         height: 1.45,
                       ),
                     ),
-                    SizedBox(height: compactTv ? 10 : 20),
-                    _buildActions(movie, library),
+
                   ],
                 ),
               ),
