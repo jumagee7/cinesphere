@@ -215,6 +215,7 @@ class VideoPlayerScreen extends StatefulWidget {
     String? masterPlaylist,
     bool downloadPlayback = false,
     bool isLive = false,
+    Duration? initialPosition,
     VoidCallback? onPlayNext,
     VoidCallback? onPlayPrevious,
     ValueChanged<EpisodeItem>? onSelectDownloadedEpisode,
