@@ -1125,7 +1125,6 @@ class _SwitchTile extends StatelessWidget {
     required this.icon,
     required this.title,
     this.subtitle,
-    this.valueLabel,
     required this.value,
     required this.onChanged,
   });
@@ -1312,6 +1311,7 @@ class _SliderTile extends StatelessWidget {
     required this.icon,
     required this.title,
     this.subtitle,
+    this.valueLabel,
     required this.value,
     required this.min,
     required this.max,
