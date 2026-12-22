@@ -107,6 +107,9 @@ class AuthenticatedAppShell extends StatefulWidget {
 bool _updateCheckStarted = false;
 
 class _AuthenticatedAppShellState extends State<AuthenticatedAppShell> {
+  AppUpdate? _pendingUpdate;
+  bool _updateDialogShowing = false;
+
   @override
   void initState() {
     super.initState();
@@ -116,22 +119,48 @@ class _AuthenticatedAppShellState extends State<AuthenticatedAppShell> {
     }
   }
 
-  Future<void> _checkForUpdate() async {
+  Future<void> _checkForUpdate({int retry = 0}) async {
     // Let the shell settle first, then ask GitHub quietly in the background.
-    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    await Future<void>.delayed(Duration(
+      milliseconds: retry == 0 ? 1200 : 20000 * retry,
+    ));
     if (!mounted) return;
-    final update = await UpdateService.check();
-    if (!mounted || update == null) return;
+    try {
+      final update = await UpdateService.check();
+      if (!mounted || update == null) return;
+      _pendingUpdate = update;
+      _showPendingUpdateIfReady();
+    } catch (error, stackTrace) {
+      debugPrint('App update check failed (attempt ${retry + 1}): $error');
+      debugPrintStack(stackTrace: stackTrace);
+      // A transient GitHub/network failure must not permanently disable
+      // updates for this app session. Retry quietly before giving up.
+      if (retry < 2) _checkForUpdate(retry: retry + 1);
+    }
+  }
 
-    // Never stack the prompt over the first-run asks or another route.
+  void _showPendingUpdateIfReady() {
+    if (!mounted || _pendingUpdate == null || _updateDialogShowing) return;
     final settings = context.read<SettingsService>();
     final auth = context.read<AuthService>();
     final firstRunAsksUp = !settings.hasChosenLayout ||
         (!auth.isTraktConnected && !auth.hasDismissedTraktPrompt);
-    if (firstRunAsksUp) return;
-    if (ModalRoute.of(context)?.isCurrent != true) return;
+    if (firstRunAsksUp || ModalRoute.of(context)?.isCurrent != true) return;
 
-    await showAppUpdateDialog(context, update);
+    final update = _pendingUpdate!;
+    _pendingUpdate = null;
+    _updateDialogShowing = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _updateDialogShowing = false;
+        return;
+      }
+      try {
+        await showAppUpdateDialog(context, update);
+      } finally {
+        _updateDialogShowing = false;
+      }
+    });
   }
 
   @override
@@ -140,6 +169,7 @@ class _AuthenticatedAppShellState extends State<AuthenticatedAppShell> {
     final auth = context.watch<AuthService>();
     final overlayUp = !settings.hasChosenLayout ||
         (!auth.isTraktConnected && !auth.hasDismissedTraktPrompt);
+    if (!overlayUp) _showPendingUpdateIfReady();
 
     return Stack(
       children: [
