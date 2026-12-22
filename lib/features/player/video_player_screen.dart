@@ -5858,22 +5858,29 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           if (text.isEmpty) return const SizedBox.shrink();
           return IgnorePointer(
             child: Center(
-              child: Text(
-                text,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: _subtitleFontSize,
-                  fontWeight: FontWeight.w600,
-                  height: 1.3,
-                  // Keep the video visible behind captions; a strong text
-                  // shadow preserves readability without a subtitle box.
-                  shadows: const [
-                    Shadow(color: Colors.black, blurRadius: 5, offset: Offset(1, 1)),
-                    Shadow(color: Colors.black, blurRadius: 2, offset: Offset(-1, -1)),
-                    Shadow(color: Colors.black, blurRadius: 2, offset: Offset(1, -1)),
-                    Shadow(color: Colors.black, blurRadius: 2, offset: Offset(-1, 1)),
-                  ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  // Restore the original black caption surface, but keep it
+                  // strongly transparent so the video remains visible.
+                  color: Colors.black.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: _subtitleFontSize,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    shadows: const [
+                      Shadow(color: Colors.black, blurRadius: 5, offset: Offset(1, 1)),
+                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(-1, -1)),
+                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(1, -1)),
+                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(-1, 1)),
+                    ],
+                  ),
                 ),
               ),
             ),
