@@ -486,7 +486,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   void setSubtitleDelayMs(int value) {
-    _subtitleDelayMs = value.clamp(-10000, 10000);
+    _subtitleDelayMs = value.clamp(-10000, 10000).toInt();
     _persistInt('subtitleDelayMs', _subtitleDelayMs);
     notifyListeners();
   }
