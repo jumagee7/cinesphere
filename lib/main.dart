@@ -63,12 +63,21 @@ void main() async {
       return;
     }
     final type = movie.isTV ? 'shows' : 'movies';
-    if (added) {
-      await TraktService.addToWatchlist(token,
-          imdbId: movie.imdbId, title: movie.title, type: type);
-    } else {
-      await TraktService.removeFromWatchlist(token,
-          imdbId: movie.imdbId, title: movie.title, type: type);
+    final accepted = added
+        ? await TraktService.addToWatchlist(
+            token,
+            imdbId: movie.imdbId,
+            title: movie.title,
+            type: type,
+          )
+        : await TraktService.removeFromWatchlist(
+            token,
+            imdbId: movie.imdbId,
+            title: movie.title,
+            type: type,
+          );
+    if (!accepted) {
+      throw StateError('Trakt rejected the watchlist update for "${movie.title}".');
     }
   };
   libraryService.onHistoryRemoved = (movie) async {
@@ -96,7 +105,10 @@ void main() async {
         token == null) {
       return;
     }
-    await TraktService.removePlaybackItem(token, playbackId);
+    final removed = await TraktService.removePlaybackItem(token, playbackId);
+    if (!removed) {
+      throw StateError('Trakt rejected playback removal for ID $playbackId.');
+    }
   };
 
   // Single service responsible for BOTH streaming and downloads.
@@ -157,6 +169,16 @@ void main() async {
       child: VyroApp(navigatorKey: _navigatorKey),
     ),
   );
+
+  // Keep Trakt's cloud library aligned after sign-in, on startup, and when
+  // the app returns to the foreground. The coordinator serializes requests
+  // and throttles repeated auth/settings notifications.
+  final traktSync = _TraktSyncLifecycle(
+    auth: authService,
+    settings: settingsService,
+    library: libraryService,
+  )..start();
+  traktSync.syncNow();
 }
 
 /// Crash Reporting writes uncaught errors into the Diagnostics log, which the
@@ -184,4 +206,74 @@ void _installCrashHandlers(SettingsService settings) {
     }
     return false;
   };
+}
+
+
+/// Performs a guarded two-way Trakt sync at useful lifecycle boundaries.
+class _TraktSyncLifecycle with WidgetsBindingObserver {
+  _TraktSyncLifecycle({
+    required this.auth,
+    required this.settings,
+    required this.library,
+  });
+
+  final AuthService auth;
+  final SettingsService settings;
+  final LibraryService library;
+  bool _syncing = false;
+  DateTime? _lastAttempt;
+
+  void start() {
+    WidgetsBinding.instance.addObserver(this);
+    auth.addListener(syncNow);
+    settings.addListener(syncNow);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) syncNow();
+  }
+
+  Future<void> syncNow() async {
+    if (_syncing || !auth.isLoggedIn ||
+        (!settings.syncWatchHistory && !settings.syncWatchlist)) {
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastAttempt != null &&
+        now.difference(_lastAttempt!) < const Duration(seconds: 45)) {
+      return;
+    }
+    _syncing = true;
+    _lastAttempt = now;
+    try {
+      final token = await auth.ensureTraktAccessToken();
+      if (token == null || !auth.isLoggedIn) return;
+      final ok = await library.syncFromTrakt(
+        token,
+        history: settings.syncWatchHistory,
+        watchlist: settings.syncWatchlist,
+      );
+      if (ok) {
+        DiagnosticService.instance.success(
+          'TraktSync',
+          'Trakt library sync completed.',
+        );
+      } else {
+        DiagnosticService.instance.warning(
+          'TraktSync',
+          'Trakt library sync did not complete; it will retry at the next sync opportunity.',
+        );
+      }
+    } catch (error, stackTrace) {
+      DiagnosticService.instance.error(
+        'TraktSync',
+        'Automatic Trakt library sync failed.',
+        error,
+        stackTrace,
+      );
+    } finally {
+      _syncing = false;
+    }
+  }
 }
