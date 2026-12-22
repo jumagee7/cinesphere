@@ -752,7 +752,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     LibraryService library,
   ) {
     final size = MediaQuery.sizeOf(context);
-    final posterWidth = (size.height * 0.62).clamp(300.0, size.width * 0.43);
+    final posterWidth =
+        (size.height * 0.62).clamp(300.0, size.width * 0.43).toDouble();
     return SizedBox(
       height: size.height,
       child: Padding(
