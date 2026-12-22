@@ -752,6 +752,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     LibraryService library,
   ) {
     final size = MediaQuery.sizeOf(context);
+    final compactTv = size.height < 600;
     final posterWidth =
         (size.height * 0.62).clamp(300.0, size.width * 0.43).toDouble();
     return SizedBox(
@@ -870,17 +871,17 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    SizedBox(height: compactTv ? 8 : 14),
                     Text(
                       movie.title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: AppTheme.heroTitle.copyWith(
-                        fontSize: 30,
+                        fontSize: compactTv ? 24 : 30,
                         height: 1.08,
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    SizedBox(height: compactTv ? 6 : 10),
                     Row(
                       children: [
                         StarRating(rating: movie.rating),
@@ -895,17 +896,17 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    SizedBox(height: compactTv ? 8 : 14),
                     Text(
                       movie.description,
-                      maxLines: 4,
+                      maxLines: compactTv ? 2 : 4,
                       overflow: TextOverflow.ellipsis,
                       style: AppTheme.metadata.copyWith(
                         color: AppColors.onSurfaceVariant,
                         height: 1.45,
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    SizedBox(height: compactTv ? 10 : 20),
                     _buildActions(movie, library),
                   ],
                 ),
@@ -1333,6 +1334,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     }
 
     if (context.read<SettingsService>().useTvLayout) {
+      final compactTv = MediaQuery.sizeOf(context).height < 600;
+      final actionGap = compactTv ? 5.0 : 8.0;
       Widget actionButton({
         required String label,
         required IconData icon,
@@ -1343,7 +1346,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       }) {
         return SizedBox(
           width: double.infinity,
-          height: 46,
+          height: compactTv ? 40 : 46,
           child: TvButton(
             onSelect: onPressed,
             semanticLabel: label,
@@ -1395,7 +1398,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             highlighted: true,
             autofocus: true,
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: actionGap),
           actionButton(
             label: 'Watch Trailer',
             icon: Icons.play_circle_outline_rounded,
@@ -1409,7 +1412,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               onPressed: removeFromHistory,
             ),
           ],
-          const SizedBox(height: 8),
+          SizedBox(height: actionGap),
           actionButton(
             label: isDownloading
                 ? 'Downloading…'
