@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/models/movie.dart';
 import '../../core/services/library_service.dart';
 import 'stream_loading_screen.dart';
+import 'video_player_screen.dart';
 
 /// Single entry point for "play this title" across all screens.
 ///
@@ -48,7 +49,18 @@ Future<void> launchPlayer(
 
   HapticFeedback.lightImpact();
 
-  await Navigator.of(context).push(
+  final navigator = Navigator.of(context);
+  // A LAN Play on TV command (or another launch action) can arrive while a
+  // player route is already active. Pop that route first so its controller is
+  // disposed before the new stream starts; otherwise both videos keep audio
+  // and decoding alive underneath each other.
+  if (VideoPlayerScreen.hasActivePlayback) {
+    final closedPreviousPlayer = await navigator.maybePop();
+    if (!closedPreviousPlayer) return;
+    await Future<void>.delayed(const Duration(milliseconds: 260));
+  }
+
+  await navigator.push(
     PageRouteBuilder(
       pageBuilder: (_, __, ___) => StreamLoadingScreen(
         movie: movie,
