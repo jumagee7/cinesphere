@@ -4,10 +4,12 @@ import 'package:provider/provider.dart';
 
 import '../../core/models/profile.dart';
 import '../../core/services/profile_service.dart';
+import '../../core/services/settings_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../features/settings/settings_screen.dart';
 import 'tv_focus.dart';
+import 'tv_keyboard.dart';
 
 /// Circular profile avatar used across app bars. Tapping opens the profile
 /// switcher sheet. Matches the visual style of the home app-bar button.
@@ -202,36 +204,111 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
 
   Future<void> _promptAdd(BuildContext context, ProfileService service) async {
     final controller = TextEditingController();
+    final useTvKeyboard = context.read<SettingsService>().useTvLayout;
     final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surfaceContainerHigh,
-        title: const Text('New profile', style: TextStyle(color: Colors.white)),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          style: const TextStyle(color: Colors.white),
-          decoration: const InputDecoration(
-            hintText: 'Profile name',
-            hintStyle: TextStyle(color: AppColors.onSurfaceVariant),
+      builder: (ctx) {
+        var keyboardOpen = useTvKeyboard;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            backgroundColor: AppColors.surfaceContainerHigh,
+            title: const Text('New profile',
+                style: TextStyle(color: Colors.white)),
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: controller,
+                    autofocus: !useTvKeyboard,
+                    readOnly: useTvKeyboard,
+                    onTap: useTvKeyboard
+                        ? () => setDialogState(() => keyboardOpen = true)
+                        : null,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      hintText: 'Profile name',
+                      hintStyle:
+                          TextStyle(color: AppColors.onSurfaceVariant),
+                    ),
+                  ),
+                  if (useTvKeyboard && keyboardOpen) ...[
+                    const SizedBox(height: 12),
+                    TvKeyboard(
+                      text: controller.text,
+                      onCharacter: (character) {
+                        final selection = controller.selection;
+                        final start = selection.isValid
+                            ? selection.start
+                            : controller.text.length;
+                        final end = selection.isValid
+                            ? selection.end
+                            : controller.text.length;
+                        final value = controller.text.replaceRange(
+                            start, end, character);
+                        controller.value = TextEditingValue(
+                          text: value,
+                          selection: TextSelection.collapsed(
+                              offset: start + character.length),
+                        );
+                        setDialogState(() {});
+                      },
+                      onBackspace: () {
+                        final selection = controller.selection;
+                        final start = selection.isValid
+                            ? selection.start
+                            : controller.text.length;
+                        final end = selection.isValid
+                            ? selection.end
+                            : controller.text.length;
+                        if (start == end && start > 0) {
+                          controller.value = TextEditingValue(
+                            text: controller.text.replaceRange(
+                                start - 1, start, ''),
+                            selection:
+                                TextSelection.collapsed(offset: start - 1),
+                          );
+                        } else if (start != end) {
+                          controller.value = TextEditingValue(
+                            text: controller.text.replaceRange(start, end, ''),
+                            selection: TextSelection.collapsed(offset: start),
+                          );
+                        }
+                        setDialogState(() {});
+                      },
+                      onClear: () {
+                        controller.clear();
+                        setDialogState(() {});
+                      },
+                      onSubmit: () =>
+                          Navigator.pop(ctx, controller.text),
+                      onDismiss: () =>
+                          setDialogState(() => keyboardOpen = false),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                style: TextButton.styleFrom(
+                    foregroundColor: AppColors.onSurfaceVariant),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, controller.text),
+                style: TextButton.styleFrom(
+                    foregroundColor: AppColors.primaryLight),
+                child: const Text('Create'),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            style: TextButton.styleFrom(
-                foregroundColor: AppColors.onSurfaceVariant),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            style:
-                TextButton.styleFrom(foregroundColor: AppColors.primaryLight),
-            child: const Text('Create'),
-          ),
-        ],
-      ),
+        );
+      },
     );
+    controller.dispose();
     if (name != null && name.trim().isNotEmpty) {
       await service.addProfile(name: name);
     }
