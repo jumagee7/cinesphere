@@ -595,10 +595,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   VideoQuality get _proxyQualityTarget =>
       _usesNativeVideoTrackSelection ? VideoQuality.auto : _servedQuality;
 
-  /// Auto starts at 1080p on TV as it does on Android phones. The adaptive
-  /// sampler can still step down after sustained, genuine network pressure.
-  VideoQuality get _autoStartQuality =>
-      _tvLayout ? VideoQuality.fullHd1080 : _linkQuality;
+  /// Proxied Auto starts at 720p, then promotes only after sustained upstream
+  /// throughput and buffer headroom prove that 1080p is safe. Starting at the
+  /// connectivity ceiling made Auto begin above the link's real capacity.
+  VideoQuality get _autoStartQuality => VideoQuality.hd720;
 
   /// True when current playback is served from local offline storage or downloaded media.
   bool get _isCurrentSourceOffline =>
@@ -619,7 +619,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       !_tvLayout &&
       !_currentControllerUsesProxy &&
       !_isCurrentSourceOffline &&
-      _supportsQualitySelection;
+      _supportsQualitySelection &&
+      _usesNativeVideoTrackSelection;
 
   static int _rungOf(VideoQuality q) {
     switch (q) {
@@ -2285,9 +2286,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
       _scheduleHide();
       if (!widget.isLive) _startScrobbling();
-      if (_usesNativeVideoTrackSelection &&
-          _servedQuality != VideoQuality.auto) {
-        unawaited(_selectNativeVideoQuality(controller, _servedQuality));
+      if (_usesNativeVideoTrackSelection) {
+        // In native Auto mode, explicitly release any initial fixed track.
+        // Selecting _servedQuality here pinned the link-ceiling rung (often
+        // 1080p) while the adaptive engine was disabled, so Auto could buffer
+        // indefinitely instead of allowing ExoPlayer to adapt at segment
+        // boundaries.
+        final initialTrack = _quality == VideoQuality.auto &&
+                !_currentControllerUsesProxy
+            ? VideoQuality.auto
+            : _servedQuality;
+        unawaited(_selectNativeVideoQuality(controller, initialTrack));
       }
     }).catchError((Object err) {
       if (!mounted || _controller != controller) return;
