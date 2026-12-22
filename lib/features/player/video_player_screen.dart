@@ -4080,29 +4080,34 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                       : path.endsWith('.webm')
                                           ? 'video/webm'
                                           : 'video/mp4';
-                              await GoogleCastRemoteMediaClient.instance.loadMedia(
-                                GoogleCastMediaInformation(
-                                  contentId: uri.toString(),
-                                  contentUrl: uri,
-                                  contentType: mime,
-                                  streamType: CastMediaStreamType.buffered,
-                                  metadata: GoogleCastMovieMediaMetadata(
-                                    title: widget.movie.title,
-                                    images: widget.movie.imageUrl.isEmpty
-                                        ? const []
-                                        : [
-                                            GoogleCastImage(
-                                              url: Uri.parse(widget.movie.imageUrl),
-                                              height: 480,
-                                              width: 320,
-                                            ),
-                                          ],
-                                  ),
+                              final mediaInformation = GoogleCastMediaInformation(
+                                contentId: uri.toString(),
+                                contentUrl: uri,
+                                contentType: mime,
+                                streamType: CastMediaStreamType.buffered,
+                                metadata: GoogleCastMovieMediaMetadata(
+                                  title: widget.movie.title,
+                                  images: widget.movie.imageUrl.isEmpty
+                                      ? const []
+                                      : [
+                                          GoogleCastImage(
+                                            url: Uri.parse(widget.movie.imageUrl),
+                                            height: 480,
+                                            width: 320,
+                                          ),
+                                        ],
                                 ),
-                                options: GoogleCastMediaLoadOptions(
-                                  autoplay: true,
-                                  playPosition: _controller?.value.position ??
-                                      Duration.zero,
+                              );
+                              await GoogleCastRemoteMediaClient.instance.queueLoadItems(
+                                [
+                                  GoogleCastQueueItem(
+                                    mediaInformation: mediaInformation,
+                                  ),
+                                ],
+                                options: GoogleCastQueueLoadOptions(
+                                  startIndex: 0,
+                                  playPosition:
+                                      _controller?.value.position ?? Duration.zero,
                                 ),
                               );
                               if (!mounted) return;
