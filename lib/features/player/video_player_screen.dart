@@ -167,6 +167,7 @@ class VideoPlayerScreen extends StatefulWidget {
   /// Linear live TV: no watch history, progress, scrobbling, intro detection
   /// or episode navigation — the stream has no beginning or end to track.
   final bool isLive;
+  final Duration? initialPosition;
 
   final VoidCallback? onPlayNext;
   final VoidCallback? onPlayPrevious;
@@ -190,6 +191,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.obfHosts = const [],
     this.downloadPlayback = false,
     this.isLive = false,
+    this.initialPosition,
     this.onPlayNext,
     this.onPlayPrevious,
     this.onSelectDownloadedEpisode,
@@ -244,6 +246,7 @@ class VideoPlayerScreen extends StatefulWidget {
       masterPlaylist: masterPlaylist,
       downloadPlayback: downloadPlayback,
       isLive: isLive,
+      initialPosition: initialPosition,
       onPlayNext: onPlayNext,
       onPlayPrevious: onPlayPrevious,
       onSelectDownloadedEpisode: onSelectDownloadedEpisode,
@@ -2209,6 +2212,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _publishControllerState(controller);
       setState(() {});
 
+      // A LAN handoff position takes precedence over locally saved progress.
+      if (widget.initialPosition != null && widget.initialPosition! > Duration.zero) {
+        final requested = widget.initialPosition!;
+        final duration = controller.value.duration;
+        final safePosition = duration > Duration.zero && requested >= duration
+            ? duration - const Duration(seconds: 2)
+            : requested;
+        controller.seekTo(safePosition);
+        diagnostics.DiagnosticService.instance.info(
+          'LANPlayback', 'Resuming TV handoff at ${safePosition.inSeconds}s');
+      } else {
       // Resume from requested position (e.g. source/resolution switch) or saved
       // position if available (from Trakt or local watch history).
       if (_pendingSeekPosition != null) {
@@ -2251,6 +2265,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             );
           }
         }
+      }
+
       }
 
       if (_wantsPlayback) {
