@@ -54,11 +54,17 @@ Future<void> launchPlayer(
   // player route is already active. Pop that route first so its controller is
   // disposed before the new stream starts; otherwise both videos keep audio
   // and decoding alive underneath each other.
-  if (VideoPlayerScreen.hasActivePlayback) {
-    final closedPreviousPlayer = await navigator.maybePop();
-    if (!closedPreviousPlayer) return;
+  var popAttempts = 0;
+  while (VideoPlayerScreen.hasActivePlayback && popAttempts < 4) {
+    final handled = await navigator.maybePop();
+    if (!handled) return;
+    popAttempts++;
     await Future<void>.delayed(const Duration(milliseconds: 260));
   }
+  // PopScope may consume Back to dismiss an overlay without removing the
+  // player route. Never start another stream unless the previous controllers
+  // have actually left the widget tree.
+  if (VideoPlayerScreen.hasActivePlayback) return;
 
   await navigator.push(
     PageRouteBuilder(
