@@ -16,6 +16,48 @@ void main() {
     });
   });
 
+
+  group('UpdateService.selectApkUrlForTesting', () {
+    const assets = [
+      {
+        'name': 'Vyro-arm64-v8a.apk',
+        'browser_download_url': 'https://example.com/arm64.apk',
+      },
+      {
+        'name': 'Vyro-armeabi-v7a.apk',
+        'browser_download_url': 'https://example.com/armv7.apk',
+      },
+      {
+        'name': 'Vyro-x86_64.apk',
+        'browser_download_url': 'https://example.com/x86_64.apk',
+      },
+    ];
+
+    test('selects the exact supported ABI, not the first APK', () {
+      expect(
+        UpdateService.selectApkUrlForTesting(assets, ['armeabi-v7a']),
+        'https://example.com/armv7.apk',
+      );
+      expect(
+        UpdateService.selectApkUrlForTesting(assets, ['x86_64']),
+        'https://example.com/x86_64.apk',
+      );
+    });
+
+    test('does not guess an architecture when detection fails', () {
+      expect(UpdateService.selectApkUrlForTesting(assets, []), isNull);
+      expect(
+        UpdateService.selectApkUrlForTesting([
+          {
+            'name': 'Vyro-universal.apk',
+            'browser_download_url': 'https://example.com/universal.apk',
+          },
+        ], []),
+        'https://example.com/universal.apk',
+      );
+    });
+  });
+
   group('UpdateService.isNewer', () {
     test('compares version parts numerically', () {
       expect(UpdateService.isNewer('1.2.0', '1.1.9'), isTrue);
