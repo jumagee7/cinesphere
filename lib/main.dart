@@ -59,12 +59,21 @@ void main() async {
       return;
     }
     final type = movie.isTV ? 'shows' : 'movies';
-    if (added) {
-      await TraktService.addToWatchlist(token,
-          imdbId: movie.imdbId, title: movie.title, type: type);
-    } else {
-      await TraktService.removeFromWatchlist(token,
-          imdbId: movie.imdbId, title: movie.title, type: type);
+    final accepted = added
+        ? await TraktService.addToWatchlist(
+            token,
+            imdbId: movie.imdbId,
+            title: movie.title,
+            type: type,
+          )
+        : await TraktService.removeFromWatchlist(
+            token,
+            imdbId: movie.imdbId,
+            title: movie.title,
+            type: type,
+          );
+    if (!accepted) {
+      throw StateError('Trakt rejected the watchlist update for "${movie.title}".');
     }
   };
   libraryService.onHistoryRemoved = (movie) async {
@@ -92,7 +101,10 @@ void main() async {
         token == null) {
       return;
     }
-    await TraktService.removePlaybackItem(token, playbackId);
+    final removed = await TraktService.removePlaybackItem(token, playbackId);
+    if (!removed) {
+      throw StateError('Trakt rejected playback removal for ID $playbackId.');
+    }
   };
 
   // Single service responsible for BOTH streaming and downloads.
