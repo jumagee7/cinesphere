@@ -3614,19 +3614,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.surfaceContainerHigh,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: ValueListenableBuilder<int>(
-          valueListenable: _subtitleSheetVersion,
-          builder: (_, __, ___) => Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+        child: SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.82,
+          child: ValueListenableBuilder<int>(
+            valueListenable: _subtitleSheetVersion,
+            builder: (_, __, ___) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
@@ -3704,9 +3706,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     ),
                   )
                 else
-                  Flexible(
+                  Expanded(
                     child: ListView.builder(
-                      shrinkWrap: true,
                       itemCount: _activeSubtitles.length,
                       itemBuilder: (_, index) {
                         final track = _activeSubtitles[index];
@@ -3747,7 +3748,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       },
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -5326,6 +5328,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         },
                       ),
                     if (_error == null && !_inPip) _buildControlsOverlay(),
+                    if (_error == null && !_inPip && _subtitlesOn)
+                      _buildSubtitleOverlay(),
                     if (_error == null && !_inPip && _canBrowseEpisodes)
                       _buildEpisodesPanel(),
                   ],
@@ -5687,6 +5691,56 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
+  /// Render captions as a dedicated top-level player layer, after the
+  /// controls and gesture layers. This keeps the TV caption surface above the
+  /// video texture and prevents control-stack animations from clipping it.
+  Widget _buildSubtitleOverlay() {
+    final controlsVisible = _controlsVisible ||
+        !(_controller?.value.isInitialized ?? false);
+    return Positioned(
+      left: 24,
+      right: 24,
+      bottom: controlsVisible ? 96 : 32,
+      child: ValueListenableBuilder<String>(
+        valueListenable: _displaySubtitleNotifier,
+        builder: (_, text, __) {
+          if (text.isEmpty) return const SizedBox.shrink();
+          return IgnorePointer(
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.82),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: _subtitleFontSize,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    shadows: const [
+                      Shadow(
+                        color: Colors.black,
+                        blurRadius: 4,
+                        offset: Offset(1, 1),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildControlsOverlay() {
     final c = _controller;
     final isReady = c != null && c.value.isInitialized;
@@ -5793,50 +5847,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
             ),
           ],
-          if (_subtitlesOn)
-            ValueListenableBuilder<String>(
-              valueListenable: _displaySubtitleNotifier,
-              builder: (_, text, __) {
-                if (text.isEmpty) return const SizedBox.shrink();
-                return AnimatedPositioned(
-                  duration: dur,
-                  curve: curve,
-                  left: 24,
-                  right: 24,
-                  bottom: visible ? 96 : 32,
-                  child: IgnorePointer(
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.75),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          text,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: _subtitleFontSize,
-                            fontWeight: FontWeight.w600,
-                            height: 1.3,
-                            shadows: const [
-                              Shadow(
-                                color: Colors.black,
-                                blurRadius: 4,
-                                offset: Offset(1, 1),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-
           // ── Skip Intro button ─────────────────────────────────────────────
           ValueListenableBuilder<bool>(
             valueListenable: _skipIntroVisibilityNotifier,
