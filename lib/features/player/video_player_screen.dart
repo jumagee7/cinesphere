@@ -1823,9 +1823,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   SettingsService? _settingsService;
   AuthService? _authService;
 
+  static int _activePlaybackInstances = 0;
+  static bool get hasActivePlayback => _activePlaybackInstances > 0;
+
   @override
   void initState() {
     super.initState();
+    _activePlaybackInstances++;
     _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
     WidgetsBinding.instance.addTimingsCallback(_onFrameTimings);
     final settingsService = context.read<SettingsService>();
@@ -5707,6 +5711,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   @override
   void dispose() {
+    if (_activePlaybackInstances > 0) _activePlaybackInstances--;
     WidgetsBinding.instance.removeTimingsCallback(_onFrameTimings);
     _logUiFrameSummary();
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
