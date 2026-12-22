@@ -30,6 +30,7 @@ class LanPlaybackService extends ChangeNotifier {
   String? _token;
   bool _starting = false;
   String? _lastError;
+  int _pairAttempts = 0;
 
   /// Set by the app shell. The callback must validate the payload and route
   /// the supplied title/episode to the normal stream resolver.
@@ -85,6 +86,7 @@ class LanPlaybackService extends ChangeNotifier {
   /// minutes and is replaced whenever a new pairing session is requested.
   String createPairingPin() {
     final random = Random.secure();
+    _pairAttempts = 0;
     _pairingPin = List.generate(6, (_) => random.nextInt(10)).join();
     _pinExpiry?.cancel();
     _pinExpiry = Timer(const Duration(minutes: 5), () {
@@ -196,17 +198,30 @@ class LanPlaybackService extends ChangeNotifier {
       return;
     }
     try {
-      final payload = jsonDecode(await utf8.decoder.bind(request).join())
-          as Map<String, dynamic>;
+      if (request.method == 'OPTIONS') {
+        request.response.statusCode = HttpStatus.noContent;
+        await request.response.close();
+        return;
+      }
       if (request.method != 'POST') {
         request.response.statusCode = HttpStatus.methodNotAllowed;
         request.response.write(jsonEncode({'error': 'method_not_allowed'}));
-      } else if (request.uri.path == '/pair') {
+        return;
+      }
+      final payload = jsonDecode(await utf8.decoder.bind(request).join())
+          as Map<String, dynamic>;
+      if (request.uri.path == '/pair') {
         final pin = payload['pin']?.toString() ?? '';
-        if (_pairingPin == null || pin != _pairingPin) {
+        if (_pairingPin == null || pin != _pairingPin || _pairAttempts >= 5) {
+          _pairAttempts++;
           request.response.statusCode = HttpStatus.forbidden;
           request.response.write(jsonEncode({'error': 'invalid_or_expired_pin'}));
+          if (_pairAttempts >= 5) {
+            _pairingPin = null;
+            _pinExpiry?.cancel();
+          }
         } else {
+          _pairAttempts = 0;
           _pairingPin = null;
           _pinExpiry?.cancel();
           _token = _randomToken();
