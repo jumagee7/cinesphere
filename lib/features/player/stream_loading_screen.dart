@@ -22,6 +22,7 @@ class StreamLoadingScreen extends StatefulWidget {
   final int? season;
   final int? episode;
   final bool isTrailer;
+  final Duration? initialPosition;
 
   const StreamLoadingScreen({
     super.key,
@@ -29,6 +30,7 @@ class StreamLoadingScreen extends StatefulWidget {
     this.season,
     this.episode,
     this.isTrailer = false,
+    this.initialPosition,
   });
 
   @override
@@ -237,6 +239,7 @@ class _StreamLoadingScreenState extends State<StreamLoadingScreen> {
           masterPlaylist: source.masterPlaylist,
           obfHosts: source.obfHosts,
           isTrailer: widget.isTrailer,
+          initialPosition: widget.initialPosition,
           theme: CinePlayerTheme(
             autoPlay: settings.autoPlay,
             defaultSpeed: settings.playbackSpeed,
