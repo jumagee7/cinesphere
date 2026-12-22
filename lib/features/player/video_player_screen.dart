@@ -343,6 +343,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   final ValueNotifier<String> _displaySubtitleNotifier = ValueNotifier('');
   List<sub_pkg.Subtitle>? _subtitleCues;
   SubtitleTrack? _selectedSubtitleTrack;
+  int _subtitleAdvanceMs = 0;
   int _subtitleLoadSeq = 0;
   bool _loadingExternalSubs = false;
   bool _externalSubsFetched = false;
@@ -2644,7 +2645,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // ── Subtitle Synchronization ─────────────────────────────────────────
       if (_subtitlesOn && _subtitleCues != null) {
         try {
-          final sub = _subtitleCueAt(pos);
+          final adjustedSubtitlePosition = pos + Duration(milliseconds: _subtitleAdvanceMs);
+          final sub = _subtitleCueAt(adjustedSubtitlePosition);
           final rawText = sub?.data ?? '';
           final text = rawText
               .replaceAll(RegExp(r'<[^>]*>'), '')
@@ -3673,6 +3675,51 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                         ),
+                    ],
+                  ),
+                ),
+                const Divider(color: Colors.white10),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text('Subtitle advance',
+                                style: TextStyle(color: Colors.white, fontSize: 13)),
+                          ),
+                          Text(
+                            _subtitleAdvanceMs == 0
+                                ? '0 ms'
+                                : '${_subtitleAdvanceMs > 0 ? '+' : ''}$_subtitleAdvanceMs ms',
+                            style: TextStyle(color: _theme.accent, fontSize: 12),
+                          ),
+                          IconButton(
+                            tooltip: 'Reset subtitle timing',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: _subtitleAdvanceMs == 0
+                                ? null
+                                : () => setState(() => _subtitleAdvanceMs = 0),
+                            icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                          ),
+                        ],
+                      ),
+                      Slider(
+                        value: _subtitleAdvanceMs.toDouble(),
+                        min: -5000,
+                        max: 5000,
+                        divisions: 100,
+                        label: '${_subtitleAdvanceMs} ms',
+                        onChanged: (value) => setState(
+                          () => _subtitleAdvanceMs = (value / 100).round() * 100,
+                        ),
+                      ),
+                      const Text(
+                        'Move the slider right to show subtitles earlier; left to show them later.',
+                        style: TextStyle(color: AppColors.onSurfaceVariant, fontSize: 11),
+                      ),
                     ],
                   ),
                 ),
