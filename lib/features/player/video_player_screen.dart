@@ -1039,6 +1039,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final bitrate = _bitrateOf(_servedQuality);
     final nextRung = rung + 1;
     final canClimb = nextRung <= _rungOf(_preferredQuality);
+    final bufferedEnd = c.value.buffered.isEmpty
+        ? Duration.zero
+        : c.value.buffered.last.end;
+    final bufferedAhead = bufferedEnd > c.value.position
+        ? bufferedEnd - c.value.position
+        : Duration.zero;
+    // A fast network sample alone is not enough to justify a quality upgrade.
+    // Require a healthy buffer cushion first so the next, larger rendition
+    // does not consume the last few seconds of buffered playback during switch.
     // Headroom is measured against the rung we'd climb TO, not the one we're
     // on — clearing the current rung's need says nothing about whether the
     // link can hold the next one, and promoting on that margin is what caused
@@ -1052,7 +1061,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         StreamProxyService.instance.warmLowQualityVariant();
         _setServedQuality(_qualityAtRung(rung - 1), note: 'Low network');
       }
-    } else if (canClimb && bytesPerSec >= climbNeed) {
+    } else if (canClimb &&
+        bytesPerSec >= climbNeed &&
+        bufferedAhead >= Duration(seconds: _tvLayout ? 15 : 10) &&
+        !c.value.isBuffering) {
       _slowSamples = 0;
       _fastSamples++;
       // TV boxes need a longer proving run before climbing — their decoders,
