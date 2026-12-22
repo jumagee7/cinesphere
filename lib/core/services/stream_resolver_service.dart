@@ -44,7 +44,8 @@ class StreamSourceClassifier {
     'releasegroup', 'releasename', 'riptype', 'source', 'sourcename',
     'sourcetype', 'videosource', 'type', 'serverlabel', 'resolution',
     'displayname', 'releaseinfo', 'videotype', 'videoquality', 'encode',
-    'format', 'tag', 'tags',
+    'format', 'tag', 'tags', 'name', 'servername', 'providername',
+    'release_name', 'release_title', 'streamname', 'qualityname',
   };
 
   // Match release tokens, not arbitrary occurrences of "ts" (common in URLs
