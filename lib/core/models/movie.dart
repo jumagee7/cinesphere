@@ -167,7 +167,10 @@ class Movie {
     final popularity = (json['popularity'] as num? ?? 0).toDouble();
     if (popularity > 200) badges.add('4K');
     if (popularity > 100) badges.add('HDR');
-    if (StreamSourceClassifier.isCameraCopy([json])) badges.add('CAM');
+    if (StreamSourceClassifier.isCameraCopy([json]) ||
+        StreamSourceClassifier.isKnownCameraCopyId(id)) {
+      badges.add('CAM');
+    }
 
     final isTV = json['media_type'] == 'tv' ||
         json['name'] != null && json['title'] == null;
@@ -238,7 +241,8 @@ class Movie {
           .map((g) => _traktGenreName('$g'))
           .where((s) => s.isNotEmpty)
           .toList(),
-      badges: StreamSourceClassifier.isCameraCopy([json])
+      badges: (StreamSourceClassifier.isCameraCopy([json]) ||
+              StreamSourceClassifier.isKnownCameraCopyId(tmdbId))
           ? const ['CAM']
           : const [],
       year: (json['year'] as num?)?.toInt() ?? 0,
