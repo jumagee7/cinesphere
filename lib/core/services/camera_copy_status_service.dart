@@ -9,7 +9,9 @@ class CameraCopyStatusService extends ChangeNotifier {
   static const String _keyPrefix = 'camera_copy_tmdb_';
   final Set<int> _cameraCopyIds = <int>{};
   bool _loaded = false;
-  bool isCameraCopy(int tmdbId) => tmdbId > 0 && _cameraCopyIds.contains(tmdbId);
+  bool isCameraCopy(int tmdbId) =>
+      StreamSourceClassifier.isKnownCameraCopyId(tmdbId) ||
+      (tmdbId > 0 && _cameraCopyIds.contains(tmdbId));
   Future<void> _load() async {
     try {
       final preferences = await SharedPreferences.getInstance();
