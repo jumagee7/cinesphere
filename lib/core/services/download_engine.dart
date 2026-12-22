@@ -1043,7 +1043,7 @@ class DownloadEngine {
 
       if (!muxed || !await _hasBytes(muxOutPath)) {
         await _discardFile(muxOutPath);
-        _dlog('⚠️ Remux produced no MP4; keeping staged playlist');
+        _dlog('⚠️ Remux produced no MP4; keeping staged playlist. Native mux returned false or output was missing/empty. See TsMuxer diagnostics for the exact stage and codec/track failure.');
         return null;
       }
 
@@ -1076,7 +1076,7 @@ class DownloadEngine {
       for (final temp in decTempPaths) {
         await _discardFile(temp);
       }
-      _dlog('⚠️ Could not fold segments into an MP4: $e');
+      _dlog('❌ MP4 export pipeline failed during segment preparation/remux: $e');
       return null;
     }
   }
