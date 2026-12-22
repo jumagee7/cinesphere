@@ -300,11 +300,20 @@ class _MainNavigationState extends State<MainNavigation>
     final tvLayout = context.select((SettingsService s) => s.useTvLayout);
     _couch = tvLayout;
     _syncOrientation(tvLayout);
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      extendBody: !tvLayout,
-      body: tvLayout ? _buildTvBody() : _buildPhoneBody(),
-      bottomNavigationBar: tvLayout ? null : _buildBottomNav(),
+    return PopScope(
+      // Back from a secondary tab returns to Home; only Home itself is allowed
+      // to hand Back to the operating system and close the app. Detail/player
+      // routes above this shell still pop normally before this handler runs.
+      canPop: _currentIndex == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _currentIndex != 0) _selectTab(0);
+      },
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        extendBody: !tvLayout,
+        body: tvLayout ? _buildTvBody() : _buildPhoneBody(),
+        bottomNavigationBar: tvLayout ? null : _buildBottomNav(),
+      ),
     );
   }
 
