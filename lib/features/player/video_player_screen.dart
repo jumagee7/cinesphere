@@ -4144,7 +4144,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         size: 20,
                       ),
                       title: Text(
-                        '${height}p',
+                        height == 1080 ? '1080p Full HD' : '${height}p',
                         style: TextStyle(
                           color: isSelected ? _theme.accent : Colors.white,
                           fontWeight:
