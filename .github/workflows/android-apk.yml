@@ -165,6 +165,6 @@ jobs:
           else
             git commit -m "Update latest.json to $tag"
             git fetch origin main
-            git rebase origin/main
+            git rebase --autostash origin/main
             git push origin HEAD:main
           fi
