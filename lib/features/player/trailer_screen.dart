@@ -831,8 +831,11 @@ class _TrailerScreenState extends State<TrailerScreen> {
 
         return TvFocusable(
           semanticLabel: 'Progress',
-          scale: 1.01,
+          // Match the main player's seek bar: scale + subtle darkening,
+          // without the default white focus outline.
+          scale: 1.08,
           borderRadius: 8,
+          focusOverlayColor: Colors.black.withValues(alpha: 0.22),
           onSelect: _togglePlay,
           // The bar is the one place a D-pad should scrub rather than walk the
           // focus ladder; the focused node wins the key before Shortcuts.
