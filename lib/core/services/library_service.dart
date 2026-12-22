@@ -880,7 +880,24 @@ class LibraryService extends ChangeNotifier {
           }
         }
 
-        _continueWatching = finalList;
+        // Trakt is the cross-device source of truth, but a just-started
+        // local session can be ahead of its next /scrobble/pause checkpoint.
+        // Do not discard that locally persisted progress when a sync races it.
+        // Prefer Trakt's active progress; replace an "Up Next" placeholder
+        // with a locally progressing item for the same show.
+        for (final local in _continueWatching) {
+          final progress = local.watchProgress ?? 0.0;
+          if (progress <= 0 || progress >= watchedThreshold) continue;
+          final existingIndex = finalList.indexWhere(
+            (remote) => _sameShowIdentity(remote, local),
+          );
+          if (existingIndex < 0) {
+            finalList.add(local);
+          } else if ((finalList[existingIndex].watchProgress ?? 0.0) <= 0) {
+            finalList[existingIndex] = local;
+          }
+        }
+        _continueWatching = finalList.take(20).toList();
         await Future.wait([
           _saveContinueWatching(),
           _saveEpisodeProgress(),
