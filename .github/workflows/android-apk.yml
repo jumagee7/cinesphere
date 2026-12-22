@@ -126,7 +126,7 @@ jobs:
       # A GitHub Release with the APKs attached is what the app's launch-time
       # updater downloads and installs, so publish one for every build.
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'Release Vyro v1.0.23 with player subtitle and playback fixes'))
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.value }}
@@ -140,7 +140,7 @@ jobs:
       # (releases/download/<tag>/<asset>), so the manifest can be written
       # without an API call and committed straight back to main.
       - name: Update site download manifest
-        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'Release Vyro v1.0.23 with player subtitle and playback fixes'))
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         run: |
           v=${{ steps.version.outputs.value }}
           tag="v$v"
