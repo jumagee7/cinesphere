@@ -223,8 +223,10 @@ class PlatformMediaChannel {
           'expectedDurationMs': expectedDurationMs,
       });
       return res ?? false;
-    } catch (_) {
-      return false;
+    } on PlatformException catch (e) {
+      throw StateError('Native MP4 remux failed [${e.code}]: ${e.message ?? 'no native detail'}');
+    } catch (e) {
+      throw StateError('MP4 remux channel failed: $e');
     } finally {
       await progressSub?.cancel();
     }
