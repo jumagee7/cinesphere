@@ -466,6 +466,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   ];
 
   VideoQuality _quality = VideoQuality.auto; // user preference
+  int? _manualResolutionHeight;
   // Connectivity establishes the non-TV starting ceiling shortly after init.
   // TV Auto has its own explicit 1080p start target below.
   VideoQuality _linkQuality = VideoQuality.hd720; // ceiling from link type
@@ -658,7 +659,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// for the manifest, and whether the user pinned it so prefetch runs its
   /// sustained read-ahead instead of the adaptive lookahead.
   void _applyProxyQuality() {
-    StreamProxyService.instance
+    final proxy = StreamProxyService.instance;
+    if (_manualResolutionHeight case final height?) {
+      proxy.setQualityTargetHeight(height);
+      proxy.setQualityPinned(true);
+      return;
+    }
+    proxy
       ..setQualityTarget(_proxyQualityTarget)
       ..setQualityPinned(_qualityLocked);
   }
@@ -3914,6 +3921,46 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _showControls();
   }
 
+  Future<void> _applyExactResolution(int height) async {
+    if (height <= 0 || !_isNetworkPlayback) return;
+    final controller = _controller;
+    if (controller == null) return;
+    final settings = context.read<SettingsService>();
+    final mapped = height >= 1800
+        ? VideoQuality.uhd4k
+        : height >= 900
+            ? VideoQuality.fullHd1080
+            : height >= 650
+                ? VideoQuality.hd720
+                : VideoQuality.sd480;
+    setState(() {
+      _manualResolutionHeight = height;
+      _quality = mapped;
+      _servedQuality = mapped;
+    });
+    settings.setStreamQuality(mapped);
+    _qualityGraceUntil = DateTime.now().add(const Duration(seconds: 8));
+    if (controller.isVideoTrackSupportAvailable()) {
+      try {
+        final tracks = await controller.getVideoTracks();
+        final match = tracks.where((track) => _videoTrackHeight(track) == height).firstOrNull;
+        if (match != null) {
+          await controller.selectVideoTrack(match);
+          _showQualityNote('Resolution set to ${height}p');
+          return;
+        }
+      } catch (error) {
+        diagnostics.DiagnosticService.instance.warning(
+          'VideoPlayer', 'Could not select native ${height}p track: $error');
+      }
+    }
+    StreamProxyService.instance
+      ..setQualityTargetHeight(height)
+      ..setQualityPinned(true);
+    await _reloadAtCurrentPosition(reason: 'exact resolution $height p');
+    _showQualityNote('Resolution set to ${height}p');
+  }
+
   Future<void> _pickQuality() async {
     _hideTimer?.cancel();
     final settingsService = context.read<SettingsService>();
@@ -3924,6 +3971,26 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       episode: _episodeNumber,
     );
     final isOffline = _isCurrentSourceOffline;
+
+    final availableHeights = <int>{
+      ...StreamProxyService.instance.availableResolutions,
+    };
+    final activeController = _controller;
+    if (activeController != null &&
+        activeController.isVideoTrackSupportAvailable()) {
+      try {
+        final tracks = await activeController.getVideoTracks();
+        for (final track in tracks) {
+          final height = _videoTrackHeight(track);
+          if (height != null && height > 0) availableHeights.add(height);
+        }
+      } catch (_) {}
+    }
+    final currentHeight = activeController?.value.size.height.round() ?? 0;
+    if (availableHeights.isEmpty && currentHeight > 0) {
+      availableHeights.add(currentHeight);
+    }
+    final sortedHeights = availableHeights.toList()..sort((a, b) => b.compareTo(a));
 
     final result = await showModalBottomSheet<_QualityOption>(
       context: context,
@@ -4026,15 +4093,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       ctx, const _QualityOption.quality(VideoQuality.auto)),
                 ),
                 const Divider(color: Colors.white12, height: 1),
-                ...[
-                  VideoQuality.highest,
-                  VideoQuality.uhd4k,
-                  VideoQuality.fullHd1080,
-                  VideoQuality.hd720,
-                  VideoQuality.sd480,
-                ].map(
-                  (q) {
-                    final isSelected = !isOffline && _quality == q;
+                ...sortedHeights.map(
+                  (height) {
+                    final isSelected = !isOffline &&
+                        (_manualResolutionHeight == height ||
+                            (_manualResolutionHeight == null && currentHeight == height));
                     return ListTile(
                       dense: true,
                       leading: Icon(
@@ -4045,7 +4108,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         size: 20,
                       ),
                       title: Text(
-                        q.label,
+                        '${height}p',
                         style: TextStyle(
                           color: isSelected ? _theme.accent : Colors.white,
                           fontWeight:
@@ -4053,21 +4116,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         ),
                       ),
                       subtitle: Text(
-                        q == VideoQuality.highest
-                            ? 'Best track the stream offers • No cap'
-                            : (q == VideoQuality.uhd4k
-                                ? 'Ultra High Definition • Highest quality'
-                                : (q == VideoQuality.fullHd1080
-                                    ? 'High definition • Crisp detail'
-                                    : (q == VideoQuality.hd720
-                                        ? 'Standard HD • Smooth streaming'
-                                        : 'Standard definition • Lower data usage'))),
+                        'Available in this stream${height == currentHeight ? ' • Current' : ''}',
                         style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.6),
                             fontSize: 11),
                       ),
-                      onTap: () =>
-                          Navigator.pop(ctx, _QualityOption.quality(q)),
+                      onTap: () => Navigator.pop(
+                          ctx, _QualityOption.resolution(height)),
                     );
                   },
                 ),
@@ -4080,6 +4135,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
 
     if (result == null) {
+      _showControls();
+      return;
+    }
+
+    if (result.resolutionHeight != null) {
+      await _applyExactResolution(result.resolutionHeight!);
       _showControls();
       return;
     }
@@ -7015,14 +7076,22 @@ class _QualityOption {
   final VideoQuality? quality;
   final bool isOffline;
   final DownloadItem? downloadItem;
+  final int? resolutionHeight;
 
   const _QualityOption.quality(this.quality)
       : isOffline = false,
-        downloadItem = null;
+        downloadItem = null,
+        resolutionHeight = null;
+
+  const _QualityOption.resolution(this.resolutionHeight)
+      : isOffline = false,
+        downloadItem = null,
+        quality = null;
 
   const _QualityOption.offline(this.downloadItem)
       : isOffline = true,
-        quality = null;
+        quality = null,
+        resolutionHeight = null;
 }
 
 enum _RippleSide { left, right }
