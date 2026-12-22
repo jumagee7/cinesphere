@@ -5874,12 +5874,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     fontSize: _subtitleFontSize,
                     fontWeight: FontWeight.w600,
                     height: 1.3,
-                    shadows: const [
-                      Shadow(color: Colors.black, blurRadius: 5, offset: Offset(1, 1)),
-                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(-1, -1)),
-                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(1, -1)),
-                      Shadow(color: Colors.black, blurRadius: 2, offset: Offset(-1, 1)),
-                    ],
                   ),
                 ),
               ),
