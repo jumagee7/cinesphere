@@ -5,6 +5,27 @@ import 'package:cinesphere/core/services/streaming_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('camera-copy classifier recognizes provider server labels', () {
+    expect(
+      StreamSourceClassifier.isCameraCopy([
+        {'name': 'CAM 1080p', 'url': 'https://cdn.example/video.m3u8'},
+      ]),
+      isTrue,
+    );
+    expect(
+      StreamSourceClassifier.isCameraCopy([
+        {'serverName': 'HDTS release', 'quality': '720p'},
+      ]),
+      isTrue,
+    );
+    expect(
+      StreamSourceClassifier.isCameraCopy([
+        {'name': 'WEB-DL 1080p', 'quality': '1080p'},
+      ]),
+      isFalse,
+    );
+  });
+
   test('direct resolver racing follows the configured source count', () {
     expect(
       StreamingService.shouldRaceDirectResolvers(
