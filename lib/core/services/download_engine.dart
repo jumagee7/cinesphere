@@ -846,8 +846,12 @@ class DownloadEngine {
         preserveStaging: preserveStaging,
         onProgress: onProgress,
       );
-    } catch (e) {
-      _dlog('⚠️ Failed to convert segmented download to MP4: $e');
+    } catch (e, stackTrace) {
+      _dlog(
+        'Segmented download conversion failed before remux completed.',
+        level: LogLevel.error,
+        details: 'Error: $e\nStack:\n$stackTrace',
+      );
       return null;
     }
   }
@@ -1072,11 +1076,15 @@ class DownloadEngine {
         );
       }
       return finalPath;
-    } catch (e) {
+    } catch (e, stackTrace) {
+      _dlog(
+        'Failed while preparing or remuxing HLS segments into MP4.',
+        level: LogLevel.error,
+        details: 'Error: $e\nStack:\n$stackTrace',
+      );
       for (final temp in decTempPaths) {
         await _discardFile(temp);
       }
-      _dlog('⚠️ Could not fold segments into an MP4: $e');
       return null;
     }
   }
@@ -2240,8 +2248,17 @@ class DownloadEngine {
     return '${recMb.toStringAsFixed(1)} MB / ${totMb.toStringAsFixed(1)} MB';
   }
 
-  static void _dlog(String msg, {LogLevel level = LogLevel.info}) {
-    DiagnosticService.instance.log('DownloadEngine', msg, level: level);
+  static void _dlog(
+    String msg, {
+    LogLevel level = LogLevel.info,
+    String? details,
+  }) {
+    DiagnosticService.instance.log(
+      'DownloadEngine',
+      msg,
+      level: level,
+      details: details,
+    );
   }
 }
 
