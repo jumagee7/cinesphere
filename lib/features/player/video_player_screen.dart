@@ -3965,6 +3965,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
     settings.setStreamQuality(mapped);
     _qualityGraceUntil = DateTime.now().add(const Duration(seconds: 8));
+    if (controller.value.size.height.round() == height &&
+        !controller.isVideoTrackSupportAvailable()) {
+      _showQualityNote('Already playing at ${height}p');
+      return;
+    }
     if (controller.isVideoTrackSupportAvailable()) {
       try {
         final tracks = await controller.getVideoTracks();
