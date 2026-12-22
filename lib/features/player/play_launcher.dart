@@ -21,6 +21,7 @@ Future<void> launchPlayer(
   int? season,
   int? episode,
   bool isTrailer = false,
+  Duration? initialPosition,
 }) async {
   // For a TVShow the season/episode can live on the model itself.
   var s = season ?? (movie is TVShow ? movie.season : null);
@@ -54,6 +55,7 @@ Future<void> launchPlayer(
         season: s,
         episode: e,
         isTrailer: isTrailer,
+        initialPosition: initialPosition,
       ),
       transitionDuration: const Duration(milliseconds: 220),
       transitionsBuilder: (_, anim, __, child) =>

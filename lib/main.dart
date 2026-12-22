@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -11,6 +12,9 @@ import 'core/services/profile_service.dart';
 import 'core/services/library_service.dart';
 import 'core/services/media_delivery_service.dart';
 import 'core/services/media_orchestrator_service.dart';
+import 'core/models/movie.dart';
+import 'core/services/lan_playback_service.dart';
+import 'features/player/play_launcher.dart';
 import 'core/services/notification_service.dart';
 import 'core/services/os_notifications.dart';
 import 'core/services/stream_resolver_service.dart';
@@ -109,6 +113,29 @@ void main() async {
     if (!removed) {
       throw StateError('Trakt rejected playback removal for ID $playbackId.');
     }
+  };
+
+  // Same-LAN receiver: the TV resolves the requested title locally, using
+  // its own provider configuration and stream credentials.
+  final lanPlayback = LanPlaybackService.instance;
+  await lanPlayback.initialize();
+  lanPlayback.onPlayCommand = (payload) async {
+    final rawMovie = payload['movie'];
+    if (rawMovie is! Map) return false;
+    final movie = Movie.fromJson(Map<String, dynamic>.from(rawMovie));
+    final navContext = _navigatorKey.currentContext;
+    if (navContext == null) return false;
+    final positionMs = (payload['positionMs'] as num?)?.toInt() ?? 0;
+    final season = (payload['season'] as num?)?.toInt();
+    final episode = (payload['episode'] as num?)?.toInt();
+    unawaited(launchPlayer(
+      navContext,
+      movie,
+      season: season,
+      episode: episode,
+      initialPosition: Duration(milliseconds: positionMs),
+    ));
+    return true;
   };
 
   // Single service responsible for BOTH streaming and downloads.

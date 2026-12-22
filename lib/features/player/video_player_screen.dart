@@ -30,6 +30,7 @@ import '../../core/services/stream_proxy_service.dart';
 import '../../core/services/playback_buffer_config.dart';
 import '../../core/services/diagnostic_service.dart' as diagnostics;
 import '../../core/services/intro_times_service.dart';
+import '../../core/services/lan_playback_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/tv_focus.dart';
@@ -167,6 +168,7 @@ class VideoPlayerScreen extends StatefulWidget {
   /// Linear live TV: no watch history, progress, scrobbling, intro detection
   /// or episode navigation — the stream has no beginning or end to track.
   final bool isLive;
+  final Duration? initialPosition;
 
   final VoidCallback? onPlayNext;
   final VoidCallback? onPlayPrevious;
@@ -190,6 +192,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.obfHosts = const [],
     this.downloadPlayback = false,
     this.isLive = false,
+    this.initialPosition,
     this.onPlayNext,
     this.onPlayPrevious,
     this.onSelectDownloadedEpisode,
@@ -212,6 +215,7 @@ class VideoPlayerScreen extends StatefulWidget {
     String? masterPlaylist,
     bool downloadPlayback = false,
     bool isLive = false,
+    Duration? initialPosition,
     VoidCallback? onPlayNext,
     VoidCallback? onPlayPrevious,
     ValueChanged<EpisodeItem>? onSelectDownloadedEpisode,
@@ -244,6 +248,7 @@ class VideoPlayerScreen extends StatefulWidget {
       masterPlaylist: masterPlaylist,
       downloadPlayback: downloadPlayback,
       isLive: isLive,
+      initialPosition: initialPosition,
       onPlayNext: onPlayNext,
       onPlayPrevious: onPlayPrevious,
       onSelectDownloadedEpisode: onSelectDownloadedEpisode,
@@ -2209,6 +2214,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _publishControllerState(controller);
       setState(() {});
 
+      // A LAN handoff position takes precedence over locally saved progress.
+      if (widget.initialPosition != null && widget.initialPosition! > Duration.zero) {
+        final requested = widget.initialPosition!;
+        final duration = controller.value.duration;
+        final safePosition = duration > Duration.zero && requested >= duration
+            ? duration - const Duration(seconds: 2)
+            : requested;
+        controller.seekTo(safePosition);
+        diagnostics.DiagnosticService.instance.info(
+          'LANPlayback', 'Resuming TV handoff at ${safePosition.inSeconds}s');
+      } else {
       // Resume from requested position (e.g. source/resolution switch) or saved
       // position if available (from Trakt or local watch history).
       if (_pendingSeekPosition != null) {
@@ -2251,6 +2267,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             );
           }
         }
+      }
+
       }
 
       if (_wantsPlayback) {
@@ -3944,44 +3962,152 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _showControls();
   }
 
-  void _showCastSheet() {
+  Future<void> _showCastSheet() async {
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
-    showModalBottomSheet<void>(
+    final lan = LanPlaybackService.instance;
+    final addressController = TextEditingController(
+      text: lan.pairedDeviceAddress ?? '',
+    );
+    final pinController = TextEditingController();
+    var busy = false;
+    var message = '';
+    await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.surfaceContainerHigh,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Cast to device',
-                  style: AppTheme.cardTitle.copyWith(color: Colors.white)),
-              const SizedBox(height: 12),
-              Text(
-                'No nearby devices found. Chromecast, AirPlay and DLNA discovery is not wired up yet.',
-                style: AppTheme.metadata
-                    .copyWith(color: AppColors.onSurfaceVariant),
-              ),
-              const SizedBox(height: 20),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  style: TextButton.styleFrom(foregroundColor: _theme.accent),
-                  child: const Text('Close'),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              20, 20, 20, 20 + MediaQuery.viewInsetsOf(ctx).bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Play on TV',
+                    style: AppTheme.cardTitle.copyWith(color: Colors.white)),
+                const SizedBox(height: 8),
+                Text(
+                  lan.isPaired
+                      ? 'Paired with ${lan.pairedDeviceName ?? 'your TV'}. Pairing is saved on this phone.'
+                      : 'Connect to the same Wi-Fi as your TV. On the TV, open Settings → Play on TV to show its IP address and pairing PIN.',
+                  style: AppTheme.metadata.copyWith(
+                    color: AppColors.onSurfaceVariant,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 14),
+                if (!lan.isPaired || message == 'change') ...[
+                  TextField(
+                    controller: addressController,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'TV IP address',
+                      hintText: '192.168.1.25',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: pinController,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: '6-digit TV pairing PIN',
+                      counterText: '',
+                    ),
+                  ),
+                ],
+                if (message.isNotEmpty && message != 'change')
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(message,
+                      style: const TextStyle(color: AppColors.secondary)),
+                  ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    if (lan.isPaired)
+                      TextButton(
+                        onPressed: busy ? null : () async {
+                          await lan.unpair();
+                          setSheetState(() => message = 'change');
+                        },
+                        child: const Text('Change TV'),
+                      ),
+                    const Spacer(),
+                    FilledButton.icon(
+                      onPressed: busy ? null : () async {
+                        setSheetState(() { busy = true; message = ''; });
+                        try {
+                          if (!lan.isPaired || message == 'change') {
+                            final ok = await lan.pairWithReceiver(
+                              address: addressController.text,
+                              pin: pinController.text,
+                              deviceName: 'Cinesphere phone',
+                            );
+                            if (!ok) {
+                              setSheetState(() {
+                                busy = false;
+                                message = 'Pairing failed. Check the TV PIN and IP address.';
+                              });
+                              return;
+                            }
+                          }
+                          final current = _controller?.value.position ?? Duration.zero;
+                          final sent = await lan.sendPlayback(
+                            tmdbId: widget.movie.tmdbId,
+                            title: widget.movie.title,
+                            isTv: widget.movie.isTV,
+                            season: _seasonNumber,
+                            episode: _episodeNumber,
+                            position: current,
+                            movie: widget.movie.toJson(),
+                          );
+                          if (!mounted) return;
+                          if (sent) {
+                            await _controller?.pause();
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(
+                                'Playing on ${lan.pairedDeviceName ?? 'TV'} from ${current.inMinutes}:${(current.inSeconds % 60).toString().padLeft(2, '0')}',
+                              )),
+                            );
+                          } else {
+                            setSheetState(() {
+                              busy = false;
+                              message = 'TV did not accept playback. Make sure Cinesphere is open on the TV.';
+                            });
+                          }
+                        } catch (error) {
+                          setSheetState(() {
+                            busy = false;
+                            message = error.toString();
+                          });
+                        }
+                      },
+                      icon: busy
+                          ? const SizedBox(width: 16, height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.cast_rounded),
+                      label: Text(busy ? 'Connecting…' : 'Play on TV'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ).then((_) => _showControls());
+    );
+    addressController.dispose();
+    pinController.dispose();
+    _showControls();
   }
 
   Future<void> _pickSpeed() async {

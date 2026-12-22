@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/models/movie.dart';
+import '../../core/services/lan_playback_service.dart';
 import '../../core/services/library_service.dart';
 import '../../core/services/settings_service.dart';
 import '../player/trailer_screen.dart';
@@ -1241,6 +1242,81 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       }
     }
 
+    Future<void> playOnTv() async {
+      final lan = LanPlaybackService.instance;
+      if (!lan.isPaired) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text(
+            'Pair your phone with the TV first using the Cast button in the player, or show a PIN in TV Settings → Play on TV.',
+          )),
+        );
+        return;
+      }
+      Movie target = movie;
+      int? season;
+      int? episode;
+      double? progress = movieProgress;
+      if (movie.isTV && _episodes.isNotEmpty) {
+        final ep = _episodes.first;
+        target = TVShow(
+          id: movie.id,
+          tmdbId: movie.tmdbId,
+          imdbId: movie.imdbId,
+          title: movie.title,
+          description: ep.overview.isNotEmpty ? ep.overview : movie.description,
+          imageUrl: ep.stillUrl.isNotEmpty ? ep.stillUrl : movie.imageUrl,
+          backdropUrl: ep.stillUrl.isNotEmpty ? ep.stillUrl : movie.backdropUrl,
+          rating: ep.rating > 0 ? ep.rating : movie.rating,
+          duration: ep.duration,
+          genres: movie.genres,
+          badges: movie.badges,
+          year: movie.year,
+          ageRating: movie.ageRating,
+          isExclusive: movie.isExclusive,
+          isTrending: movie.isTrending,
+          season: ep.seasonNumber,
+          episode: ep.episodeNumber,
+          episodeTitle: ep.name,
+        );
+        season = ep.seasonNumber;
+        episode = ep.episodeNumber;
+        progress = library.getWatchProgress(
+          target, season: season, episode: episode,
+        );
+      }
+      final durationText = target.duration;
+      final durationMinutes =
+          int.tryParse(RegExp(r'\d+').firstMatch(durationText)?.group(0) ?? '');
+      final position = progress != null &&
+              progress > 0 &&
+              durationMinutes != null
+          ? Duration(milliseconds:
+              (durationMinutes * 60000 * progress).round())
+          : Duration.zero;
+      try {
+        final accepted = await lan.sendPlayback(
+          tmdbId: target.tmdbId,
+          title: target.title,
+          isTv: target.isTV,
+          season: season,
+          episode: episode,
+          position: position,
+          movie: target.toJson(),
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(accepted
+              ? 'Playback sent to ${lan.pairedDeviceName ?? 'TV'}'
+              : 'TV did not accept playback. Open Cinesphere on the TV.')),
+        );
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not send to TV: $error')),
+        );
+      }
+    }
+
     Future<void> showTrailer() async {
       HapticFeedback.lightImpact();
       final scaffold = ScaffoldMessenger.of(context);
@@ -1439,6 +1515,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           ),
           SizedBox(height: actionGap),
           actionButton(
+            label: 'Play on TV',
+            icon: Icons.cast_rounded,
+            onPressed: playOnTv,
+          ),
+          SizedBox(height: actionGap),
+          actionButton(
             label: 'Watch Trailer',
             icon: Icons.play_circle_outline_rounded,
             onPressed: showTrailer,
@@ -1495,6 +1577,21 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                     borderRadius: BorderRadius.circular(999),
                   ),
                 ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: playOnTv,
+              icon: const Icon(Icons.cast_rounded, size: 18),
+              label: const Text('Play on TV'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.primaryLight,
+                side: const BorderSide(color: AppColors.outlineVariant),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
               ),
             ),
           ),

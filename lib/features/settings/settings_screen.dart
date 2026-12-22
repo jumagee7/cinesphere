@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
@@ -7,6 +9,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/services/lan_playback_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/library_service.dart';
@@ -52,6 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SliverToBoxAdapter(child: _buildPlaybackSection(context)),
           SliverToBoxAdapter(child: _buildSubtitlesSection(context)),
           SliverToBoxAdapter(child: _buildDownloadsSection(context)),
+          SliverToBoxAdapter(child: _buildLanPlaybackSection(context)),
           SliverToBoxAdapter(child: _buildNotificationsSection(context)),
           SliverToBoxAdapter(child: _buildTraktSection(context)),
           SliverToBoxAdapter(child: _buildDisplaySection(context)),
@@ -490,6 +494,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
           divisions: 15,
           onChanged: (v) => s.setMaxStorageGB(v.toInt()),
         ),
+      ],
+    );
+  }
+
+  // ─── Same-Wi-Fi playback handoff ──────────────────────────────────────────
+
+  Widget _buildLanPlaybackSection(BuildContext context) {
+    final lan = LanPlaybackService.instance;
+    return _Section(
+      title: 'Play on TV',
+      icon: Icons.cast_rounded,
+      children: [
+        _SettingsTile(
+          icon: Icons.cast_connected_rounded,
+          title: 'Pair this TV with a phone',
+          subtitle: lan.isPaired
+              ? 'Paired with ${lan.pairedDeviceName ?? 'a phone'} · pairing is saved'
+              : 'Show a one-time PIN for your phone on the same Wi-Fi',
+          trailing: const Icon(Icons.chevron_right_rounded,
+              color: AppColors.onSurfaceVariant),
+          onTap: () async {
+            final pin = lan.createPairingPin();
+            final interfaces = await NetworkInterface.list(
+              type: InternetAddressType.IPv4,
+              includeLoopback: false,
+            );
+            final addresses = interfaces.expand((i) => i.addresses)
+                .where((a) => !a.isLoopback).map((a) => a.address).toSet().toList();
+            if (!context.mounted) return;
+            showDialog<void>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                backgroundColor: AppColors.surfaceContainerHigh,
+                title: const Text('Pair phone with this TV'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Connect both devices to the same Wi-Fi network.'),
+                    const SizedBox(height: 14),
+                    const Text('TV IP address'),
+                    const SizedBox(height: 4),
+                    SelectableText(
+                      addresses.isEmpty ? 'No Wi-Fi IP found' : addresses.join('\n'),
+                      style: const TextStyle(color: AppColors.secondary, fontSize: 18, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('One-time pairing PIN'),
+                    const SizedBox(height: 4),
+                    SelectableText(pin, style: const TextStyle(color: Colors.white, fontSize: 32, letterSpacing: 8, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    const Text('PIN expires in 5 minutes. Pairing is saved on the phone until it is unpaired.'),
+                  ],
+                ),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                ],
+              ),
+            );
+          },
+        ),
+        if (lan.lastError != null)
+          _SettingsTile(
+            icon: Icons.warning_amber_rounded,
+            title: 'TV receiver unavailable',
+            subtitle: lan.lastError!,
+          ),
       ],
     );
   }
