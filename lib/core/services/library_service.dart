@@ -803,6 +803,39 @@ class LibraryService extends ChangeNotifier {
           }
         }
 
+        // Trakt's paused-playback endpoint is not a complete local resume
+        // database: it can legitimately return no item for a title that was
+        // started on this device. Preserve those local checkpoints instead of
+        // clearing their Continue Watching cards on an otherwise successful
+        // (but empty) sync. A real Trakt paused item wins; a Trakt "Up Next"
+        // placeholder must not replace a locally paused episode with progress.
+        for (final local in _continueWatching) {
+          final matchIndex = candidates.indexWhere(
+            (candidate) => _sameShowIdentity(candidate.movie, local),
+          );
+          if (matchIndex < 0) {
+            candidates.add(_TraktCwCandidate(
+              movie: local,
+              activityAt: null,
+              order: seq++,
+            ));
+            continue;
+          }
+          final localProgress = local.watchProgress ?? 0.0;
+          final remote = candidates[matchIndex];
+          if (local.isTV &&
+              localProgress > 0 &&
+              remote.playbackId == null &&
+              (remote.movie.watchProgress ?? 0.0) == 0.0) {
+            candidates.removeAt(matchIndex);
+            candidates.add(_TraktCwCandidate(
+              movie: local,
+              activityAt: null,
+              order: seq++,
+            ));
+          }
+        }
+
         // Order newest activity first; keep original Trakt order on ties.
         candidates.sort((a, b) {
           final atA = a.activityAt;
