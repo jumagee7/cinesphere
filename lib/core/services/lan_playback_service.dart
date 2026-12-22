@@ -102,8 +102,7 @@ class LanPlaybackService extends ChangeNotifier {
   }) async {
     final host = address.trim().replaceFirst(RegExp(r'^https?://'), '')
         .replaceAll(RegExp(r'[:/].*$'), '');
-    if (host.isEmpty || !InternetAddress.tryParse(host)!.isLoopback &&
-        InternetAddress.tryParse(host) == null) {
+    if (host.isEmpty || InternetAddress.tryParse(host) == null) {
       throw ArgumentError('Enter the TV IP address shown in Cinesphere settings.');
     }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
@@ -211,6 +210,14 @@ class LanPlaybackService extends ChangeNotifier {
           _token = _randomToken();
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString(_tokenKey, _token!);
+          _pairedDeviceAddress = request.connectionInfo?.remoteAddress.address;
+          _pairedDeviceName = payload['name']?.toString().trim().isNotEmpty == true
+              ? payload['name'].toString().trim()
+              : 'Paired phone';
+          await prefs.setString(_peerKey, jsonEncode({
+            'name': _pairedDeviceName,
+            'address': _pairedDeviceAddress,
+          }));
           request.response.statusCode = HttpStatus.ok;
           request.response.write(jsonEncode({
             'token': _token,
