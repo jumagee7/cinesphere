@@ -818,9 +818,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
-    messenger.showSnackBar(
-        margin: _playerSnackBarMargin(),
-      SnackBar(
+    messenger.showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
         content: Text(text,
             style: const TextStyle(color: Colors.white, fontSize: 13)),
@@ -835,9 +833,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted || !_activeIsCameraCopy) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
-    messenger.showSnackBar(
-        margin: _playerSnackBarMargin(),
-      SnackBar(
+    messenger.showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
         content: const Text(
           'Provider labels this as a camera recording; picture or audio may be poor.',
@@ -1764,9 +1760,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted) return;
       setState(() => _isSwitchingStream = false);
 
-      messenger.showSnackBar(
-        margin: _playerSnackBarMargin(),
-        SnackBar(
+      messenger.showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
           content: Text(
             'Switched to ${nextSource.cdn ?? "Next Server"}',
@@ -1780,9 +1774,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() => _isSwitchingStream = false);
-      messenger.showSnackBar(
-        margin: _playerSnackBarMargin(),
-        SnackBar(
+      messenger.showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
           content: Text(
             'Could not find an alternative stream: $e',
@@ -3219,11 +3211,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         : const Duration(seconds: 90));
     _setSkipIntroVisible(false);
     _skipIntroDismissed = true;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar(
-        margin: _playerSnackBarMargin(),);
-    ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-      SnackBar(
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
         content: Text('Intro skipped',
             style: TextStyle(color: Colors.white, fontSize: 13)),
@@ -3362,11 +3351,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger
-      ..hideCurrentSnackBar(
-        margin: _playerSnackBarMargin(),)
-      ..showSnackBar(
-        margin: _playerSnackBarMargin(),
-        SnackBar(
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
           content: Text(
             _fitModeLabel,
@@ -3858,11 +3844,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         unawaited(_fetchAndMergeExternalSubtitles(force: true));
       }
     }
-    ScaffoldMessenger.of(context).hideCurrentSnackBar(
-        margin: _playerSnackBarMargin(),);
-    ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-      SnackBar(
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
         content: Text(
           next
@@ -4196,9 +4179,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final dl = result.downloadItem ?? completedDownload;
       if (isOffline) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
               content: Text(
                 'Already playing downloaded ${_qualityShortName(dl?.quality ?? _servedQuality)} file',
@@ -4231,9 +4212,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           initialPosition: currentPos,
         );
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
               content: Text(
                 'Switched to offline download (${_qualityShortName(dl.quality)})',
@@ -4262,9 +4241,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (completedDownload != null &&
           completedDownload.quality == selectedQuality) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
               content: Text(
                 'Already playing downloaded ${_qualityShortName(selectedQuality)} file (Offline)',
@@ -4317,9 +4294,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
         if (mounted) {
           setState(() => _isSwitchingStream = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
               content: Text(
                 'Switched to ${selectedQuality.label} (Online Stream)',
@@ -4338,9 +4313,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         );
         if (mounted) {
           setState(() => _isSwitchingStream = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-            SnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
               content: Text(
                 'Cannot switch resolution: No internet connection. Continuing offline playback.',
@@ -4386,9 +4359,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-          SnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
             content: Text(
               selectedQuality == VideoQuality.auto
@@ -4451,9 +4422,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         final copyText = _activeUrl ?? _resolvedCdn!;
                         Clipboard.setData(ClipboardData(text: copyText));
                         Navigator.pop(ctx);
-                        ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-                          SnackBar(
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
                             content: Text('Stream URL copied to clipboard'),
                             behavior: SnackBarBehavior.floating,
@@ -4615,9 +4584,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       style: TextStyle(color: AppColors.onSurfaceVariant)),
                   onTap: () {
                     Navigator.pop(ctx);
-                    ScaffoldMessenger.of(context).showSnackBar(
-        margin: _playerSnackBarMargin(),
-                      SnackBar(
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         margin: _playerSnackBarMargin(),
                         content: Text(
                           'Sleep timer coming soon',
