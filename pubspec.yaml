@@ -21,7 +21,7 @@ dependencies:
 
   # Google Cast (Chromecast / Cast-enabled TVs)
   # 1.5.x supports the project's current Dart SDK; 2.x requires Dart 3.12.
-  flutter_chrome_cast: ^1.5.0
+  flutter_chrome_cast: 1.4.8
 
   # Navigation
   go_router: ^14.3.0
@@ -55,7 +55,7 @@ dependencies:
 
   # Wi-Fi-only download guard
   connectivity_plus: ^6.1.1
-  permission_handler: ^13.1.1      # runtime WRITE_EXTERNAL_STORAGE / READ_MEDIA_VIDEO
+  permission_handler: ^11.4.0      # runtime WRITE_EXTERNAL_STORAGE / READ_MEDIA_VIDEO
 
   # ── Scraping / Token Decryption (CinMax technique) ──────────────────────────
   html: ^0.15.6                    # HTML parsing for scraper sources
