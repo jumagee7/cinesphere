@@ -11,6 +11,22 @@ import '../../features/settings/settings_screen.dart';
 import 'tv_focus.dart';
 import 'tv_keyboard.dart';
 
+/// Consumes TV remote Back/Escape while a profile modal is the top surface.
+/// The modal route itself handles Android's platform Back gesture.
+KeyEventResult _handleProfileModalBack(
+  BuildContext context,
+  FocusNode node,
+  KeyEvent event,
+) {
+  if (event is! KeyDownEvent) return KeyEventResult.ignored;
+  if (event.logicalKey != LogicalKeyboardKey.escape &&
+      event.logicalKey != LogicalKeyboardKey.goBack) {
+    return KeyEventResult.ignored;
+  }
+  Navigator.of(context).maybePop();
+  return KeyEventResult.handled;
+}
+
 /// Circular profile avatar used across app bars. Tapping opens the profile
 /// switcher sheet. Matches the visual style of the home app-bar button.
 class ProfileAvatarButton extends StatelessWidget {
@@ -98,9 +114,12 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
       );
     }
 
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+    return Focus(
+      onKeyEvent: (node, event) =>
+          _handleProfileModalBack(context, node, event),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -197,6 +216,7 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
               ),
             ),
           ],
+          ),
         ),
       ),
     );
@@ -421,9 +441,12 @@ class _ProfilePreferencesSheetState extends State<_ProfilePreferencesSheet> {
     final service = context.read<ProfileService>();
     final maxHeight = MediaQuery.of(context).size.height * 0.85;
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      child: SafeArea(
+    return Focus(
+      onKeyEvent: (node, event) =>
+          _handleProfileModalBack(context, node, event),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
           child: Column(
@@ -621,6 +644,7 @@ class _ProfilePreferencesSheetState extends State<_ProfilePreferencesSheet> {
                 ),
               ),
             ],
+          ),
           ),
         ),
       ),
