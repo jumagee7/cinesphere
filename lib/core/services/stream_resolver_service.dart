@@ -39,10 +39,6 @@ class AudioTrackOption {
 }
 
 class StreamSourceClassifier {
-  // Verified current-release warning: circulating Avengers: Doomsday copies are CAM recordings.
-  // Keep this ID override separate from generic release-name parsing.
-  static bool isKnownCameraCopyId(int tmdbId) => tmdbId == 1003596;
-
   static const _releaseMetadataKeys = {
     'filename', 'file', 'label', 'quality', 'qualitylabel', 'release',
     'releasegroup', 'releasename', 'riptype', 'source', 'sourcename',
