@@ -140,6 +140,7 @@ class LanPlaybackService extends ChangeNotifier {
     int? season,
     int? episode,
     required Duration position,
+    required Map<String, dynamic> movie,
   }) async {
     final host = _pairedDeviceAddress;
     final token = _token;
@@ -161,6 +162,7 @@ class LanPlaybackService extends ChangeNotifier {
         'season': season,
         'episode': episode,
         'positionMs': max(0, position.inMilliseconds),
+        'movie': movie,
       }));
       final response = await request.close().timeout(const Duration(seconds: 8));
       final body = jsonDecode(await response.transform(utf8.decoder).join())
