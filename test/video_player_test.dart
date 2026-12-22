@@ -366,7 +366,7 @@ void main() {
     });
   });
 
-  testWidgets('Auto HLS leaves native track selection adaptive', (tester) async {
+  testWidgets('Auto HLS through proxy starts at a safe adaptive rung', (tester) async {
     await asAndroid(() async {
       platform.videoTrackSupportAvailable = true;
       platform.videoTracks = const [
@@ -408,9 +408,9 @@ void main() {
         reason: 'Auto must explicitly enable native adaptive track selection.',
       );
       expect(
-        platform.selectedVideoTracks.last,
-        isNull,
-        reason: 'Auto must not pin the initial 1080p/720p track.',
+        platform.selectedVideoTracks.last?.height,
+        720,
+        reason: 'Proxied Auto must start at 720p; loopback throughput is not a valid ABR signal.',
       );
       expect(platform.createdOptions, hasLength(1));
 
