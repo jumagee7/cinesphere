@@ -343,7 +343,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   final ValueNotifier<String> _displaySubtitleNotifier = ValueNotifier('');
   List<sub_pkg.Subtitle>? _subtitleCues;
   SubtitleTrack? _selectedSubtitleTrack;
-  int _subtitleAdvanceMs = 300;
   int _subtitleLoadSeq = 0;
   bool _loadingExternalSubs = false;
   bool _externalSubsFetched = false;
@@ -1039,15 +1038,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final bitrate = _bitrateOf(_servedQuality);
     final nextRung = rung + 1;
     final canClimb = nextRung <= _rungOf(_preferredQuality);
-    final bufferedEnd = c.value.buffered.isEmpty
-        ? Duration.zero
-        : c.value.buffered.last.end;
-    final bufferedAhead = bufferedEnd > c.value.position
-        ? bufferedEnd - c.value.position
-        : Duration.zero;
-    // A fast network sample alone is not enough to justify a quality upgrade.
-    // Require a healthy buffer cushion first so the next, larger rendition
-    // does not consume the last few seconds of buffered playback during switch.
     // Headroom is measured against the rung we'd climb TO, not the one we're
     // on — clearing the current rung's need says nothing about whether the
     // link can hold the next one, and promoting on that margin is what caused
@@ -1061,10 +1051,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         StreamProxyService.instance.warmLowQualityVariant();
         _setServedQuality(_qualityAtRung(rung - 1), note: 'Low network');
       }
-    } else if (canClimb &&
-        bytesPerSec >= climbNeed &&
-        bufferedAhead >= Duration(seconds: _tvLayout ? 15 : 10) &&
-        !c.value.isBuffering) {
+    } else if (canClimb && bytesPerSec >= climbNeed) {
       _slowSamples = 0;
       _fastSamples++;
       // TV boxes need a longer proving run before climbing — their decoders,
@@ -2657,8 +2644,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // ── Subtitle Synchronization ─────────────────────────────────────────
       if (_subtitlesOn && _subtitleCues != null) {
         try {
-          final adjustedSubtitlePosition = pos + Duration(milliseconds: _subtitleAdvanceMs);
-          final sub = _subtitleCueAt(adjustedSubtitlePosition);
+          final sub = _subtitleCueAt(pos);
           final rawText = sub?.data ?? '';
           final text = rawText
               .replaceAll(RegExp(r'<[^>]*>'), '')
@@ -3687,51 +3673,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                         ),
-                    ],
-                  ),
-                ),
-                const Divider(color: Colors.white10),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text('Subtitle advance',
-                                style: TextStyle(color: Colors.white, fontSize: 13)),
-                          ),
-                          Text(
-                            _subtitleAdvanceMs == 0
-                                ? '0 ms'
-                                : '${_subtitleAdvanceMs > 0 ? '+' : ''}$_subtitleAdvanceMs ms',
-                            style: TextStyle(color: _theme.accent, fontSize: 12),
-                          ),
-                          IconButton(
-                            tooltip: 'Reset subtitle timing',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: _subtitleAdvanceMs == 300
-                                ? null
-                                : () => setState(() => _subtitleAdvanceMs = 300),
-                            icon: const Icon(Icons.restart_alt_rounded, size: 18),
-                          ),
-                        ],
-                      ),
-                      Slider(
-                        value: _subtitleAdvanceMs.toDouble(),
-                        min: -5000,
-                        max: 5000,
-                        divisions: 100,
-                        label: '${_subtitleAdvanceMs} ms',
-                        onChanged: (value) => setState(
-                          () => _subtitleAdvanceMs = (value / 100).round() * 100,
-                        ),
-                      ),
-                      const Text(
-                        'Move the slider right to show subtitles earlier; left to show them later.',
-                        style: TextStyle(color: AppColors.onSurfaceVariant, fontSize: 11),
-                      ),
                     ],
                   ),
                 ),
@@ -5766,10 +5707,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           if (text.isEmpty) return const SizedBox.shrink();
           return IgnorePointer(
             child: Center(
-              child: Padding(
+              child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
                   vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.82),
+                  borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   text,
