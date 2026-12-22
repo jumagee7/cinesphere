@@ -806,12 +806,22 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return match == null ? null : int.tryParse(match.group(1)!);
   }
 
+  EdgeInsets _playerSnackBarMargin() {
+    final media = MediaQuery.of(context);
+    final side = ((media.size.width - 420) / 2).clamp(16.0, 10000.0);
+    final bottom = (media.size.height - media.padding.top - 96)
+        .clamp(0.0, 10000.0);
+    return EdgeInsets.fromLTRB(side, media.padding.top + 8, side, bottom);
+  }
+
   void _showQualityNote(String text) {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger.showSnackBar(
+        margin: _playerSnackBarMargin(),
       SnackBar(
+        margin: _playerSnackBarMargin(),
         content: Text(text,
             style: const TextStyle(color: Colors.white, fontSize: 13)),
         duration: const Duration(seconds: 3),
@@ -826,7 +836,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger.showSnackBar(
+        margin: _playerSnackBarMargin(),
       SnackBar(
+        margin: _playerSnackBarMargin(),
         content: const Text(
           'Provider labels this as a camera recording; picture or audio may be poor.',
         ),
@@ -1753,7 +1765,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       setState(() => _isSwitchingStream = false);
 
       messenger.showSnackBar(
+        margin: _playerSnackBarMargin(),
         SnackBar(
+        margin: _playerSnackBarMargin(),
           content: Text(
             'Switched to ${nextSource.cdn ?? "Next Server"}',
             style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -1767,7 +1781,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted) return;
       setState(() => _isSwitchingStream = false);
       messenger.showSnackBar(
+        margin: _playerSnackBarMargin(),
         SnackBar(
+        margin: _playerSnackBarMargin(),
           content: Text(
             'Could not find an alternative stream: $e',
             style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -3203,9 +3219,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         : const Duration(seconds: 90));
     _setSkipIntroVisible(false);
     _skipIntroDismissed = true;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).hideCurrentSnackBar(
+        margin: _playerSnackBarMargin(),);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
+        margin: _playerSnackBarMargin(),
+      SnackBar(
+        margin: _playerSnackBarMargin(),
         content: Text('Intro skipped',
             style: TextStyle(color: Colors.white, fontSize: 13)),
         duration: Duration(seconds: 2),
@@ -3343,9 +3362,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger
-      ..hideCurrentSnackBar()
+      ..hideCurrentSnackBar(
+        margin: _playerSnackBarMargin(),)
       ..showSnackBar(
+        margin: _playerSnackBarMargin(),
         SnackBar(
+        margin: _playerSnackBarMargin(),
           content: Text(
             _fitModeLabel,
             style: const TextStyle(
@@ -3390,7 +3412,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final prefLang = settings.subtitleLanguage;
     if (_activeSubtitles.isNotEmpty) {
       final savedUrl = settings.selectedSubtitleTrackUrl;
-      final savedTrack = savedUrl.isEmpty ? null : _activeSubtitles.where((t) => t.url == savedUrl).firstOrNull;
+      SubtitleTrack? savedTrack;
+      if (savedUrl.isNotEmpty) {
+        for (final candidate in _activeSubtitles) {
+          if (candidate.url == savedUrl) {
+            savedTrack = candidate;
+            break;
+          }
+        }
+      }
       final track = savedTrack ?? SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
       if (track != null) {
         unawaited(_loadSubtitleTrack(track, allowFallback: true));
@@ -3457,7 +3487,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
         if (_subtitleCues == null) {
           final savedUrl = context.read<SettingsService>().selectedSubtitleTrackUrl;
-          final savedTrack = savedUrl.isEmpty ? null : merged.where((t) => t.url == savedUrl).firstOrNull;
+          SubtitleTrack? savedTrack;
+          if (savedUrl.isNotEmpty) {
+            for (final candidate in merged) {
+              if (candidate.url == savedUrl) {
+                savedTrack = candidate;
+                break;
+              }
+            }
+          }
           final best = savedTrack ?? SubtitleService.pickBestTrack(merged, prefLang);
           if (best != null) {
             unawaited(_loadSubtitleTrack(best, allowFallback: true));
@@ -3820,9 +3858,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         unawaited(_fetchAndMergeExternalSubtitles(force: true));
       }
     }
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).hideCurrentSnackBar(
+        margin: _playerSnackBarMargin(),);
     ScaffoldMessenger.of(context).showSnackBar(
+        margin: _playerSnackBarMargin(),
       SnackBar(
+        margin: _playerSnackBarMargin(),
         content: Text(
           next
               ? 'Subtitles enabled (${_selectedSubtitleTrack?.label ?? context.read<SettingsService>().subtitleLanguage})'
@@ -3943,7 +3984,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (controller.isVideoTrackSupportAvailable()) {
       try {
         final tracks = await controller.getVideoTracks();
-        final match = tracks.where((track) => _videoTrackHeight(track) == height).firstOrNull;
+        VideoTrack? match;
+        for (final track in tracks) {
+          if (_videoTrackHeight(track) == height) {
+            match = track;
+            break;
+          }
+        }
         if (match != null) {
           await controller.selectVideoTrack(match);
           _showQualityNote('Resolution set to ${height}p');
@@ -4150,7 +4197,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (isOffline) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
+        margin: _playerSnackBarMargin(),
             SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Already playing downloaded ${_qualityShortName(dl?.quality ?? _servedQuality)} file',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -4183,7 +4232,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         );
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
+        margin: _playerSnackBarMargin(),
             SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Switched to offline download (${_qualityShortName(dl.quality)})',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -4210,7 +4261,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           completedDownload.quality == selectedQuality) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
+        margin: _playerSnackBarMargin(),
             SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Already playing downloaded ${_qualityShortName(selectedQuality)} file (Offline)',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -4263,7 +4316,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         if (mounted) {
           setState(() => _isSwitchingStream = false);
           ScaffoldMessenger.of(context).showSnackBar(
+        margin: _playerSnackBarMargin(),
             SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Switched to ${selectedQuality.label} (Online Stream)',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -4282,7 +4337,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         if (mounted) {
           setState(() => _isSwitchingStream = false);
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
+        margin: _playerSnackBarMargin(),
+            SnackBar(
+        margin: _playerSnackBarMargin(),
               content: Text(
                 'Cannot switch resolution: No internet connection. Continuing offline playback.',
                 style: TextStyle(color: Colors.white, fontSize: 13),
@@ -4328,7 +4385,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
+        margin: _playerSnackBarMargin(),
           SnackBar(
+        margin: _playerSnackBarMargin(),
             content: Text(
               selectedQuality == VideoQuality.auto
                   ? 'Quality set to Auto (Smooth adaptive streaming)'
@@ -4391,7 +4450,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         Clipboard.setData(ClipboardData(text: copyText));
                         Navigator.pop(ctx);
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
+        margin: _playerSnackBarMargin(),
+                          SnackBar(
+        margin: _playerSnackBarMargin(),
                             content: Text('Stream URL copied to clipboard'),
                             behavior: SnackBarBehavior.floating,
                           ),
@@ -4553,7 +4614,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   onTap: () {
                     Navigator.pop(ctx);
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
+        margin: _playerSnackBarMargin(),
+                      SnackBar(
+        margin: _playerSnackBarMargin(),
                         content: Text(
                           'Sleep timer coming soon',
                           style: TextStyle(color: Colors.white, fontSize: 13),
