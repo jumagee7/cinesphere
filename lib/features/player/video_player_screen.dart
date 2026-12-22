@@ -1062,6 +1062,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // the promote→stall→demote stutter cycle.
     final climbNeed =
         canClimb ? _bitrateOf(_qualityAtRung(nextRung)) * 1.2 : double.infinity;
+    // Only promote when both the upstream link and the actual playback buffer
+    // have enough headroom. This prevents a fast sample taken during a short
+    // burst from triggering a resolution switch just before the buffer empties.
+    final bufferedEnd = c.value.buffered.isEmpty
+        ? Duration.zero
+        : c.value.buffered.last.end;
+    final bufferedAhead = bufferedEnd > c.value.position
+        ? bufferedEnd - c.value.position
+        : Duration.zero;
+    final upgradeBufferTarget =
+        Duration(seconds: _tvLayout ? 15 : 10);
     if (bytesPerSec < bitrate * 0.6) {
       _fastSamples = 0;
       _slowSamples++;
@@ -1069,7 +1080,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         StreamProxyService.instance.warmLowQualityVariant();
         _setServedQuality(_qualityAtRung(rung - 1), note: 'Low network');
       }
-    } else if (canClimb && bytesPerSec >= climbNeed) {
+    } else if (canClimb &&
+        bytesPerSec >= climbNeed &&
+        bufferedAhead >= upgradeBufferTarget &&
+        !c.value.isBuffering) {
       _slowSamples = 0;
       _fastSamples++;
       // TV boxes need a longer proving run before climbing — their decoders,
@@ -2443,9 +2457,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
+  /// External subtitle files commonly start a fraction late relative to
+  /// the decoded audio/video clock. A small early bias makes cues appear on
+  /// time; the same playhead-based lookup keeps the offset correct after seeks.
+  static const Duration _defaultSubtitleAdvance = Duration(milliseconds: 300);
+
   /// Binary search over the sorted cue list — same semantics as
   /// `SubtitleController.durationSearch` from package:subtitle.
   sub_pkg.Subtitle? _subtitleCueAt(Duration position) {
+    position += _defaultSubtitleAdvance;
     final cues = _subtitleCues;
     if (cues == null || cues.isEmpty) return null;
     // Positive delay moves subtitles later; negative delay brings them earlier.
