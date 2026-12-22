@@ -187,6 +187,7 @@ class StreamProxyService {
 
   /// Configures target quality for HLS streams (e.g. 1080p, 720p, 480p, auto).
   void setQualityTarget(VideoQuality quality) {
+    _qualityTargetHeightOverride = null;
     _qualityTarget = quality;
     _log('StreamProxy quality target set to: ${quality.name}');
   }
