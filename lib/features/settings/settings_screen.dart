@@ -424,7 +424,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _SliderTile(
           icon: Icons.sync_alt_rounded,
           title: 'Subtitle Delay',
-          subtitle: '${(s.subtitleDelayMs / 1000).toStringAsFixed(1)}s • Negative = earlier, positive = later',
+          subtitle: 'Move left for earlier subtitles · right for later',
+          valueLabel: '${(s.subtitleDelayMs / 1000).toStringAsFixed(1)}s',
           value: s.subtitleDelayMs / 1000.0,
           min: -10,
           max: 10,
@@ -1124,6 +1125,7 @@ class _SwitchTile extends StatelessWidget {
     required this.icon,
     required this.title,
     this.subtitle,
+    this.valueLabel,
     required this.value,
     required this.onChanged,
   });
@@ -1299,6 +1301,7 @@ class _SliderTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final String? subtitle;
+  final String? valueLabel;
   final double value;
   final double min;
   final double max;
@@ -1353,12 +1356,34 @@ class _SliderTile extends StatelessWidget {
                       child: Text(title,
                           style: AppTheme.cardTitle.copyWith(fontSize: 14)),
                     ),
-                    if (subtitle != null)
-                      Text(subtitle!,
+                    if (valueLabel != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          valueLabel!,
                           style: AppTheme.metadata.copyWith(
-                              fontSize: 12, color: AppColors.primaryLight)),
+                            fontSize: 12,
+                            color: AppColors.primaryLight,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTheme.metadata.copyWith(fontSize: 11),
+                  ),
+                ],
                 SliderTheme(
                   data: const SliderThemeData(
                     trackHeight: 2,
