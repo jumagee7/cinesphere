@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:screen_brightness/screen_brightness.dart';
@@ -3965,6 +3966,190 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _showCastSheet() async {
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
+
+    final url = _activeUrl;
+    final uri = url == null ? null : Uri.tryParse(url);
+    final host = uri?.host.toLowerCase() ?? '';
+    final isLoopback = host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host == '::1' ||
+        host == '10.0.2.2';
+    final needsHeaders = _activeHeaders?.isNotEmpty == true;
+    if (uri == null ||
+        !uri.hasScheme ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        isLoopback ||
+        needsHeaders) {
+      final reason = isLoopback
+          ? 'This stream is being served only to this phone.'
+          : needsHeaders
+              ? 'This provider requires request headers that the standard Cast receiver cannot apply. Use Play on TV instead.'
+              : 'There is no network stream available to cast.';
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(reason), behavior: SnackBarBehavior.floating),
+        );
+      }
+      _showControls();
+      return;
+    }
+
+    GoogleCastDiscoveryManager.instance.startDiscovery();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Cast to device',
+                  style: AppTheme.cardTitle.copyWith(color: Colors.white)),
+              const SizedBox(height: 6),
+              Text(
+                'Choose a Chromecast or Google Cast-enabled TV on the same Wi-Fi network.',
+                style: AppTheme.metadata.copyWith(
+                    color: AppColors.onSurfaceVariant),
+              ),
+              const SizedBox(height: 14),
+              StreamBuilder<List<GoogleCastDevice>>(
+                stream: GoogleCastDiscoveryManager.instance.devicesStream,
+                builder: (context, snapshot) {
+                  final devices = snapshot.data ?? const <GoogleCastDevice>[];
+                  if (snapshot.hasError) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 18),
+                      child: Text('Device discovery failed: ${snapshot.error}',
+                          style: const TextStyle(color: Colors.white70)),
+                    );
+                  }
+                  if (devices.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 22),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: Text('Searching for Cast devices…',
+                                style: TextStyle(color: Colors.white70)),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 300),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: devices.length,
+                      separatorBuilder: (_, __) =>
+                          const Divider(color: Colors.white12, height: 1),
+                      itemBuilder: (context, index) {
+                        final device = devices[index];
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.cast_rounded,
+                              color: AppColors.secondary),
+                          title: Text(device.friendlyName,
+                              style: const TextStyle(color: Colors.white)),
+                          subtitle: device.modelName == null
+                              ? null
+                              : Text(device.modelName!,
+                                  style: const TextStyle(
+                                      color: AppColors.onSurfaceVariant)),
+                          onTap: () async {
+                            Navigator.of(sheetContext).pop();
+                            try {
+                              await GoogleCastSessionManager.instance
+                                  .startSessionWithDevice(device);
+                              final path = uri.path.toLowerCase();
+                              final mime = path.endsWith('.m3u8')
+                                  ? 'application/x-mpegURL'
+                                  : path.endsWith('.mpd')
+                                      ? 'application/dash+xml'
+                                      : path.endsWith('.webm')
+                                          ? 'video/webm'
+                                          : 'video/mp4';
+                              await GoogleCastRemoteMediaClient.instance.loadMedia(
+                                GoogleCastMediaInformation(
+                                  contentId: uri.toString(),
+                                  contentUrl: uri,
+                                  contentType: mime,
+                                  streamType: CastMediaStreamType.buffered,
+                                  metadata: GoogleCastMovieMediaMetadata(
+                                    title: widget.movie.title,
+                                    images: widget.movie.imageUrl.isEmpty
+                                        ? const []
+                                        : [
+                                            GoogleCastImage(
+                                              url: Uri.parse(widget.movie.imageUrl),
+                                              height: 480,
+                                              width: 320,
+                                            ),
+                                          ],
+                                  ),
+                                ),
+                                options: GoogleCastMediaLoadOptions(
+                                  autoplay: true,
+                                  playPosition: _controller?.value.position ??
+                                      Duration.zero,
+                                ),
+                              );
+                              if (!mounted) return;
+                              await _controller?.pause();
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Casting to ${device.friendlyName}'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            } catch (error) {
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Could not start Cast: $error'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: () async {
+                  await GoogleCastSessionManager.instance
+                      .endSessionAndStopCasting();
+                  if (sheetContext.mounted) Navigator.pop(sheetContext);
+                },
+                icon: const Icon(Icons.stop_circle_outlined),
+                label: const Text('Stop casting'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    _showControls();
+  }
+
+  Future<void> _showPlayOnTvSheet() async {
+    HapticFeedback.selectionClick();
+    _hideTimer?.cancel();
     final lan = LanPlaybackService.instance;
     final addressController = TextEditingController(
       text: lan.pairedDeviceAddress ?? '',
@@ -4647,6 +4832,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   ),
                   const Divider(color: Colors.white12, height: 1),
                 ],
+                ListTile(
+                  leading: const Icon(Icons.live_tv_rounded,
+                      color: AppColors.secondary),
+                  title: const Text('Play on TV',
+                      style: TextStyle(color: Colors.white)),
+                  subtitle: const Text(
+                    'Open this title in Cinesphere on your paired TV.',
+                    style: TextStyle(color: AppColors.onSurfaceVariant),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showPlayOnTvSheet();
+                  },
+                ),
                 ListTile(
                   leading: const Icon(Icons.swap_horiz_rounded,
                       color: AppColors.secondary),
