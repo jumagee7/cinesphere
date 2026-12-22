@@ -339,6 +339,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   final double _customZoomScale = 1.0;
   bool _rotationLocked = false;
   bool _subtitlesOn = false;
+  int _subtitleDelayMs = 0;
   String _currentSubtitleText = '';
   final ValueNotifier<String> _displaySubtitleNotifier = ValueNotifier('');
   List<sub_pkg.Subtitle>? _subtitleCues;
@@ -1804,6 +1805,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
     _speed = _theme.defaultSpeed.clamp(0.25, 4.0);
     _subtitlesOn = _theme.subtitlesOn || settingsService.subtitlesEnabled;
+    _subtitleDelayMs = settingsService.subtitleDelayMs;
     _quality = settingsService.streamQuality;
     _activeUrl = widget.videoUrl;
     _activeAsset = widget.assetPath;
@@ -2423,6 +2425,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   sub_pkg.Subtitle? _subtitleCueAt(Duration position) {
     final cues = _subtitleCues;
     if (cues == null || cues.isEmpty) return null;
+    // Positive delay moves subtitles later; negative delay brings them earlier.
+    position -= Duration(milliseconds: _subtitleDelayMs);
     var lo = 0;
     var hi = cues.length - 1;
     while (lo <= hi) {
@@ -3375,9 +3379,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _setupInitialSubtitles() {
-    final prefLang = context.read<SettingsService>().subtitleLanguage;
+    final settings = context.read<SettingsService>();
+    final prefLang = settings.subtitleLanguage;
     if (_activeSubtitles.isNotEmpty) {
-      final track = SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
+      final savedUrl = settings.selectedSubtitleTrackUrl;
+      final savedTrack = savedUrl.isEmpty ? null : _activeSubtitles.where((t) => t.url == savedUrl).firstOrNull;
+      final track = savedTrack ?? SubtitleService.pickBestTrack(_activeSubtitles, prefLang);
       if (track != null) {
         unawaited(_loadSubtitleTrack(track, allowFallback: true));
       }
@@ -3442,7 +3449,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _activeSubtitles = merged;
 
         if (_subtitleCues == null) {
-          final best = SubtitleService.pickBestTrack(merged, prefLang);
+          final savedUrl = context.read<SettingsService>().selectedSubtitleTrackUrl;
+          final savedTrack = savedUrl.isEmpty ? null : merged.where((t) => t.url == savedUrl).firstOrNull;
+          final best = savedTrack ?? SubtitleService.pickBestTrack(merged, prefLang);
           if (best != null) {
             unawaited(_loadSubtitleTrack(best, allowFallback: true));
           }
@@ -3468,6 +3477,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final attempted = <String>{...?triedUrls, track.url};
 
     setState(() => _selectedSubtitleTrack = track);
+    context.read<SettingsService>().setSelectedSubtitleTrackUrl(track.url);
     _subtitleSheetVersion.value++;
 
     final loaded = await SubtitleService.loadSubtitle(
@@ -3690,8 +3700,30 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       const Text('Off', style: TextStyle(color: Colors.white)),
                   onTap: () {
                     setState(() => _subtitlesOn = false);
+                    context.read<SettingsService>().setSubtitlesEnabled(false);
                     Navigator.pop(ctx);
                   },
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.sync_alt_rounded, color: AppColors.onSurfaceVariant, size: 18),
+                      const SizedBox(width: 10),
+                      const Expanded(child: Text('Subtitle delay', style: TextStyle(color: Colors.white))),
+                      IconButton(
+                        tooltip: 'Earlier by 0.5 seconds',
+                        onPressed: () => _changeSubtitleDelay(-500),
+                        icon: const Icon(Icons.remove_circle_outline_rounded, color: Colors.white70),
+                      ),
+                      Text('${_subtitleDelayMs > 0 ? '+' : ''}${(_subtitleDelayMs / 1000).toStringAsFixed(1)}s', style: const TextStyle(color: Colors.white)),
+                      IconButton(
+                        tooltip: 'Later by 0.5 seconds',
+                        onPressed: () => _changeSubtitleDelay(500),
+                        icon: const Icon(Icons.add_circle_outline_rounded, color: Colors.white70),
+                      ),
+                    ],
+                  ),
                 ),
                 if (_activeSubtitles.isEmpty)
                   Padding(
@@ -3742,7 +3774,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           onTap: () {
                             Navigator.pop(ctx);
                             setState(() => _subtitlesOn = true);
-                            _loadSubtitleTrack(track);
+                            context.read<SettingsService>().setSubtitlesEnabled(true);
+                            unawaited(_loadSubtitleTrack(track));
                           },
                         );
                       },
@@ -3757,10 +3790,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
+  void _changeSubtitleDelay(int deltaMs) {
+    final next = (_subtitleDelayMs + deltaMs).clamp(-10000, 10000);
+    setState(() => _subtitleDelayMs = next);
+    context.read<SettingsService>().setSubtitleDelayMs(next);
+    _subtitleSheetVersion.value++;
+    _setCurrentSubtitleText('');
+  }
+
   void _toggleSubtitles() {
     HapticFeedback.selectionClick();
     final next = !_subtitlesOn;
     setState(() => _subtitlesOn = next);
+    context.read<SettingsService>().setSubtitlesEnabled(next);
     _setCurrentSubtitleText(_currentSubtitleText);
     if (next && _subtitleCues == null) {
       final prefLang = context.read<SettingsService>().subtitleLanguage;
