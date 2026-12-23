@@ -28,6 +28,7 @@ import '../../core/services/tmdb_service.dart';
 import '../../core/services/trakt_service.dart';
 import '../../core/services/video_service.dart';
 import '../../core/services/stream_proxy_service.dart';
+import '../../core/services/cast_bridge_service.dart';
 import '../../core/services/playback_buffer_config.dart';
 import '../../core/services/diagnostic_service.dart' as diagnostics;
 import '../../core/services/intro_times_service.dart';
@@ -3979,25 +3980,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     final url = _activeUrl;
     final uri = url == null ? null : Uri.tryParse(url);
-    final host = uri?.host.toLowerCase() ?? '';
-    final isLoopback = host == 'localhost' ||
-        host == '127.0.0.1' ||
-        host == '::1' ||
-        host == '10.0.2.2';
-    final needsHeaders = _activeHeaders?.isNotEmpty == true;
-    if (uri == null ||
-        !uri.hasScheme ||
-        (uri.scheme != 'http' && uri.scheme != 'https') ||
-        isLoopback ||
-        needsHeaders) {
-      final reason = isLoopback
-          ? 'This stream is being served only to this phone.'
-          : needsHeaders
-              ? 'This provider requires request headers that the standard Cast receiver cannot apply. Use Play on TV instead.'
-              : 'There is no network stream available to cast.';
+    final isNetworkSource = uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https');
+    final isLocalDownload = widget.downloadPlayback ||
+        (url != null && !isNetworkSource);
+    if (url == null || url.isEmpty || _activeAsset != null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(reason), behavior: SnackBarBehavior.floating),
+          const SnackBar(
+            content: Text('This media source cannot be shared with a Cast receiver.'),
+            behavior: SnackBarBehavior.floating,
+          ),
         );
       }
       _showControls();
@@ -4022,7 +4015,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   style: AppTheme.cardTitle.copyWith(color: Colors.white)),
               const SizedBox(height: 6),
               Text(
-                'Choose a Chromecast or Google Cast-enabled TV on the same Wi-Fi network.',
+                isLocalDownload
+                    ? 'Cast this downloaded video over your local Wi-Fi.'
+                    : 'Cinesphere will relay this stream from your phone so provider headers remain private.',
                 style: AppTheme.metadata.copyWith(
                     color: AppColors.onSurfaceVariant),
               ),
@@ -4079,20 +4074,39 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                       color: AppColors.onSurfaceVariant)),
                           onTap: () async {
                             Navigator.of(sheetContext).pop();
+                            final bridge = CastBridgeService.instance;
                             try {
-                              await GoogleCastSessionManager.instance
-                                  .startSessionWithDevice(device);
-                              final path = uri.path.toLowerCase();
-                              final mime = path.endsWith('.m3u8')
-                                  ? 'application/x-mpegURL'
-                                  : path.endsWith('.mpd')
-                                      ? 'application/dash+xml'
-                                      : path.endsWith('.webm')
-                                          ? 'video/webm'
-                                          : 'video/mp4';
+                              final manager = GoogleCastSessionManager.instance;
+                              final currentName =
+                                  manager.currentSession?.device?.friendlyName;
+                              if (manager.hasConnectedSession &&
+                                  currentName != device.friendlyName) {
+                                await manager.endSessionAndStopCasting();
+                              }
+                              if (!manager.hasConnectedSession) {
+                                final started =
+                                    await manager.startSessionWithDevice(device);
+                                if (!started && !manager.hasConnectedSession) {
+                                  throw StateError('Could not connect to ${device.friendlyName}.');
+                                }
+                              }
+
+                              final castUri = isLocalDownload
+                                  ? await bridge.startLocalMedia(url)
+                                  : await bridge.startStream(
+                                      url: url,
+                                      headers: _buildHeadersForUrl(url, _activeHeaders),
+                                      initialManifest:
+                                          _pendingManifest ?? widget.masterPlaylist,
+                                    );
+                              final isHls = castUri.path.toLowerCase().endsWith('.m3u8') ||
+                                  castUri.queryParameters['mime'] ==
+                                      'application/x-mpegURL';
+                              final mime = castUri.queryParameters['mime'] ??
+                                  (isHls ? 'application/x-mpegURL' : 'video/mp4');
                               final mediaInformation = GoogleCastMediaInformation(
-                                contentId: uri.toString(),
-                                contentUrl: uri,
+                                contentId: castUri.toString(),
+                                contentUrl: castUri,
                                 contentType: mime,
                                 streamType: widget.isLive
                                     ? CastMediaStreamType.live
@@ -4110,27 +4124,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                         ],
                                 ),
                               );
-                              await GoogleCastRemoteMediaClient.instance.queueLoadItems(
-                                [
-                                  GoogleCastQueueItem(
-                                    mediaInformation: mediaInformation,
-                                  ),
-                                ],
-                                options: GoogleCastQueueLoadOptions(
-                                  startIndex: 0,
-                                  playPosition:
-                                      _controller?.value.position ?? Duration.zero,
-                                ),
+                              await GoogleCastRemoteMediaClient.instance.loadMedia(
+                                mediaInformation,
+                                playPosition:
+                                    _controller?.value.position ?? Duration.zero,
                               );
                               if (!mounted) return;
                               await _controller?.pause();
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: Text('Casting to ${device.friendlyName}'),
+                                  content: Text('Casting ${widget.movie.title} to ${device.friendlyName}'),
                                   behavior: SnackBarBehavior.floating,
                                 ),
                               );
                             } catch (error) {
+                              await bridge.stop();
                               if (!mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
@@ -4151,6 +4159,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 onPressed: () async {
                   await GoogleCastSessionManager.instance
                       .endSessionAndStopCasting();
+                  await CastBridgeService.instance.stop();
                   if (sheetContext.mounted) Navigator.pop(sheetContext);
                 },
                 icon: const Icon(Icons.stop_circle_outlined),
