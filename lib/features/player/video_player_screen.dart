@@ -1260,7 +1260,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
     _playbackFreezeSince ??= now;
     final frozenFor = now.difference(_playbackFreezeSince!);
-    if (frozenFor < const Duration(seconds: 5)) return;
+    if (frozenFor < const Duration(seconds: 12)) return;
     _playbackFreezeSince = now; // re-arm so it can fire again after cooldown
     if (now.difference(_lastDecodeStallAction) <
         const Duration(seconds: 45)) {
