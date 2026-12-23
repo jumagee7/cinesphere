@@ -26,6 +26,7 @@ class CastBridgeService {
   String? _sourceUrl;
   String? _localPath;
   String? _localRoot;
+  String? _temporaryLocalCopy;
   Map<String, String> _headers = const {};
   String? _initialManifest;
 
@@ -96,6 +97,8 @@ class CastBridgeService {
     await _start();
     _localPath = file.absolute.path;
     _localRoot = file.parent.absolute.path;
+    _temporaryLocalCopy =
+        materialized != resolved ? file.absolute.path : null;
     _sourceUrl = null;
     _headers = const {};
     _initialManifest = null;
@@ -144,6 +147,13 @@ class CastBridgeService {
     _client?.close();
     _client = null;
     if (server != null) await server.close(force: true);
+    final temporary = _temporaryLocalCopy;
+    _temporaryLocalCopy = null;
+    if (temporary != null) {
+      try {
+        await File(temporary).delete();
+      } catch (_) {}
+    }
     _token = null;
     _lanAddress = null;
     _sourceUrl = null;
@@ -445,11 +455,19 @@ class CastBridgeService {
     if (value != null) target.response.headers.set(name, value);
   }
 
-  bool _isHls(String url, String? manifest) =>
-      manifest != null ||
-      url.toLowerCase().contains('.m3u8') ||
-      url.toLowerCase().contains('/playlist') ||
-      url.toLowerCase().contains('/hls');
+  bool _isHls(String url, String? manifest) {
+    if (manifest != null) return true;
+    final path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
+    if (path.endsWith('.mpd')) return false;
+    const progressive = [
+      '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.ts',
+    ];
+    if (progressive.any(path.endsWith)) return false;
+    // Cinesphere providers frequently expose HLS manifests at extensionless
+    // /stream or /playlist endpoints. Treat unknown stream URLs as HLS, just
+    // as the player does, instead of incorrectly labelling them MP4.
+    return true;
+  }
 
   String _mimeFor(String path) {
     final lower = path.toLowerCase().split('?').first;
