@@ -574,6 +574,10 @@ class CastBridgeService {
     if (lower.endsWith('.mkv')) return 'video/x-matroska';
     if (lower.endsWith('.ts')) return 'video/mp2t';
     if (lower.endsWith('.m4s')) return 'video/iso.segment';
+    if (lower.endsWith('.m4a')) return 'audio/mp4';
+    if (lower.endsWith('.mp3')) return 'audio/mpeg';
+    if (lower.endsWith('.vtt')) return 'text/vtt';
+    if (lower.endsWith('.srt')) return 'application/x-subrip';
     if (lower.endsWith('.key') || lower.endsWith('.bin')) {
       return 'application/octet-stream';
     }
