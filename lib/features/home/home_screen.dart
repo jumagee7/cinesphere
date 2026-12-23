@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
+import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
@@ -476,6 +477,140 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ];
   }
 
+  Future<void> _showHomeCastSheet() async {
+    HapticFeedback.selectionClick();
+    GoogleCastDiscoveryManager.instance.startDiscovery();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Connect to Chromecast',
+                  style: AppTheme.cardTitle.copyWith(color: Colors.white)),
+              const SizedBox(height: 6),
+              Text(
+                'Choose a Google Cast device on the same Wi-Fi network. Once connected, open a movie or episode and press Cast in the player.',
+                style: AppTheme.metadata.copyWith(
+                    color: AppColors.onSurfaceVariant),
+              ),
+              const SizedBox(height: 14),
+              StreamBuilder<List<GoogleCastDevice>>(
+                stream: GoogleCastDiscoveryManager.instance.devicesStream,
+                builder: (context, snapshot) {
+                  final devices = snapshot.data ?? const <GoogleCastDevice>[];
+                  if (snapshot.hasError) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 18),
+                      child: Text('Device discovery failed: ${snapshot.error}',
+                          style: const TextStyle(color: Colors.white70)),
+                    );
+                  }
+                  if (devices.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 22),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: Text('Searching for Cast devices…',
+                                style: TextStyle(color: Colors.white70)),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: devices.length,
+                      separatorBuilder: (_, __) =>
+                          const Divider(color: Colors.white12, height: 1),
+                      itemBuilder: (context, index) {
+                        final device = devices[index];
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.cast_rounded,
+                              color: AppColors.secondary),
+                          title: Text(device.friendlyName,
+                              style: const TextStyle(color: Colors.white)),
+                          subtitle: device.modelName == null
+                              ? null
+                              : Text(device.modelName!,
+                                  style: const TextStyle(
+                                      color: AppColors.onSurfaceVariant)),
+                          onTap: () async {
+                            final manager = GoogleCastSessionManager.instance;
+                            try {
+                              final currentName =
+                                  manager.currentSession?.device?.friendlyName;
+                              if (manager.hasConnectedSession &&
+                                  currentName != device.friendlyName) {
+                                await manager.endSessionAndStopCasting();
+                              }
+                              if (!manager.hasConnectedSession) {
+                                final started =
+                                    await manager.startSessionWithDevice(device);
+                                if (!started && !manager.hasConnectedSession) {
+                                  throw StateError('Could not connect to ${device.friendlyName}.');
+                                }
+                              }
+                              if (sheetContext.mounted) {
+                                Navigator.of(sheetContext).pop();
+                              }
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Connected to ${device.friendlyName}. Open a title and tap Cast to play it.'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            } catch (error) {
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Could not connect to Cast device: $error'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: () async {
+                  await GoogleCastSessionManager.instance
+                      .endSessionAndStopCasting();
+                  if (sheetContext.mounted) Navigator.pop(sheetContext);
+                },
+                icon: const Icon(Icons.stop_circle_outlined),
+                label: const Text('Disconnect Cast'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildAppBar() {
     return SliverAppBar(
       pinned: true,
@@ -503,7 +638,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
               const Spacer(),
-              _appBarIcon(Icons.cast_rounded),
+              _appBarIcon(Icons.cast_rounded, onTap: _showHomeCastSheet),
               const SizedBox(width: 8),
               _appBarIcon(
                 Icons.search_rounded,
