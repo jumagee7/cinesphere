@@ -5,6 +5,8 @@ import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
+import 'platform_media_channel.dart';
+
 /// Short-lived, token-protected HTTP bridge for Google Cast receivers.
 ///
 /// A Chromecast cannot read the sender phone's loopback proxy or local files,
@@ -53,12 +55,13 @@ class CastBridgeService {
     final resolved = path.startsWith('file://')
         ? Uri.parse(path).toFilePath()
         : path;
-    if (resolved.startsWith('content://')) {
-      throw UnsupportedError(
-        'This item is stored as an Android content URI. Cast the in-app download instead of a shared-folder shortcut.',
-      );
+    final materialized = resolved.startsWith('content://')
+        ? await PlatformMediaChannel.copyContentUriToCache(resolved)
+        : resolved;
+    if (materialized == null || materialized.isEmpty) {
+      throw UnsupportedError('Cinesphere could not read this downloaded file for Cast.');
     }
-    final file = File(resolved);
+    final file = File(materialized);
     if (!await file.exists()) {
       throw FileSystemException('Downloaded media file was not found.', resolved);
     }
@@ -84,7 +87,11 @@ class CastBridgeService {
         .expand((interface) => interface.addresses)
         .where((address) =>
             !address.isLoopback && !address.address.startsWith('169.254.'));
-    final address = candidates.firstOrNull?.address;
+    String? address;
+    for (final candidate in candidates) {
+      address = candidate.address;
+      break;
+    }
     if (address == null) {
       throw StateError('Connect the phone and Chromecast to the same Wi-Fi network.');
     }
@@ -297,7 +304,15 @@ class CastBridgeService {
       await request.response.close();
       return;
     }
-    if (normalized.toLowerCase().endsWith('.m3u8') && !isHead) {
+    if (normalized.toLowerCase().endsWith('.m3u8')) {
+      if (isHead) {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+          ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        await request.response.close();
+        return;
+      }
       final body = await file.readAsString();
       final base = Uri.file(normalized);
       final rewritten = body.split(RegExp(r'\r?\n')).map((raw) {
