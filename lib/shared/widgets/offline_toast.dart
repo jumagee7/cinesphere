@@ -80,6 +80,16 @@ class _OfflineToastState extends State<OfflineToast> {
     _hide = null;
   }
 
+  void _dismiss() {
+    _hideTimer();
+    setState(() => _visible = false);
+  }
+
+  void _handleVerticalDragEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    if (velocity.abs() > 250) _dismiss();
+  }
+
   @override
   Widget build(BuildContext context) {
     // A transient message must not become a D-pad stop: it appears and
@@ -90,7 +100,7 @@ class _OfflineToastState extends State<OfflineToast> {
           ignoring: !_visible,
           child: SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+              // Keep the toast fully above the phone bottom-navigation bar.\n              padding: const EdgeInsets.fromLTRB(16, 0, 16, 104),
               child: Align(
                 alignment: Alignment.bottomCenter,
                 // AnimatedOpacity would keep the message in the tree while
@@ -111,7 +121,10 @@ class _OfflineToastState extends State<OfflineToast> {
                   ),
                   child: !_visible
                       ? const SizedBox.shrink()
-                      : _card(key: const ValueKey('offlineToast')),
+                      : GestureDetector(
+                          onVerticalDragEnd: _handleVerticalDragEnd,
+                          child: _card(key: const ValueKey('offlineToast')),
+                        ),
                 ),
               ),
             ),
@@ -166,6 +179,13 @@ class _OfflineToastState extends State<OfflineToast> {
                     ),
                   ],
                 ),
+              ),
+              IconButton(
+                tooltip: 'Dismiss offline message',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close_rounded,
+                    size: 19, color: AppColors.onSurfaceVariant),
+                onPressed: _dismiss,
               ),
               TextButton(
                 onPressed: () {
