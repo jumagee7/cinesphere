@@ -215,8 +215,7 @@ class CastBridgeService {
         }
         final manifest = _initialManifest;
         if (manifest != null && _isHls(url, manifest)) {
-          await _serveManifest(request, manifest, Uri.parse(url),
-              isHead: isHead);
+          await _serveManifest(request, manifest, Uri.parse(url));
           return;
         }
         await _serveUpstream(request, url, isHead: isHead);
@@ -265,7 +264,7 @@ class CastBridgeService {
     final upstreamUrl = isObfuscatedManifest
         ? BingeApiResolverService.rewriteObfuscatedManifestUrl(url)
         : url;
-    var upstream = http.Request('GET', Uri.parse(upstreamUrl))
+    final upstream = http.Request('GET', Uri.parse(upstreamUrl))
       ..headers.addAll(_headers)
       ..followRedirects = true
       ..maxRedirects = 8;
@@ -294,310 +293,24 @@ class CastBridgeService {
         await request.response.close();
         return;
       }
-      await _serveManifest(request, body, response.request?.url ?? Uri.parse(url));
+      await _serveManifest(
+          request, body, response.request?.url ?? Uri.parse(url));
       return;
     }
 
-    request.response.statusCode = response.statusCode == HttpStatus.partialContent &&
-            isHead
-        ? HttpStatus.ok
-        : response.statusCode;
+    request.response.statusCode =
+        isHead && response.statusCode == HttpStatus.partialContent
+            ? HttpStatus.ok
+            : response.statusCode;
     _copyHeader(response, request, HttpHeaders.contentTypeHeader);
     if (isHead && range == null) {
       final contentRange = response.headers['content-range'];
       final totalLength = contentRange == null
           ? response.headers['content-length']
-          : RegExp(r'/([0-9]+)
-  }
-
-  Future<void> _serveManifest(
-    HttpRequest request,
-    String body,
-    Uri base, {
-    bool isHead = false,
-  }) async {
-    final rewritten = body.split(RegExp(r'\r?\n')).map((raw) {
-      final line = raw.trim();
-      if (line.isEmpty) return raw;
-      if (line.startsWith('#')) {
-        return raw.replaceAllMapped(RegExp(r'URI="([^"]+)"'), (match) {
-          final value = match.group(1)!;
-          final resolved = _resolveMediaUri(value, base);
-          return resolved == null ? match.group(0)! : 'URI="${_urlRoute(resolved)}"';
-        });
-      }
-      final resolved = _resolveMediaUri(line, base);
-      return resolved == null ? raw : _urlRoute(resolved);
-    }).join('\n');
-
-    final manifestBytes = utf8.encode(rewritten);
-    request.response
-      ..statusCode = HttpStatus.ok
-      ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
-      ..headers.set(HttpHeaders.contentLengthHeader, '${manifestBytes.length}')
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
-      ..headers.set('access-control-allow-origin', '*');
-    if (!isHead) request.response.add(manifestBytes);
-    await request.response.close();
-  }
-
-  Uri? _resolveMediaUri(String raw, Uri base) {
-    final value = raw.trim();
-    if (value.isEmpty || value.startsWith('data:') || value.startsWith('skd:')) {
-      return null;
-    }
-    final uri = Uri.tryParse(value);
-    if (uri == null) return null;
-    final resolved = uri.hasScheme ? uri : base.resolveUri(uri);
-    if (resolved.scheme != 'http' && resolved.scheme != 'https') return null;
-    return resolved;
-  }
-
-  String _urlRoute(Uri uri) {
-    final encoded = base64Url.encode(utf8.encode(uri.toString())).replaceAll('=', '');
-    return 'http://$_lanAddress:${_server!.port}/$_token/u/$encoded';
-  }
-
-  Future<void> _serveLocalPath(
-    HttpRequest request,
-    String path, {
-    required bool isHead,
-  }) async {
-    final root = _localRoot;
-    if (root == null) throw StateError('No local download is active.');
-    final normalized = File(path).absolute.path;
-    final rootPrefix = Directory(root).absolute.path.endsWith(Platform.pathSeparator)
-        ? Directory(root).absolute.path
-        : '${Directory(root).absolute.path}${Platform.pathSeparator}';
-    if (normalized != root && !normalized.startsWith(rootPrefix)) {
-      request.response.statusCode = HttpStatus.forbidden;
-      await request.response.close();
-      return;
-    }
-    final file = File(normalized);
-    if (!await file.exists()) {
-      request.response.statusCode = HttpStatus.notFound;
-      await request.response.close();
-      return;
-    }
-    if (normalized.toLowerCase().endsWith('.m3u8')) {
-      if (isHead) {
-        request.response
-          ..statusCode = HttpStatus.ok
-          ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
-          ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-        await request.response.close();
-        return;
-      }
-      final body = await file.readAsString();
-      final base = Uri.file(normalized);
-      final rewritten = body.split(RegExp(r'\r?\n')).map((raw) {
-        final line = raw.trim();
-        if (line.isEmpty) return raw;
-        if (line.startsWith('#')) {
-          return raw.replaceAllMapped(RegExp(r'URI="([^"]+)"'), (match) {
-            final target = _resolveLocalPath(match.group(1)!, base);
-            return target == null ? match.group(0)! : 'URI="${_fileRoute(target)}"';
-          });
-        }
-        final target = _resolveLocalPath(line, base);
-        return target == null ? raw : _fileRoute(target);
-      }).join('\n');
-      request.response
-        ..statusCode = HttpStatus.ok
-        ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
-        ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
-        ..write(rewritten);
-      await request.response.close();
-      return;
-    }
-    if (normalized.toLowerCase().endsWith('.ts')) {
-      final stripOffset = _encryptedLocalTsPaths.contains(normalized.toLowerCase())
-          ? 0
-          : await _localTsStripOffset(file);
-      await _serveFile(
-        request,
-        file,
-        isHead: isHead,
-        startOffset: stripOffset,
-      );
-      return;
-    }
-    await _serveFile(request, file, isHead: isHead);
-  }
-
-  Future<Set<String>> _findEncryptedLocalTsPaths(Directory root) async {
-    final paths = <String>{};
-    await for (final entity in root.list()) {
-      if (entity is! File || !entity.path.toLowerCase().endsWith('.m3u8')) {
-        continue;
-      }
-      var encrypted = false;
-      for (final raw in await entity.readAsLines()) {
-        final line = raw.trim();
-        if (line.startsWith('#EXT-X-KEY:')) {
-          encrypted = line.contains('METHOD=AES-128');
-        } else if (encrypted &&
-            line.isNotEmpty &&
-            !line.startsWith('#') &&
-            line.toLowerCase().endsWith('.ts')) {
-          paths.add(File('${root.path}${Platform.pathSeparator}$line')
-              .absolute.path
-              .toLowerCase());
-        }
-      }
-    }
-    return paths;
-  }
-
-  Future<int> _localTsStripOffset(File file) async {
-    final length = await file.length();
-    if (length < 8) return 0;
-    const headSize = 65536 + 188 + 8;
-    final wanted = length < headSize ? length : headSize;
-    final handle = await file.open();
-    try {
-      final bytes = await handle.read(wanted);
-      if (bytes.length < 8 || bytes[0] == 0x47) return 0;
-      final box = String.fromCharCodes(bytes.sublist(4, 8));
-      if (box == 'ftyp' || box == 'styp' || box == 'moof' || box == 'sidx') {
-        return 0;
-      }
-      final scanEnd = bytes.length < length
-          ? 65536
-          : (bytes.length - 1 < 65536 ? bytes.length - 1 : 65536);
-      for (var i = 1; i < scanEnd; i++) {
-        if (bytes[i] == 0x47 &&
-            (i + 188 >= bytes.length || bytes[i + 188] == 0x47)) {
-          return i;
-        }
-      }
-      return 0;
-    } finally {
-      await handle.close();
-    }
-  }
-
-  File? _resolveLocalPath(String raw, Uri base) {
-    final uri = Uri.tryParse(raw);
-    if (uri == null || uri.hasScheme) return null;
-    final path = base.resolveUri(uri).toFilePath();
-    final root = _localRoot!;
-    final normalized = File(path).absolute.path;
-    final rootPrefix = '${Directory(root).absolute.path}${Platform.pathSeparator}';
-    if (!normalized.startsWith(rootPrefix)) return null;
-    return File(normalized);
-  }
-
-  String _fileRoute(File file) {
-    final encoded = base64Url.encode(utf8.encode(file.absolute.path)).replaceAll('=', '');
-    return 'http://$_lanAddress:${_server!.port}/$_token/f/$encoded';
-  }
-
-  Future<void> _serveFile(
-    HttpRequest request,
-    File file, {
-    required bool isHead,
-    int startOffset = 0,
-  }) async {
-    final fileLength = await file.length();
-    final length = fileLength > startOffset ? fileLength - startOffset : 0;
-    final range = request.headers.value(HttpHeaders.rangeHeader);
-    var start = 0;
-    var end = length - 1;
-    var status = HttpStatus.ok;
-    if (range != null) {
-      final match = RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(range.trim());
-      if (match == null) {
-        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-        await request.response.close();
-        return;
-      }
-      final a = match.group(1)!;
-      final b = match.group(2)!;
-      if (a.isEmpty) {
-        final suffix = int.tryParse(b) ?? 0;
-        if (suffix <= 0) {
-          request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-          await request.response.close();
-          return;
-        }
-        start = length > suffix ? length - suffix : 0;
-      } else {
-        start = int.tryParse(a) ?? -1;
-        end = b.isEmpty ? length - 1 : (int.tryParse(b) ?? length - 1);
-      }
-      if (start < 0 || start >= length || end < start) {
-        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-        await request.response.close();
-        return;
-      }
-      end = end > length - 1 ? length - 1 : end;
-      status = HttpStatus.partialContent;
-    }
-    final mime = _mimeFor(file.path);
-    request.response
-      ..statusCode = status
-      ..headers.set(HttpHeaders.contentTypeHeader, mime)
-      ..headers.set(HttpHeaders.acceptRangesHeader, 'bytes')
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
-      ..headers.set(HttpHeaders.contentLengthHeader, '${end - start + 1}');
-    if (status == HttpStatus.partialContent) {
-      request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$length');
-    }
-    if (isHead) {
-      await request.response.close();
-      return;
-    }
-    await file.openRead(startOffset + start, startOffset + end + 1).pipe(request.response);
-  }
-
-  void _copyHeader(http.StreamedResponse source, HttpRequest target, String name) {
-    final value = source.headers[name];
-    if (value != null) target.response.headers.set(name, value);
-  }
-
-  bool _isHls(String url, String? manifest) {
-    if (manifest != null) return true;
-    final lower = url.toLowerCase();
-    final path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
-    if (path.endsWith('.mpd')) return false;
-    const progressive = [
-      '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.ts',
-    ];
-    if (progressive.any(lower.contains)) return false;
-    // Cinesphere providers frequently expose HLS manifests at extensionless
-    // /stream or /playlist endpoints. Treat unknown stream URLs as HLS, just
-    // as the player does, instead of incorrectly labelling them MP4.
-    return true;
-  }
-
-  String _mimeFor(String path) {
-    final lower = path.toLowerCase().split('?').first;
-    if (lower.endsWith('.m3u8')) return 'application/vnd.apple.mpegurl';
-    if (lower.endsWith('.mpd')) return 'application/dash+xml';
-    if (lower.endsWith('.webm')) return 'video/webm';
-    if (lower.endsWith('.mkv')) return 'video/x-matroska';
-    if (lower.endsWith('.ts')) return 'video/mp2t';
-    if (lower.endsWith('.m4s')) return 'video/iso.segment';
-    if (lower.endsWith('.m4a')) return 'audio/mp4';
-    if (lower.endsWith('.mp3')) return 'audio/mpeg';
-    if (lower.endsWith('.vtt')) return 'text/vtt';
-    if (lower.endsWith('.srt')) return 'application/x-subrip';
-    if (lower.endsWith('.key') || lower.endsWith('.bin')) {
-      return 'application/octet-stream';
-    }
-    if (lower.endsWith('.aac')) return 'audio/aac';
-    if (lower.endsWith('.mov')) return 'video/quicktime';
-    return 'video/mp4';
-  }
-}
-).firstMatch(contentRange)?.group(1);
+          : RegExp(r'/([0-9]+)$').firstMatch(contentRange)?.group(1);
       if (totalLength != null) {
-        request.response.headers.set(
-            HttpHeaders.contentLengthHeader, totalLength);
+        request.response.headers
+            .set(HttpHeaders.contentLengthHeader, totalLength);
       }
     } else {
       _copyHeader(response, request, HttpHeaders.contentLengthHeader);
@@ -618,7 +331,7 @@ class CastBridgeService {
     String body,
     Uri base,
   ) async {
-    final rewritten = body.split(RegExp(r'\r?\n')).map((raw) {
+    final rewritten = body.split(RegExp(r'\\r?\\n')).map((raw) {
       final line = raw.trim();
       if (line.isEmpty) return raw;
       if (line.startsWith('#')) {
@@ -630,14 +343,16 @@ class CastBridgeService {
       }
       final resolved = _resolveMediaUri(line, base);
       return resolved == null ? raw : _urlRoute(resolved);
-    }).join('\n');
+    }).join('\\n');
 
+    final manifestBytes = utf8.encode(rewritten);
     request.response
       ..statusCode = HttpStatus.ok
       ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+      ..headers.set(HttpHeaders.contentLengthHeader, '${manifestBytes.length}')
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
-      ..headers.set('access-control-allow-origin', '*')
-      ..write(rewritten);
+      ..headers.set('access-control-allow-origin', '*');
+    request.response.add(manifestBytes);
     await request.response.close();
   }
 
