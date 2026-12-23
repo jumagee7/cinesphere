@@ -82,6 +82,8 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     // NotificationCompat for the download keep-alive foreground service.
     implementation("androidx.core:core-ktx:1.13.1")
+    // LGPL FFmpegKitNext bundle, built from source by the Android CI workflow.
+    implementation("com.arthenica:ffmpeg-kit-next:9.0.2")
 }
 
 flutter {
