@@ -4125,7 +4125,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                               );
                               if (!mounted) return;
                               await _controller?.pause();
-                              ScaffoldMessenger.of(context).showSnackBar(
+                              ScaffoldMessenger.of(this.context).showSnackBar(
                                 SnackBar(
                                   content: Text('Casting ${widget.movie.title} to ${device.friendlyName}'),
                                   behavior: SnackBarBehavior.floating,
@@ -4134,7 +4134,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             } catch (error) {
                               await bridge.stop();
                               if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
+                              ScaffoldMessenger.of(this.context).showSnackBar(
                                 SnackBar(
                                   content: Text('Could not start Cast: $error'),
                                   behavior: SnackBarBehavior.floating,
