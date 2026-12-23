@@ -554,21 +554,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                   style: const TextStyle(
                                       color: AppColors.onSurfaceVariant)),
                           onTap: () async {
-                            final manager = GoogleCastSessionManager.instance;
                             try {
-                              final currentName =
-                                  manager.currentSession?.device?.friendlyName;
-                              if (manager.hasConnectedSession &&
-                                  currentName != device.friendlyName) {
-                                await manager.endSessionAndStopCasting();
-                              }
-                              if (!manager.hasConnectedSession) {
-                                final started =
-                                    await manager.startSessionWithDevice(device);
-                                if (!started && !manager.hasConnectedSession) {
-                                  throw StateError('Could not connect to ${device.friendlyName}.');
-                                }
-                              }
+                              await CastBridgeService.instance.connectToDevice(device);
                               if (sheetContext.mounted) {
                                 Navigator.of(sheetContext).pop();
                               }
