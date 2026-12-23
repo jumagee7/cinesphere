@@ -893,8 +893,20 @@ class LibraryService extends ChangeNotifier {
           );
           if (existingIndex < 0) {
             finalList.add(local);
-          } else if ((finalList[existingIndex].watchProgress ?? 0.0) <= 0) {
-            finalList[existingIndex] = local;
+          } else {
+            final remote = finalList[existingIndex];
+            final localIsLaterEpisode = local is TVShow &&
+                remote is TVShow &&
+                (local.season > remote.season ||
+                    (local.season == remote.season &&
+                        local.episode > remote.episode));
+            // A locally watched newer episode must beat an older Trakt
+            // playback entry for the same show. This happens when playback
+            // moves from an online episode to a downloaded episode: Trakt may
+            // still report the previous episode until its next checkpoint.
+            if ((remote.watchProgress ?? 0.0) <= 0 || localIsLaterEpisode) {
+              finalList[existingIndex] = local;
+            }
           }
         }
         _continueWatching = finalList.take(20).toList();
