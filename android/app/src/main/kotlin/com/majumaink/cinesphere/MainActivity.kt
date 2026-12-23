@@ -298,7 +298,7 @@ class MainActivity : FlutterFragmentActivity() {
                 // thread free and answer once the muxer is done.
                 Thread {
                     try {
-                        val ok = TsMuxer.mux(
+                        val ok = FfmpegKitMuxer.mux(
                             videoPath = videoPath,
                             audioPath = audioPath,
                             outputPath = outputPath,
