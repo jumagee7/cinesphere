@@ -115,12 +115,15 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
       );
     }
 
-    return FocusTraversalGroup(
-      child: Focus(
-        autofocus: true,
-        canRequestFocus: true,
-        onKeyEvent: (node, event) =>
-            _handleProfileModalBack(context, node, event),
+    return Focus(
+      // Keep Back handling in the route subtree without making this wrapper
+      // the primary focus target. The first actionable profile row below
+      // explicitly takes focus when the sheet opens.
+      canRequestFocus: false,
+      onKeyEvent: (node, event) =>
+          _handleProfileModalBack(context, node, event),
+      child: FocusTraversalGroup(
+        policy: ReadingOrderTraversalPolicy(),
         child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
@@ -155,6 +158,9 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
                         profile: p,
                         isActive: p.id == service.currentId,
                         managing: _managing,
+                        autofocus: !_managing &&
+                            service.profiles.isNotEmpty &&
+                            p.id == service.profiles.first.id,
                         canDelete: service.profiles.length > 1,
                         onTap: () async {
                           HapticFeedback.selectionClick();
@@ -222,7 +228,6 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
           ],
           ),
         ),
-      ),
       ),
     );
   }
@@ -719,6 +724,7 @@ class _ProfileRow extends StatelessWidget {
   final Profile profile;
   final bool isActive;
   final bool managing;
+  final bool autofocus;
   final bool canDelete;
   final VoidCallback onTap;
   final VoidCallback onRename;
@@ -729,6 +735,7 @@ class _ProfileRow extends StatelessWidget {
     required this.profile,
     required this.isActive,
     required this.managing,
+    this.autofocus = false,
     required this.canDelete,
     required this.onTap,
     required this.onRename,
@@ -863,6 +870,7 @@ class _ProfileRow extends StatelessWidget {
           : TvFocusable(
               onSelect: onTap,
               semanticLabel: 'Switch to ${profile.name} profile',
+              autofocus: autofocus,
               scale: 1.02,
               borderRadius: 18,
               child: GestureDetector(
