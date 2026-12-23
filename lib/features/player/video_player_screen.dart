@@ -3977,6 +3977,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _showCastSheet() async {
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
+    final castMessenger = ScaffoldMessenger.of(context);
 
     final url = _activeUrl;
     final uri = url == null ? null : Uri.tryParse(url);
@@ -4128,7 +4129,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                               );
                               if (!mounted) return;
                               await _controller?.pause();
-                              ScaffoldMessenger.of(this.context).showSnackBar(
+                              castMessenger.showSnackBar(
                                 SnackBar(
                                   content: Text('Casting ${widget.movie.title} to ${device.friendlyName}'),
                                   behavior: SnackBarBehavior.floating,
@@ -4137,7 +4138,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             } catch (error) {
                               await bridge.stop();
                               if (!mounted) return;
-                              ScaffoldMessenger.of(this.context).showSnackBar(
+                              castMessenger.showSnackBar(
                                 SnackBar(
                                   content: Text('Could not start Cast: $error'),
                                   behavior: SnackBarBehavior.floating,
