@@ -185,8 +185,8 @@ class PlatformMediaChannel {
     }).toList(growable: false);
   }
 
-  /// Remuxes concatenated MPEG-TS / fMP4 segments into a single MP4 file without
-  /// re-encoding, falling back to segment-by-segment muxing if provided.
+  /// Remuxes locally staged HLS media into MP4 with the Android FFmpegKitNext
+  /// engine. Video/audio are stream-copied when their codecs are MP4-compatible.
   static Future<bool> muxTsToMp4({
     required String videoPath,
     String? audioPath,

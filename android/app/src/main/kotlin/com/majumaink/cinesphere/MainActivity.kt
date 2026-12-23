@@ -270,7 +270,7 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        // 6b. Mux progress events (segment-by-segment remux fraction 0..1)
+        // 6b. Mux progress events (FFmpegKitNext remux fraction 0..1)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, MUX_PROGRESS_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -281,7 +281,7 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             })
 
-        // 7. HLS segment muxing (fold .ts segments into one MP4 file)
+        // 7. HLS export (FFmpegKitNext remuxes staged TS/fMP4 into MP4)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_MUX_CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "muxTsToMp4") {
                 val videoPath = call.argument<String>("videoPath")
@@ -298,7 +298,7 @@ class MainActivity : FlutterFragmentActivity() {
                 // thread free and answer once the muxer is done.
                 Thread {
                     try {
-                        val ok = TsMuxer.mux(
+                        val ok = FfmpegKitMuxer.mux(
                             videoPath = videoPath,
                             audioPath = audioPath,
                             outputPath = outputPath,
@@ -321,7 +321,7 @@ class MainActivity : FlutterFragmentActivity() {
                             if (ok) result.success(true)
                             else result.error(
                                 "MUX_FAILED",
-                                "TsMuxer returned false without producing a completed MP4.",
+                                "FFmpegKitNext failed to produce a validated MP4.",
                                 null
                             )
                         }
