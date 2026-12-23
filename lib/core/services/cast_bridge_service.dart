@@ -28,6 +28,7 @@ class CastBridgeService {
   String? _localPath;
   String? _localRoot;
   String? _temporaryLocalCopy;
+  Set<String> _encryptedLocalTsPaths = const {};
   Map<String, String> _headers = const {};
   String? _initialManifest;
   List<String> _obfHosts = const [];
@@ -101,6 +102,9 @@ class CastBridgeService {
     await _start();
     _localPath = file.absolute.path;
     _localRoot = file.parent.absolute.path;
+    _encryptedLocalTsPaths = file.path.toLowerCase().endsWith('.m3u8')
+        ? await _findEncryptedLocalTsPaths(file.parent)
+        : const {};
     _temporaryLocalCopy =
         materialized != resolved ? file.absolute.path : null;
     _sourceUrl = null;
@@ -163,6 +167,7 @@ class CastBridgeService {
     _sourceUrl = null;
     _localPath = null;
     _localRoot = null;
+    _encryptedLocalTsPaths = const {};
     _headers = const {};
     _initialManifest = null;
     _obfHosts = const [];
@@ -385,7 +390,71 @@ class CastBridgeService {
       await request.response.close();
       return;
     }
+    if (normalized.toLowerCase().endsWith('.ts')) {
+      final stripOffset = _encryptedLocalTsPaths.contains(normalized.toLowerCase())
+          ? 0
+          : await _localTsStripOffset(file);
+      await _serveFile(
+        request,
+        file,
+        isHead: isHead,
+        startOffset: stripOffset,
+      );
+      return;
+    }
     await _serveFile(request, file, isHead: isHead);
+  }
+
+  Future<Set<String>> _findEncryptedLocalTsPaths(Directory root) async {
+    final paths = <String>{};
+    await for (final entity in root.list()) {
+      if (entity is! File || !entity.path.toLowerCase().endsWith('.m3u8')) {
+        continue;
+      }
+      var encrypted = false;
+      for (final raw in await entity.readAsLines()) {
+        final line = raw.trim();
+        if (line.startsWith('#EXT-X-KEY:')) {
+          encrypted = line.contains('METHOD=AES-128');
+        } else if (encrypted &&
+            line.isNotEmpty &&
+            !line.startsWith('#') &&
+            line.toLowerCase().endsWith('.ts')) {
+          paths.add(File('${root.path}${Platform.pathSeparator}$line')
+              .absolute.path
+              .toLowerCase());
+        }
+      }
+    }
+    return paths;
+  }
+
+  Future<int> _localTsStripOffset(File file) async {
+    final length = await file.length();
+    if (length < 8) return 0;
+    const headSize = 65536 + 188 + 8;
+    final wanted = min(length, headSize);
+    final handle = await file.open();
+    try {
+      final bytes = await handle.read(wanted);
+      if (bytes.length < 8 || bytes[0] == 0x47) return 0;
+      final box = String.fromCharCodes(bytes.sublist(4, 8));
+      if (box == 'ftyp' || box == 'styp' || box == 'moof' || box == 'sidx') {
+        return 0;
+      }
+      final scanEnd = bytes.length < length
+          ? 65536
+          : min(bytes.length - 1, 65536);
+      for (var i = 1; i < scanEnd; i++) {
+        if (bytes[i] == 0x47 &&
+            (i + 188 >= bytes.length || bytes[i + 188] == 0x47)) {
+          return i;
+        }
+      }
+      return 0;
+    } finally {
+      await handle.close();
+    }
   }
 
   File? _resolveLocalPath(String raw, Uri base) {
@@ -408,8 +477,10 @@ class CastBridgeService {
     HttpRequest request,
     File file, {
     required bool isHead,
+    int startOffset = 0,
   }) async {
-    final length = await file.length();
+    final fileLength = await file.length();
+    final length = max(0, fileLength - startOffset);
     final range = request.headers.value(HttpHeaders.rangeHeader);
     var start = 0;
     var end = length - 1;
@@ -459,7 +530,7 @@ class CastBridgeService {
       await request.response.close();
       return;
     }
-    await file.openRead(start, end + 1).pipe(request.response);
+    await file.openRead(startOffset + start, startOffset + end + 1).pipe(request.response);
   }
 
   void _copyHeader(http.StreamedResponse source, HttpRequest target, String name) {
