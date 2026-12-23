@@ -115,9 +115,9 @@ internal object FfmpegKitMuxer {
                 output.delete()
                 return false
             }
-            val actualDurationMs = probe.output.trim().toDoubleOrNull()?.times(1000.0)?.toLong()
+            val actualDurationMs = probe.getOutput().trim().toDoubleOrNull()?.times(1000.0)?.toLong()
             if (actualDurationMs == null || actualDurationMs <= 0L) {
-                Log.e(TAG, "FFprobe did not return a valid output duration: ${probe.output}")
+                Log.e(TAG, "FFprobe did not return a valid output duration: ${probe.getOutput()}")
                 output.delete()
                 return false
             }
@@ -138,7 +138,7 @@ internal object FfmpegKitMuxer {
             if (!ReturnCode.isSuccess(streams.getReturnCode()) ||
                 !streams.getOutput().lineSequence().any { it.trim() == "video" }
             ) {
-                Log.e(TAG, "Export has no readable video stream: ${streams.output}")
+                Log.e(TAG, "Export has no readable video stream: ${streams.getOutput()}")
                 output.delete()
                 return false
             }
