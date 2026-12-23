@@ -433,7 +433,7 @@ class CastBridgeService {
     final length = await file.length();
     if (length < 8) return 0;
     const headSize = 65536 + 188 + 8;
-    final wanted = min(length, headSize);
+    final wanted = length < headSize ? length : headSize;
     final handle = await file.open();
     try {
       final bytes = await handle.read(wanted);
