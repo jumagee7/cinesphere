@@ -728,9 +728,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
       });
     }
-    if (note != null) {
-      _showQualityNote('$note — ${_qualityShortName(next)}');
-    }
   }
 
   Future<void> _selectNativeVideoQuality(
