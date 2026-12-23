@@ -3982,8 +3982,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final uri = url == null ? null : Uri.tryParse(url);
     final isNetworkSource = uri != null &&
         (uri.scheme == 'http' || uri.scheme == 'https');
-    final isLocalDownload = widget.downloadPlayback ||
-        (url != null && !isNetworkSource);
+    // The active source can change from an offline file back to a network
+    // stream while this player route remains mounted; inspect the current URL
+    // rather than the route's original downloadPlayback flag.
+    final isLocalDownload = url != null && !isNetworkSource;
     if (url == null || url.isEmpty || _activeAsset != null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
