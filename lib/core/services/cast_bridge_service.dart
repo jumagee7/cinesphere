@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:http/http.dart' as http;
+import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 
 import 'platform_media_channel.dart';
 
@@ -29,6 +30,33 @@ class CastBridgeService {
   String? _initialManifest;
 
   bool get isRunning => _server != null;
+
+  /// Starts a Cast session and waits until the receiver is actually connected.
+  /// The plugin's startSessionWithDevice result only confirms that the request
+  /// was accepted; loading media before ConnectionStateConnected is a race.
+  Future<void> connectToDevice(GoogleCastDevice device) async {
+    final manager = GoogleCastSessionManager.instance;
+    final currentName = manager.currentSession?.device?.friendlyName;
+    if (manager.hasConnectedSession && currentName == device.friendlyName) {
+      return;
+    }
+    if (manager.hasConnectedSession && currentName != device.friendlyName) {
+      await manager.endSessionAndStopCasting();
+    }
+    if (!manager.hasConnectedSession) {
+      final started = await manager.startSessionWithDevice(device);
+      if (!started && !manager.hasConnectedSession) {
+        throw StateError('Could not start a Cast session with ${device.friendlyName}.');
+      }
+    }
+    if (manager.hasConnectedSession) return;
+    await manager.currentSessionStream
+        .firstWhere((session) =>
+            session?.connectionState ==
+                GoogleCastConnectState.ConnectionStateConnected &&
+            session?.device?.friendlyName == device.friendlyName)
+        .timeout(const Duration(seconds: 25));
+  }
 
   Future<Uri> startStream({
     required String url,
