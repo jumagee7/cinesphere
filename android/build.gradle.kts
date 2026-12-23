@@ -2,6 +2,13 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // FFmpegKitNext is built from source in CI and installed as a local Maven repo.
+        maven {
+            url = uri("$rootDir/libs-maven")
+            content {
+                includeGroup("com.arthenica")
+            }
+        }
     }
 }
 
