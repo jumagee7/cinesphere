@@ -1,0 +1,421 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:http/http.dart' as http;
+
+/// Short-lived, token-protected HTTP bridge for Google Cast receivers.
+///
+/// A Chromecast cannot read the sender phone's loopback proxy or local files,
+/// and its standard media request does not inherit provider headers. This bridge
+/// exposes only the currently selected media over the local network and keeps
+/// provider headers on the phone.
+class CastBridgeService {
+  CastBridgeService._();
+
+  static final CastBridgeService instance = CastBridgeService._();
+
+  HttpServer? _server;
+  http.Client? _client;
+  String? _token;
+  String? _lanAddress;
+  String? _sourceUrl;
+  String? _localPath;
+  String? _localRoot;
+  Map<String, String> _headers = const {};
+  String? _initialManifest;
+
+  bool get isRunning => _server != null;
+
+  Future<Uri> startStream({
+    required String url,
+    Map<String, String> headers = const {},
+    String? initialManifest,
+  }) async {
+    final parsed = Uri.tryParse(url);
+    if (parsed == null ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https')) {
+      throw ArgumentError('The stream URL is not an HTTP or HTTPS address.');
+    }
+    await _start();
+    _sourceUrl = url;
+    _headers = Map.unmodifiable(headers);
+    _initialManifest = initialManifest;
+    _localPath = null;
+    _localRoot = null;
+    return _entryUri(_isHls(url, initialManifest)
+        ? 'application/x-mpegURL'
+        : _mimeFor(url));
+  }
+
+  Future<Uri> startLocalMedia(String path) async {
+    final resolved = path.startsWith('file://')
+        ? Uri.parse(path).toFilePath()
+        : path;
+    if (resolved.startsWith('content://')) {
+      throw UnsupportedError(
+        'This item is stored as an Android content URI. Cast the in-app download instead of a shared-folder shortcut.',
+      );
+    }
+    final file = File(resolved);
+    if (!await file.exists()) {
+      throw FileSystemException('Downloaded media file was not found.', resolved);
+    }
+    await _start();
+    _localPath = file.absolute.path;
+    _localRoot = file.parent.absolute.path;
+    _sourceUrl = null;
+    _headers = const {};
+    _initialManifest = null;
+    return _entryUri(file.path.toLowerCase().endsWith('.m3u8')
+        ? 'application/x-mpegURL'
+        : _mimeFor(file.path));
+  }
+
+  Future<void> _start() async {
+    await stop();
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+      includeLinkLocal: false,
+    );
+    final candidates = interfaces
+        .expand((interface) => interface.addresses)
+        .where((address) =>
+            !address.isLoopback && !address.address.startsWith('169.254.'));
+    final address = candidates.firstOrNull?.address;
+    if (address == null) {
+      throw StateError('Connect the phone and Chromecast to the same Wi-Fi network.');
+    }
+
+    final random = Random.secure();
+    final tokenBytes = List<int>.generate(24, (_) => random.nextInt(256));
+    _token = base64Url.encode(tokenBytes).replaceAll('=', '');
+    _lanAddress = address;
+    _client = http.Client();
+    _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    _server!.listen(_handle, onError: (_) {});
+  }
+
+  Uri _entryUri(String mime) {
+    final server = _server!;
+    return Uri.parse('http://$_lanAddress:${server.port}/$_token/stream?mime=${Uri.encodeQueryComponent(mime)}');
+  }
+
+  Future<void> stop() async {
+    final server = _server;
+    _server = null;
+    _client?.close();
+    _client = null;
+    if (server != null) await server.close(force: true);
+    _token = null;
+    _lanAddress = null;
+    _sourceUrl = null;
+    _localPath = null;
+    _localRoot = null;
+    _headers = const {};
+    _initialManifest = null;
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    try {
+      final segments = request.uri.pathSegments;
+      if (segments.length < 2 || segments.first != _token) {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+        return;
+      }
+      if (request.method != 'GET' && request.method != 'HEAD') {
+        request.response.statusCode = HttpStatus.methodNotAllowed;
+        await request.response.close();
+        return;
+      }
+
+      final isHead = request.method == 'HEAD';
+      if (segments[1] == 'stream') {
+        final local = _localPath;
+        if (local != null) {
+          await _serveLocalPath(request, local, isHead: isHead);
+          return;
+        }
+        final url = _sourceUrl;
+        if (url == null) {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          await request.response.close();
+          return;
+        }
+        final manifest = _initialManifest;
+        if (manifest != null && _isHls(url, manifest)) {
+          await _serveManifest(request, manifest, Uri.parse(url));
+          return;
+        }
+        await _serveUpstream(request, url, isHead: isHead);
+        return;
+      }
+
+      if (segments.length != 3) {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+        return;
+      }
+      final decoded = utf8.decode(base64Url.decode(segments[2]));
+      if (segments[1] == 'u') {
+        final uri = Uri.tryParse(decoded);
+        if (uri == null ||
+            (uri.scheme != 'http' && uri.scheme != 'https')) {
+          request.response.statusCode = HttpStatus.badRequest;
+          await request.response.close();
+          return;
+        }
+        await _serveUpstream(request, uri.toString(), isHead: isHead);
+      } else if (segments[1] == 'f') {
+        await _serveLocalPath(request, decoded, isHead: isHead);
+      } else {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+      }
+    } catch (error) {
+      try {
+        request.response.statusCode = HttpStatus.badGateway;
+        request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        await request.response.close();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _serveUpstream(
+    HttpRequest request,
+    String url, {
+    required bool isHead,
+  }) async {
+    final client = _client;
+    if (client == null) throw StateError('Cast bridge is not running.');
+    final upstream = http.Request(isHead ? 'HEAD' : 'GET', Uri.parse(url))
+      ..headers.addAll(_headers)
+      ..followRedirects = true
+      ..maxRedirects = 8;
+    final range = request.headers.value(HttpHeaders.rangeHeader);
+    if (range != null) upstream.headers[HttpHeaders.rangeHeader] = range;
+    upstream.headers.putIfAbsent(HttpHeaders.acceptHeader, () => '*/*');
+    final response = await client.send(upstream).timeout(
+          const Duration(seconds: 20),
+        );
+    final contentType = response.headers['content-type'] ?? _mimeFor(url);
+    final isManifest = _isHls(url, null) ||
+        contentType.toLowerCase().contains('mpegurl');
+    if (isManifest && !isHead && response.statusCode >= 200 &&
+        response.statusCode < 300) {
+      final bytes = await response.stream.toBytes();
+      final body = utf8.decode(bytes, allowMalformed: true);
+      if (!body.trimLeft().startsWith('#EXTM3U')) {
+        request.response.statusCode = HttpStatus.badGateway;
+        await request.response.close();
+        return;
+      }
+      await _serveManifest(request, body, Uri.parse(url));
+      return;
+    }
+
+    request.response.statusCode = response.statusCode;
+    _copyHeader(response, request, HttpHeaders.contentTypeHeader);
+    _copyHeader(response, request, HttpHeaders.contentLengthHeader);
+    _copyHeader(response, request, HttpHeaders.contentRangeHeader);
+    _copyHeader(response, request, HttpHeaders.acceptRangesHeader);
+    request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    if (!isHead) {
+      await response.stream.pipe(request.response);
+    } else {
+      await request.response.close();
+    }
+  }
+
+  Future<void> _serveManifest(
+    HttpRequest request,
+    String body,
+    Uri base,
+  ) async {
+    final rewritten = body.split(RegExp(r'\r?\n')).map((raw) {
+      final line = raw.trim();
+      if (line.isEmpty) return raw;
+      if (line.startsWith('#')) {
+        return raw.replaceAllMapped(RegExp(r'URI="([^"]+)"'), (match) {
+          final value = match.group(1)!;
+          final resolved = _resolveMediaUri(value, base);
+          return resolved == null ? match.group(0)! : 'URI="${_urlRoute(resolved)}"';
+        });
+      }
+      final resolved = _resolveMediaUri(line, base);
+      return resolved == null ? raw : _urlRoute(resolved);
+    }).join('\n');
+
+    request.response
+      ..statusCode = HttpStatus.ok
+      ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+      ..headers.set('access-control-allow-origin', '*')
+      ..write(rewritten);
+    await request.response.close();
+  }
+
+  Uri? _resolveMediaUri(String raw, Uri base) {
+    final value = raw.trim();
+    if (value.isEmpty || value.startsWith('data:') || value.startsWith('skd:')) {
+      return null;
+    }
+    final uri = Uri.tryParse(value);
+    if (uri == null) return null;
+    final resolved = uri.hasScheme ? uri : base.resolveUri(uri);
+    if (resolved.scheme != 'http' && resolved.scheme != 'https') return null;
+    return resolved;
+  }
+
+  String _urlRoute(Uri uri) {
+    final encoded = base64Url.encode(utf8.encode(uri.toString())).replaceAll('=', '');
+    return 'http://$_lanAddress:${_server!.port}/$_token/u/$encoded';
+  }
+
+  Future<void> _serveLocalPath(
+    HttpRequest request,
+    String path, {
+    required bool isHead,
+  }) async {
+    final root = _localRoot;
+    if (root == null) throw StateError('No local download is active.');
+    final normalized = File(path).absolute.path;
+    final rootPrefix = Directory(root).absolute.path.endsWith(Platform.pathSeparator)
+        ? Directory(root).absolute.path
+        : '${Directory(root).absolute.path}${Platform.pathSeparator}';
+    if (normalized != root && !normalized.startsWith(rootPrefix)) {
+      request.response.statusCode = HttpStatus.forbidden;
+      await request.response.close();
+      return;
+    }
+    final file = File(normalized);
+    if (!await file.exists()) {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+    if (normalized.toLowerCase().endsWith('.m3u8') && !isHead) {
+      final body = await file.readAsString();
+      final base = Uri.file(normalized);
+      final rewritten = body.split(RegExp(r'\r?\n')).map((raw) {
+        final line = raw.trim();
+        if (line.isEmpty) return raw;
+        if (line.startsWith('#')) {
+          return raw.replaceAllMapped(RegExp(r'URI="([^"]+)"'), (match) {
+            final target = _resolveLocalPath(match.group(1)!, base);
+            return target == null ? match.group(0)! : 'URI="${_fileRoute(target)}"';
+          });
+        }
+        final target = _resolveLocalPath(line, base);
+        return target == null ? raw : _fileRoute(target);
+      }).join('\n');
+      request.response
+        ..statusCode = HttpStatus.ok
+        ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+        ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+        ..write(rewritten);
+      await request.response.close();
+      return;
+    }
+    await _serveFile(request, file, isHead: isHead);
+  }
+
+  File? _resolveLocalPath(String raw, Uri base) {
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.hasScheme) return null;
+    final path = base.resolveUri(uri).toFilePath();
+    final root = _localRoot!;
+    final normalized = File(path).absolute.path;
+    final rootPrefix = '${Directory(root).absolute.path}${Platform.pathSeparator}';
+    if (!normalized.startsWith(rootPrefix)) return null;
+    return File(normalized);
+  }
+
+  String _fileRoute(File file) {
+    final encoded = base64Url.encode(utf8.encode(file.absolute.path)).replaceAll('=', '');
+    return 'http://$_lanAddress:${_server!.port}/$_token/f/$encoded';
+  }
+
+  Future<void> _serveFile(
+    HttpRequest request,
+    File file, {
+    required bool isHead,
+  }) async {
+    final length = await file.length();
+    final range = request.headers.value(HttpHeaders.rangeHeader);
+    var start = 0;
+    var end = length - 1;
+    var status = HttpStatus.ok;
+    if (range != null) {
+      final match = RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(range.trim());
+      if (match == null) {
+        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
+        await request.response.close();
+        return;
+      }
+      final a = match.group(1)!;
+      final b = match.group(2)!;
+      if (a.isEmpty) {
+        final suffix = int.tryParse(b) ?? 0;
+        if (suffix <= 0) {
+          request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          await request.response.close();
+          return;
+        }
+        start = max(0, length - suffix);
+      } else {
+        start = int.tryParse(a) ?? -1;
+        end = b.isEmpty ? length - 1 : (int.tryParse(b) ?? length - 1);
+      }
+      if (start < 0 || start >= length || end < start) {
+        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
+        await request.response.close();
+        return;
+      }
+      end = min(end, length - 1);
+      status = HttpStatus.partialContent;
+    }
+    final mime = _mimeFor(file.path);
+    request.response
+      ..statusCode = status
+      ..headers.set(HttpHeaders.contentTypeHeader, mime)
+      ..headers.set(HttpHeaders.acceptRangesHeader, 'bytes')
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+      ..headers.set(HttpHeaders.contentLengthHeader, '${end - start + 1}');
+    if (status == HttpStatus.partialContent) {
+      request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$length');
+    }
+    if (isHead) {
+      await request.response.close();
+      return;
+    }
+    await file.openRead(start, end + 1).pipe(request.response);
+  }
+
+  void _copyHeader(http.StreamedResponse source, HttpRequest target, String name) {
+    final value = source.headers[name];
+    if (value != null) target.response.headers.set(name, value);
+  }
+
+  bool _isHls(String url, String? manifest) =>
+      manifest != null ||
+      url.toLowerCase().contains('.m3u8') ||
+      url.toLowerCase().contains('/playlist') ||
+      url.toLowerCase().contains('/hls');
+
+  String _mimeFor(String path) {
+    final lower = path.toLowerCase().split('?').first;
+    if (lower.endsWith('.m3u8')) return 'application/vnd.apple.mpegurl';
+    if (lower.endsWith('.mpd')) return 'application/dash+xml';
+    if (lower.endsWith('.webm')) return 'video/webm';
+    if (lower.endsWith('.mkv')) return 'video/x-matroska';
+    if (lower.endsWith('.ts')) return 'video/mp2t';
+    if (lower.endsWith('.mov')) return 'video/quicktime';
+    return 'video/mp4';
+  }
+}
