@@ -4115,17 +4115,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                         ],
                                 ),
                               );
-                              await GoogleCastRemoteMediaClient.instance.queueLoadItems(
-                                [
-                                  GoogleCastQueueItem(
-                                    mediaInformation: mediaInformation,
-                                  ),
-                                ],
-                                options: GoogleCastQueueLoadOptions(
-                                  startIndex: 0,
-                                  playPosition:
-                                      _controller?.value.position ?? Duration.zero,
-                                ),
+                              // This is a single video, not a queue. Use the
+                              // receiver's standard LOAD command; some TV
+                              // implementations show only the Default Media
+                              // Receiver screen when a queue-load is rejected.
+                              await GoogleCastRemoteMediaClient.instance.loadMedia(
+                                mediaInformation,
+                                autoPlay: true,
+                                playPosition:
+                                    _controller?.value.position ?? Duration.zero,
                               );
                               if (!mounted) return;
                               await _controller?.pause();
