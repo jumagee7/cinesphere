@@ -755,11 +755,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     );
   }
 
-  /// Full-screen 10-foot layout: a portrait poster fills the left side,
-  /// while the complete movie summary and action stack stay visible on the
-  /// right. Only the content below this hero participates in page scrolling.
-  /// Full-width TV hero with title, metadata and primary actions overlaid
-  /// near the lower half of the artwork.
+  /// Full-width TV hero. Artwork fills the screen, while the summary and
+  /// two-row action grid sit over its lower half. Content below the hero
+  /// remains in the existing scrollable detail page.
   Widget _buildTvHero(
     Movie movie,
     bool isBookmarked,
@@ -768,6 +766,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   ) {
     final size = MediaQuery.sizeOf(context);
     final compactTv = size.height < 600;
+    final safePadding = MediaQuery.paddingOf(context);
     final horizontalPadding = size.width < 900 ? 28.0 : 64.0;
 
     return SizedBox(
@@ -800,8 +799,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             ),
           ),
           Positioned(
-            top: 20,
-            left: 28,
+            top: safePadding.top + 16,
+            left: safePadding.left + 28,
             child: TvFocusable(
               onSelect: () => Navigator.of(context).pop(),
               semanticLabel: 'Back',
@@ -818,8 +817,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             ),
           ),
           Positioned(
-            top: 20,
-            right: 28,
+            top: safePadding.top + 16,
+            right: safePadding.right + 28,
             child: Row(
               children: [
                 TvFocusable(
