@@ -60,7 +60,7 @@ internal object FfmpegKitMuxer {
 
             onProgress(0.05)
             // The platform channel invokes this helper on a dedicated worker thread.
-            val completed = FFmpegKit.execute(args.joinToString(" ") { quote(it) })
+            val completed = FFmpegKit.executeWithArguments(args.toTypedArray())
             if (!ReturnCode.isSuccess(completed.returnCode)) {
                 Log.e(TAG, "FFmpeg remux failed: ${completed.output}\n${completed.failStackTrace}")
                 output.delete()
@@ -76,9 +76,12 @@ internal object FfmpegKitMuxer {
 
             // Validate the resulting container and duration before exposing it as
             // a finished download. This catches truncated/first-fragment exports.
-            val probe = FFprobeKit.execute(
-                "-v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 ${quote(output.absolutePath)}"
-            )
+            val probe = FFprobeKit.executeWithArguments(arrayOf(
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                output.absolutePath
+            ))
             if (!ReturnCode.isSuccess(probe.returnCode)) {
                 Log.e(TAG, "FFprobe rejected output: ${probe.output}")
                 output.delete()
@@ -98,9 +101,12 @@ internal object FfmpegKitMuxer {
                 return false
             }
 
-            val streams = FFprobeKit.execute(
-                "-v error -show_entries stream=codec_type -of csv=p=0 ${quote(output.absolutePath)}"
-            )
+            val streams = FFprobeKit.executeWithArguments(arrayOf(
+                "-v", "error",
+                "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0",
+                output.absolutePath
+            ))
             if (!ReturnCode.isSuccess(streams.returnCode) ||
                 !streams.output.lineSequence().any { it.trim() == "video" }
             ) {
@@ -143,6 +149,4 @@ internal object FfmpegKitMuxer {
     private fun quoteForConcat(path: String): String =
         "'" + path.replace("'", "'\\''") + "'"
 
-    private fun quote(value: String): String =
-        "'" + value.replace("'", "'\\''") + "'"
 }
