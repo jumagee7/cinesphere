@@ -12,3 +12,6 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# FFmpegKitNext native AARs are generated from source during CI.
+/libs-maven/
