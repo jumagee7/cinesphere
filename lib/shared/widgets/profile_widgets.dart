@@ -85,6 +85,7 @@ Future<void> showProfileSwitcher(BuildContext context) {
     context: context,
     backgroundColor: AppColors.surfaceContainerHigh,
     isScrollControlled: true,
+    requestFocus: true,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
@@ -114,10 +115,13 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
       );
     }
 
-    return Focus(
-      onKeyEvent: (node, event) =>
-          _handleProfileModalBack(context, node, event),
-      child: SafeArea(
+    return FocusTraversalGroup(
+      child: Focus(
+        autofocus: true,
+        canRequestFocus: true,
+        onKeyEvent: (node, event) =>
+            _handleProfileModalBack(context, node, event),
+        child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         child: Column(
@@ -218,6 +222,7 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
           ],
           ),
         ),
+      ),
       ),
     );
   }
