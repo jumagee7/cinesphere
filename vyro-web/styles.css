@@ -17,6 +17,13 @@
 
 html { scroll-behavior: smooth; overflow-x: clip; }
 
+/* Keep in-page navigation targets clear of the sticky header. */
+#download,
+#download-tv,
+#download-mobile {
+  scroll-margin-top: 6.5rem;
+}
+
 body {
   overflow-x: clip;
   background: var(--obsidian);
