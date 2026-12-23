@@ -748,7 +748,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             const SliverToBoxAdapter(child: SizedBox(height: 100)),
                 ],
               ),
-            );
+            ),
+          );
           },
         ),
       ),
