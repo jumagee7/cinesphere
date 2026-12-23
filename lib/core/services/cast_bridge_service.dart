@@ -37,20 +37,20 @@ class CastBridgeService {
   /// was accepted; loading media before ConnectionStateConnected is a race.
   Future<void> connectToDevice(GoogleCastDevice device) async {
     final manager = GoogleCastSessionManager.instance;
-    final currentName = manager.currentSession?.device?.friendlyName;
-    if (manager.hasConnectedSession && currentName == device.friendlyName) {
-      return;
-    }
-    if (manager.hasConnectedSession && currentName != device.friendlyName) {
-      await manager.endSessionAndStopCasting();
-    }
-    if (!manager.hasConnectedSession) {
+    var current = manager.currentSession;
+    if (current?.device?.friendlyName != device.friendlyName) {
+      if (current != null) {
+        await manager.endSessionAndStopCasting();
+      }
       final started = await manager.startSessionWithDevice(device);
-      if (!started && !manager.hasConnectedSession) {
+      if (!started && manager.currentSession == null) {
         throw StateError('Could not start a Cast session with ${device.friendlyName}.');
       }
     }
-    if (manager.hasConnectedSession) return;
+    if (manager.hasConnectedSession &&
+        manager.currentSession?.device?.friendlyName == device.friendlyName) {
+      return;
+    }
     await manager.currentSessionStream
         .firstWhere((session) =>
             session?.connectionState ==
