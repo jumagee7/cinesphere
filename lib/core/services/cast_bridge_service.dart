@@ -430,6 +430,11 @@ class CastBridgeService {
     if (lower.endsWith('.webm')) return 'video/webm';
     if (lower.endsWith('.mkv')) return 'video/x-matroska';
     if (lower.endsWith('.ts')) return 'video/mp2t';
+    if (lower.endsWith('.m4s')) return 'video/iso.segment';
+    if (lower.endsWith('.key') || lower.endsWith('.bin')) {
+      return 'application/octet-stream';
+    }
+    if (lower.endsWith('.aac')) return 'audio/aac';
     if (lower.endsWith('.mov')) return 'video/quicktime';
     return 'video/mp4';
   }
