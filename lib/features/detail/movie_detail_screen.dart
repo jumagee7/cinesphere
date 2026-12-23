@@ -709,7 +709,15 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           }
           return false;
         },
-        child: CustomScrollView(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final tabletWidth = !useTvLayout && constraints.maxWidth >= 700;
+            return Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: tabletWidth ? 1180 : double.infinity,
+                ),
+                child: CustomScrollView(
           // Directional focus can only move to children that are already
           // built, so TV layout keeps the rows further down alive.
           scrollCacheExtent: ScrollCacheExtent.pixels(
@@ -738,7 +746,10 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             SliverToBoxAdapter(child: _buildCast()),
             SliverToBoxAdapter(child: _buildMoreLikeThis()),
             const SliverToBoxAdapter(child: SizedBox(height: 100)),
-          ],
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -747,6 +758,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   /// Full-screen 10-foot layout: a portrait poster fills the left side,
   /// while the complete movie summary and action stack stay visible on the
   /// right. Only the content below this hero participates in page scrolling.
+  /// Full-width TV hero with title, metadata and primary actions overlaid
+  /// near the lower half of the artwork.
   Widget _buildTvHero(
     Movie movie,
     bool isBookmarked,
@@ -755,188 +768,168 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   ) {
     final size = MediaQuery.sizeOf(context);
     final compactTv = size.height < 600;
-    final posterWidth =
-        (size.height * 0.62).clamp(300.0, size.width * 0.43).toDouble();
+    final horizontalPadding = size.width < 900 ? 28.0 : 64.0;
+
     return SizedBox(
       height: size.height,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(32, 20, 40, 20),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              width: posterWidth,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(18),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    CineArtwork(
-                      imageUrl: movie.imageUrl,
-                      fallbackUrl: movie.backdropUrl,
-                      fit: BoxFit.cover,
-                      title: movie.title,
+      width: double.infinity,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          CineArtwork(
+            imageUrl: movie.backdropUrl.isNotEmpty
+                ? movie.backdropUrl
+                : movie.imageUrl,
+            fallbackUrl: movie.imageUrl,
+            fit: BoxFit.cover,
+            title: movie.title,
+          ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0x66000000),
+                  Colors.transparent,
+                  Color(0x18000000),
+                  Color(0xF5000000),
+                ],
+                stops: [0.0, 0.28, 0.52, 1.0],
+              ),
+            ),
+          ),
+          Positioned(
+            top: 20,
+            left: 28,
+            child: TvFocusable(
+              onSelect: () => Navigator.of(context).pop(),
+              semanticLabel: 'Back',
+              borderRadius: 18,
+              child: IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                tooltip: 'Back',
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.black.withValues(alpha: 0.62),
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.arrow_back_rounded),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 20,
+            right: 28,
+            child: Row(
+              children: [
+                TvFocusable(
+                  onSelect: () => library.toggleFavorite(movie),
+                  semanticLabel: 'Favourite',
+                  borderRadius: 18,
+                  child: IconButton(
+                    onPressed: () => library.toggleFavorite(movie),
+                    tooltip: 'Favourite',
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black.withValues(alpha: 0.62),
+                      foregroundColor:
+                          isFavorited ? AppColors.secondary : Colors.white,
                     ),
-                    const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Color(0x55000000), Colors.transparent],
-                          stops: [0, 0.28],
-                        ),
-                      ),
+                    icon: Icon(isFavorited
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TvFocusable(
+                  onSelect: () => library.toggleWatchlist(movie),
+                  semanticLabel: 'Watchlist',
+                  borderRadius: 18,
+                  child: IconButton(
+                    onPressed: () => library.toggleWatchlist(movie),
+                    tooltip: 'Watchlist',
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black.withValues(alpha: 0.62),
+                      foregroundColor:
+                          isBookmarked ? AppColors.primaryLight : Colors.white,
                     ),
-                    Positioned(
-                      top: 16,
-                      left: 16,
-                      child: TvFocusable(
-                        onSelect: () => Navigator.of(context).pop(),
-                        semanticLabel: 'Back',
-                        borderRadius: 18,
-                        child: IconButton(
-                          onPressed: () => Navigator.of(context).pop(),
-                          tooltip: 'Back',
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.black.withValues(alpha: 0.62),
-                            foregroundColor: Colors.white,
-                          ),
-                          icon: const Icon(Icons.arrow_back_rounded),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 16,
-                      right: 16,
-                      child: Row(
+                    icon: Icon(isBookmarked
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_border_rounded),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            left: horizontalPadding,
+            right: horizontalPadding,
+            bottom: compactTv ? 22 : 38,
+            child: SafeArea(
+              top: false,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1120),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 7,
+                        runSpacing: 7,
                         children: [
-                          TvFocusable(
-                            onSelect: () => library.toggleFavorite(movie),
-                            semanticLabel: 'Favourite',
-                            borderRadius: 18,
-                            child: IconButton(
-                              onPressed: () => library.toggleFavorite(movie),
-                              tooltip: 'Favourite',
-                              style: IconButton.styleFrom(
-                                backgroundColor: Colors.black.withValues(alpha: 0.62),
-                                foregroundColor: isFavorited
-                                    ? AppColors.secondary
-                                    : Colors.white,
-                              ),
-                              icon: Icon(isFavorited
-                                  ? Icons.favorite_rounded
-                                  : Icons.favorite_border_rounded),
-                            ),
+                          ...movie.badges.map((b) => TechBadge(label: b)),
+                          TechBadge(
+                            label: movie.ageRating,
+                            bgColor: AppColors.outlineVariant,
                           ),
-                          const SizedBox(width: 8),
-                          TvFocusable(
-                            onSelect: () => library.toggleWatchlist(movie),
-                            semanticLabel: 'Watchlist',
-                            borderRadius: 18,
-                            child: IconButton(
-                              onPressed: () => library.toggleWatchlist(movie),
-                              tooltip: 'Watchlist',
-                              style: IconButton.styleFrom(
-                                backgroundColor: Colors.black.withValues(alpha: 0.62),
-                                foregroundColor: isBookmarked
-                                    ? AppColors.primaryLight
-                                    : Colors.white,
+                        ],
+                      ),
+                      SizedBox(height: compactTv ? 5 : 9),
+                      Text(
+                        movie.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.heroTitle.copyWith(
+                          fontSize: compactTv ? 25 : 36,
+                          height: 1.08,
+                        ),
+                      ),
+                      SizedBox(height: compactTv ? 5 : 8),
+                      Row(
+                        children: [
+                          StarRating(rating: movie.rating),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              '${movie.year}  •  ${movie.genreString}  •  ${movie.duration}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTheme.metadata.copyWith(
+                                color: Colors.white.withValues(alpha: 0.88),
                               ),
-                              icon: Icon(isBookmarked
-                                  ? Icons.bookmark_rounded
-                                  : Icons.bookmark_border_rounded),
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    Positioned(
-                      left: 18,
-                      right: 18,
-                      bottom: 18,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.black.withValues(alpha: 0.0),
-                              Colors.black.withValues(alpha: 0.88),
-                            ],
-                          ),
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 28, 10, 10),
-                          child: _buildActions(movie, library),
+                      SizedBox(height: compactTv ? 5 : 8),
+                      Text(
+                        movie.description,
+                        maxLines: compactTv ? 2 : 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.metadata.copyWith(
+                          color: Colors.white.withValues(alpha: 0.88),
+                          height: 1.4,
                         ),
                       ),
-                    ),
-                  ],
+                      SizedBox(height: compactTv ? 10 : 16),
+                      _buildActions(movie, library),
+                    ],
+                  ),
                 ),
               ),
             ),
-            const SizedBox(width: 44),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 7,
-                      runSpacing: 7,
-                      children: [
-                        ...movie.badges.map((b) => TechBadge(label: b)),
-                        TechBadge(
-                          label: movie.ageRating,
-                          bgColor: AppColors.outlineVariant,
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: compactTv ? 8 : 14),
-                    Text(
-                      movie.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTheme.heroTitle.copyWith(
-                        fontSize: compactTv ? 24 : 30,
-                        height: 1.08,
-                      ),
-                    ),
-                    SizedBox(height: compactTv ? 6 : 10),
-                    Row(
-                      children: [
-                        StarRating(rating: movie.rating),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            '${movie.year}  •  ${movie.genreString}  •  ${movie.duration}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTheme.metadata,
-                          ),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: compactTv ? 8 : 14),
-                    Text(
-                      movie.description,
-                      maxLines: compactTv ? 2 : 4,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTheme.metadata.copyWith(
-                        color: AppColors.onSurfaceVariant,
-                        height: 1.45,
-                      ),
-                    ),
-
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1450,7 +1443,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
 
     if (context.read<SettingsService>().useTvLayout) {
       final compactTv = MediaQuery.sizeOf(context).height < 600;
-      final actionGap = compactTv ? 5.0 : 8.0;
+      final actionGap = compactTv ? 8.0 : 12.0;
       Widget actionButton({
         required String label,
         required IconData icon,
@@ -1460,8 +1453,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         bool autofocus = false,
       }) {
         return SizedBox(
-          width: double.infinity,
-          height: compactTv ? 40 : 46,
+          height: compactTv ? 40 : 48,
           child: TvButton(
             onSelect: onPressed,
             semanticLabel: label,
@@ -1471,12 +1463,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                 ? FilledButton.icon(
                     onPressed: onPressed,
                     icon: Icon(icon, size: 19),
-                    label: Text(label),
+                    label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.secondary,
                       foregroundColor: AppColors.onSecondary,
                       textStyle: AppTheme.badge.copyWith(
-                        fontSize: 14,
+                        fontSize: compactTv ? 12 : 14,
                         color: AppColors.onSecondary,
                       ),
                       shape: const StadiumBorder(),
@@ -1486,15 +1478,21 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                     onPressed: onPressed,
                     icon: busy
                         ? const SizedBox(
-                            width: 18,
-                            height: 18,
+                            width: 17,
+                            height: 17,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : Icon(icon, size: 18),
-                    label: Text(label),
+                    label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.primaryLight,
-                      side: const BorderSide(color: AppColors.outlineVariant),
+                      foregroundColor: Colors.white,
+                      backgroundColor: Colors.black.withValues(alpha: 0.28),
+                      side: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.58),
+                      ),
+                      textStyle: AppTheme.badge.copyWith(
+                        fontSize: compactTv ? 12 : 14,
+                      ),
                       shape: const StadiumBorder(),
                     ),
                   ),
@@ -1503,46 +1501,55 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       }
 
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          actionButton(
-            label: watchLabel,
-            icon: movieWatched ? Icons.replay_rounded : Icons.play_arrow_rounded,
-            onPressed: watchNow,
-            highlighted: true,
-            autofocus: true,
+          Row(
+            children: [
+              Expanded(
+                child: actionButton(
+                  label: watchLabel,
+                  icon: movieWatched
+                      ? Icons.replay_rounded
+                      : Icons.play_arrow_rounded,
+                  onPressed: watchNow,
+                  highlighted: true,
+                  autofocus: true,
+                ),
+              ),
+              SizedBox(width: actionGap),
+              Expanded(
+                child: actionButton(
+                  label: 'Play on TV',
+                  icon: Icons.cast_rounded,
+                  onPressed: playOnTv,
+                ),
+              ),
+            ],
           ),
           SizedBox(height: actionGap),
-          actionButton(
-            label: 'Play on TV',
-            icon: Icons.cast_rounded,
-            onPressed: playOnTv,
-          ),
-          SizedBox(height: actionGap),
-          actionButton(
-            label: 'Watch Trailer',
-            icon: Icons.play_circle_outline_rounded,
-            onPressed: showTrailer,
-          ),
-          if (inHistoryOrProgress) ...[
-            const SizedBox(height: 8),
-            actionButton(
-              label: 'Remove from watch history',
-              icon: Icons.history_toggle_off_rounded,
-              onPressed: removeFromHistory,
-            ),
-          ],
-          SizedBox(height: actionGap),
-          actionButton(
-            label: isDownloading
-                ? 'Downloading…'
-                : isDownloaded
-                    ? 'Downloaded'
-                    : 'Download',
-            icon: Icons.download_rounded,
-            onPressed: download,
-            busy: isDownloading,
+          Row(
+            children: [
+              Expanded(
+                child: actionButton(
+                  label: 'Trailer',
+                  icon: Icons.play_circle_outline_rounded,
+                  onPressed: showTrailer,
+                ),
+              ),
+              SizedBox(width: actionGap),
+              Expanded(
+                child: actionButton(
+                  label: isDownloading
+                      ? 'Downloading…'
+                      : isDownloaded
+                          ? 'Downloaded'
+                          : 'Download',
+                  icon: Icons.download_rounded,
+                  onPressed: download,
+                  busy: isDownloading,
+                ),
+              ),
+            ],
           ),
         ],
       );
