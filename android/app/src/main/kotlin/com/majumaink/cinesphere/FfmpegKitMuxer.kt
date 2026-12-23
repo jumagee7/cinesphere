@@ -83,14 +83,14 @@ internal object FfmpegKitMuxer {
                 }
             )
             if (!completedLatch.await(6, TimeUnit.HOURS)) {
-                FFmpegKit.cancel(runningSession.sessionId)
+                FFmpegKit.cancel(runningSession.getSessionId())
                 Log.e(TAG, "FFmpeg remux timed out.")
                 output.delete()
                 return false
             }
             val completed = completedRef.get()
-            if (completed == null || !ReturnCode.isSuccess(completed.returnCode)) {
-                Log.e(TAG, "FFmpeg remux failed: ${completed?.output}\n${completed?.failStackTrace}")
+            if (completed == null || !ReturnCode.isSuccess(completed.getReturnCode())) {
+                Log.e(TAG, "FFmpeg remux failed: ${completed?.getOutput()}\n${completed?.getFailStackTrace()}")
                 output.delete()
                 return false
             }
@@ -110,8 +110,8 @@ internal object FfmpegKitMuxer {
                 "-of", "default=noprint_wrappers=1:nokey=1",
                 output.absolutePath
             ))
-            if (!ReturnCode.isSuccess(probe.returnCode)) {
-                Log.e(TAG, "FFprobe rejected output: ${probe.output}")
+            if (!ReturnCode.isSuccess(probe.getReturnCode())) {
+                Log.e(TAG, "FFprobe rejected output: ${probe.getOutput()}")
                 output.delete()
                 return false
             }
@@ -135,8 +135,8 @@ internal object FfmpegKitMuxer {
                 "-of", "csv=p=0",
                 output.absolutePath
             ))
-            if (!ReturnCode.isSuccess(streams.returnCode) ||
-                !streams.output.lineSequence().any { it.trim() == "video" }
+            if (!ReturnCode.isSuccess(streams.getReturnCode()) ||
+                !streams.getOutput().lineSequence().any { it.trim() == "video" }
             ) {
                 Log.e(TAG, "Export has no readable video stream: ${streams.output}")
                 output.delete()
