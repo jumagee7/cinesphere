@@ -401,6 +401,37 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }.start()
                 }
+                "copyContentUriToCache" -> {
+                    val uriStr = call.argument<String>("uri")
+                    if (uriStr.isNullOrBlank()) {
+                        result.error("BAD_ARGS", "uri is required", null)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            val uri = Uri.parse(uriStr)
+                            var displayName = "cast_download.mp4"
+                            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                                if (cursor.moveToFirst()) {
+                                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                    if (index >= 0) displayName = cursor.getString(index) ?: displayName
+                                }
+                            }
+                            val extension = displayName.substringAfterLast('.', "mp4")
+                                .lowercase()
+                                .filter { it.isLetterOrDigit() }
+                                .ifBlank { "mp4" }
+                            val targetDir = File(cacheDir, "cast_media").apply { mkdirs() }
+                            val target = File(targetDir, "cast_${System.currentTimeMillis()}.$extension")
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                target.outputStream().buffered().use { output -> input.copyTo(output) }
+                            } ?: throw IllegalStateException("Could not open the selected download.")
+                            runOnUiThread { result.success(target.absolutePath) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("CAST_COPY_FAILED", e.message, null) }
+                        }
+                    }.start()
+                }
                 "scanDownloadsVideos" -> {
                     if (!hasDeviceVideoReadPermission()) {
                         result.error(
