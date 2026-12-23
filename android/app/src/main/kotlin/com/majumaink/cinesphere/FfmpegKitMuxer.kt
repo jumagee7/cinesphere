@@ -5,9 +5,6 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Remuxes locally staged HLS media with FFmpegKitNext.
@@ -61,36 +58,15 @@ internal object FfmpegKitMuxer {
                 output.absolutePath
             ))
 
-            val completedRef = AtomicReference<com.arthenica.ffmpegkit.FFmpegSession?>()
-            val latch = CountDownLatch(1)
-            onProgress(0.02)
-            FFmpegKit.executeAsync(args.joinToString(" ") { quote(it) }, { session ->
-                completedRef.set(session)
-                latch.countDown()
-            }, { log ->
-                Log.d(TAG, log.message)
-            }, { statistics ->
-                val expected = expectedDurationMs ?: 0L
-                if (expected > 0L) {
-                    val fraction = (statistics.time.toDouble() / expected.toDouble())
-                        .coerceIn(0.0, 0.95)
-                    onProgress(0.05 + fraction * 0.88)
-                }
-            })
-
-            if (!latch.await(6, TimeUnit.HOURS)) {
-                FFmpegKit.cancel()
-                Log.e(TAG, "FFmpeg remux timed out.")
+            onProgress(0.05)
+            // The platform channel invokes this helper on a dedicated worker thread.
+            val completed = FFmpegKit.execute(args.joinToString(" ") { quote(it) })
+            if (!ReturnCode.isSuccess(completed.returnCode)) {
+                Log.e(TAG, "FFmpeg remux failed: ${completed.output}\n${completed.failStackTrace}")
                 output.delete()
                 return false
             }
-
-            val completed = completedRef.get()
-            if (completed == null || !ReturnCode.isSuccess(completed.returnCode)) {
-                Log.e(TAG, "FFmpeg remux failed: ${completed?.allLogsAsString ?: "No session result"}")
-                output.delete()
-                return false
-            }
+            onProgress(0.88)
 
             if (!output.isFile || output.length() < 64 * 1024) {
                 Log.e(TAG, "FFmpeg output is missing or unexpectedly small.")
