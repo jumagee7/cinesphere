@@ -1129,8 +1129,12 @@ class DownloadEngine {
         await sink.addStream(initFile.openRead());
       }
 
-      for (var i = 0; i < playlist.segments.length; i += 16) {
-        final end = min(i + 16, playlist.segments.length);
+      // Keep each isolate batch small. Some HLS segments are several MB;
+      // collecting sixteen decoded segments at once could spike memory into
+      // hundreds of MB and make lower-memory phones appear frozen.
+      const segmentBatchSize = 3;
+      for (var i = 0; i < playlist.segments.length; i += segmentBatchSize) {
+        final end = min(i + segmentBatchSize, playlist.segments.length);
         final batch = <_IsolateSegInput>[];
         for (var j = i; j < end; j++) {
           final job = playlist.segments[j];
