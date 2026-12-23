@@ -764,6 +764,10 @@ class MediaDeliveryService extends ChangeNotifier {
       return const DownloadRequest.rejected(DownloadRejectReason.wifiRequired);
     }
     final effectiveQuality = quality ?? _settings.downloadQuality.videoQuality;
+    // The global preference applies to every newly queued item, including
+    // season/series downloads and auto-queued episodes. Explicit per-item
+    // export requests remain supported when the preference is off.
+    exportAfterDownload = exportAfterDownload || _settings.autoExportDownloads;
     final isTv = season != null || episode != null;
     final sizeMb = _estimatedSizeMb(effectiveQuality, isTv: isTv);
     if (_storageFull(sizeMb)) {
