@@ -145,6 +145,7 @@ class SettingsService extends ChangeNotifier {
   // ── Downloads ────────────────────────────────────────────────────────────
   bool _downloadOnWifiOnly = true;
   bool _autoDownloadNextEpisode = false;
+  bool _autoExportDownloads = false;
   bool _sequentialDownloads = false;
   bool _showOnlyInAppDownloads = true;
   int _maxStorageGB = 8;
@@ -213,6 +214,7 @@ class SettingsService extends ChangeNotifier {
   String get audioLanguage => _audioLanguage;
   bool get downloadOnWifiOnly => _downloadOnWifiOnly;
   bool get autoDownloadNextEpisode => _autoDownloadNextEpisode;
+  bool get autoExportDownloads => _autoExportDownloads;
   bool get sequentialDownloads => _sequentialDownloads;
   bool get showOnlyInAppDownloads => _showOnlyInAppDownloads;
   int get maxStorageGB => _maxStorageGB;
@@ -324,6 +326,7 @@ class SettingsService extends ChangeNotifier {
     _audioLanguage = p.getString('audioLanguage') ?? '';
     _downloadOnWifiOnly = p.getBool('downloadOnWifiOnly') ?? true;
     _autoDownloadNextEpisode = p.getBool('autoDownloadNextEpisode') ?? false;
+    _autoExportDownloads = p.getBool('autoExportDownloads') ?? false;
     _sequentialDownloads = p.getBool('sequentialDownloads') ?? false;
     _showOnlyInAppDownloads = p.getBool('showOnlyInAppDownloads') ?? true;
     _maxStorageGB = p.getInt('maxStorageGB') ?? 8;
@@ -509,6 +512,11 @@ class SettingsService extends ChangeNotifier {
   void setAutoDownloadNextEpisode(bool v) {
     _autoDownloadNextEpisode = v;
     _persistBool('autoDownloadNextEpisode', v);
+  }
+
+  void setAutoExportDownloads(bool v) {
+    _autoExportDownloads = v;
+    _persistBool('autoExportDownloads', v);
   }
 
   void setSequentialDownloads(bool v) {
