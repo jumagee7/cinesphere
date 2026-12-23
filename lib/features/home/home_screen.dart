@@ -9,6 +9,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/screen_metrics.dart';
 import '../../core/services/media_orchestrator_service.dart';
+import '../../core/services/cast_bridge_service.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/services/library_service.dart';
@@ -599,6 +600,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 onPressed: () async {
                   await GoogleCastSessionManager.instance
                       .endSessionAndStopCasting();
+                  await CastBridgeService.instance.stop();
                   if (sheetContext.mounted) Navigator.pop(sheetContext);
                 },
                 icon: const Icon(Icons.stop_circle_outlined),
