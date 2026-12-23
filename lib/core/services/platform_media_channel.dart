@@ -167,6 +167,22 @@ class PlatformMediaChannel {
     return sdkInt.toInt();
   }
 
+  /// Copies a shared-storage content URI into app cache so the LAN Cast
+  /// bridge can serve it with byte-range support.
+  static Future<String?> copyContentUriToCache(String contentUri) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return null;
+    }
+    try {
+      return await _storageChannel.invokeMethod<String>(
+        'copyContentUriToCache',
+        {'uri': contentUri},
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Lists video files indexed under the shared Downloads folder.
   static Future<List<DeviceVideoFile>> scanDownloadsVideos() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
