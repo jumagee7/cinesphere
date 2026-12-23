@@ -457,12 +457,13 @@ class CastBridgeService {
 
   bool _isHls(String url, String? manifest) {
     if (manifest != null) return true;
+    final lower = url.toLowerCase();
     final path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
     if (path.endsWith('.mpd')) return false;
     const progressive = [
       '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.ts',
     ];
-    if (progressive.any(path.endsWith)) return false;
+    if (progressive.any(lower.contains)) return false;
     // Cinesphere providers frequently expose HLS manifests at extensionless
     // /stream or /playlist endpoints. Treat unknown stream URLs as HLS, just
     // as the player does, instead of incorrectly labelling them MP4.
