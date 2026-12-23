@@ -916,11 +916,7 @@ class DownloadEngine {
       int prepPasses(_StagedPlaylist? p) {
         if (p == null || p.segments.isEmpty) return 0;
         if (p.initName != null) return 1;
-        return 1 +
-            ((p.segments.length > 1 &&
-                    p.segments.any((s) => s.keyLocalName != null))
-                ? 1
-                : 0);
+        return 1;
       }
 
       final videoUnits = video.segments.length;
@@ -938,104 +934,45 @@ class DownloadEngine {
 
       void reportMux(double f) => onProgress?.call(0.5 + 0.5 * f);
 
-      // fMP4 playlists can't be concatenated into one file and remuxed —
-      // MediaExtractor stops after the first movie fragment, which is what
-      // produced exports that played only a few seconds. Each fragment is
-      // materialized as init+fragment (a self-contained MP4) and the
-      // segment-by-segment muxer treats them like TS segments.
-      String videoPathArg;
-      List<String>? videoSegPaths;
-      if (video.initName != null) {
-        videoSegPaths = await _materializeFmp4Segments(
-          hlsDir: hlsDir,
-          playlist: video,
-          initName: video.initName!,
-          prefix: '.seg_v',
-          onProgress: prepReporter(videoUnits),
-        );
-        if (videoSegPaths.isEmpty) {
-          _dlog(
-              '⚠️ No fMP4 video segments materialized; keeping staged playlist');
-          return null;
-        }
-        decTempPaths.addAll(videoSegPaths);
-        videoPathArg = videoSegPaths.first;
-      } else {
-        final videoTemp = '$hlsDir/.vyro_video.ts';
-        decTempPaths.add(videoTemp);
-        await _concatPlaylistMedia(
-          destPath: videoTemp,
-          hlsDir: hlsDir,
-          playlist: video,
-          isFmp4: false,
-          onProgress: prepReporter(videoUnits),
-        );
-        videoPathArg = videoTemp;
-        if (video.segments.every((s) => s.keyLocalName == null)) {
-          videoSegPaths = [
-            for (final s in video.segments) '$hlsDir/${s.localName}'
-          ];
-        } else if (video.segments.length > 1) {
-          videoSegPaths = await _materializeDecryptedSegments(
-            hlsDir: hlsDir,
-            playlist: video,
-            prefix: '.dec_v',
-            onProgress: prepReporter(videoUnits),
-          );
-          decTempPaths.addAll(videoSegPaths);
-        }
-      }
+      // FFmpeg's MOV demuxer understands a complete fragmented-MP4 byte
+      // stream (one init segment followed by all moof/mdat fragments). The
+      // previous MediaExtractor-based muxer stopped at fragment one; FFmpeg
+      // can consume the complete local file directly.
+      final videoIsFmp4 = video.initName != null;
+      final videoTemp = videoIsFmp4
+          ? '$hlsDir/.vyro_video_fmp4.mp4'
+          : '$hlsDir/.vyro_video.ts';
+      decTempPaths.add(videoTemp);
+      await _concatPlaylistMedia(
+        destPath: videoTemp,
+        hlsDir: hlsDir,
+        playlist: video,
+        isFmp4: videoIsFmp4,
+        onProgress: prepReporter(videoUnits),
+      );
+      final videoPathArg = videoTemp;
 
       String? audioPathArg;
-      List<String>? audioSegPaths;
       if (audio != null && audio.segments.isNotEmpty) {
-        if (audio.initName != null) {
-          audioSegPaths = await _materializeFmp4Segments(
-            hlsDir: hlsDir,
-            playlist: audio,
-            initName: audio.initName!,
-            prefix: '.seg_a',
-            onProgress: prepReporter(audioUnits),
-          );
-          if (audioSegPaths.isNotEmpty) {
-            decTempPaths.addAll(audioSegPaths);
-            audioPathArg = audioSegPaths.first;
-          } else {
-            audioSegPaths = null;
-          }
-        } else {
-          final audioTemp = '$hlsDir/.vyro_audio.ts';
-          decTempPaths.add(audioTemp);
-          await _concatPlaylistMedia(
-            destPath: audioTemp,
-            hlsDir: hlsDir,
-            playlist: audio,
-            isFmp4: false,
-            onProgress: prepReporter(audioUnits),
-          );
-          audioPathArg = audioTemp;
-          if (audio.segments.every((s) => s.keyLocalName == null)) {
-            audioSegPaths = [
-              for (final s in audio.segments) '$hlsDir/${s.localName}'
-            ];
-          } else if (audio.segments.length > 1) {
-            audioSegPaths = await _materializeDecryptedSegments(
-              hlsDir: hlsDir,
-              playlist: audio,
-              prefix: '.dec_a',
-              onProgress: prepReporter(audioUnits),
-            );
-            decTempPaths.addAll(audioSegPaths);
-          }
-        }
+        final audioIsFmp4 = audio.initName != null;
+        final audioTemp = audioIsFmp4
+            ? '$hlsDir/.vyro_audio_fmp4.mp4'
+            : '$hlsDir/.vyro_audio.ts';
+        decTempPaths.add(audioTemp);
+        await _concatPlaylistMedia(
+          destPath: audioTemp,
+          hlsDir: hlsDir,
+          playlist: audio,
+          isFmp4: audioIsFmp4,
+          onProgress: prepReporter(audioUnits),
+        );
+        audioPathArg = audioTemp;
       }
 
       final muxed = await PlatformMediaChannel.muxTsToMp4(
         videoPath: videoPathArg,
         audioPath: audioPathArg,
         outputPath: muxOutPath,
-        videoSegments: videoSegPaths,
-        audioSegments: audioSegPaths,
         expectedDurationMs: expectedDurationMs,
         onProgress: reportMux,
       );
@@ -1229,116 +1166,6 @@ class DownloadEngine {
       await sink.flush();
       await sink.close();
     }
-  }
-
-  /// Writes one self-contained MP4 per fMP4 fragment: the init segment bytes
-  /// followed by the (optionally decrypted) media fragment. Each output file
-  /// is a valid standalone fragmented MP4 that MediaExtractor can read, so
-  /// the segment-by-segment muxer can process them exactly like TS segments.
-  static Future<List<String>> _materializeFmp4Segments({
-    required String hlsDir,
-    required _StagedPlaylist playlist,
-    required String initName,
-    required String prefix,
-    void Function(double progress)? onProgress,
-  }) async {
-    final initFile = File('$hlsDir/$initName');
-    if (!await initFile.exists()) {
-      throw Exception('Missing init segment $initName');
-    }
-    final initBytes = await initFile.readAsBytes();
-    final paths = <String>[];
-    final keyCache = <String, Uint8List>{};
-    for (var i = 0; i < playlist.segments.length; i += 16) {
-      final end = min(i + 16, playlist.segments.length);
-      final batch = <_IsolateSegInput>[];
-      final indices = <int>[];
-      for (var j = i; j < end; j++) {
-        final job = playlist.segments[j];
-        final src = File('$hlsDir/${job.localName}');
-        if (!await src.exists()) continue;
-        Uint8List? keyBytes;
-        if (job.keyLocalName != null) {
-          keyBytes = keyCache[job.keyLocalName!] ??=
-              await File('$hlsDir/${job.keyLocalName!}').readAsBytes();
-        }
-        batch.add(_IsolateSegInput(
-          path: src.path,
-          keyBytes: keyBytes,
-          ivBytes: job.keyLocalName != null
-              ? parseHexIv(job.ivHex, job.mediaSequence)
-              : null,
-          isFmp4: true,
-        ));
-        indices.add(j);
-      }
-      if (batch.isEmpty) continue;
-      final processed = kIsWeb
-          ? _processSegmentBatchSync(batch)
-          : await Isolate.run(() => _processSegmentBatchSync(batch));
-      for (var k = 0; k < processed.length; k++) {
-        final outPath =
-            '$hlsDir/${prefix}_${indices[k].toString().padLeft(4, '0')}.mp4';
-        final sink = File(outPath).openWrite();
-        sink.add(initBytes);
-        sink.add(processed[k]);
-        await sink.flush();
-        await sink.close();
-        paths.add(outPath);
-      }
-      onProgress?.call(playlist.segments.isEmpty
-          ? 1.0
-          : end / playlist.segments.length);
-    }
-    return paths;
-  }
-
-  static Future<List<String>> _materializeDecryptedSegments({
-    required String hlsDir,
-    required _StagedPlaylist playlist,
-    required String prefix,
-    void Function(double progress)? onProgress,
-  }) async {
-    final paths = <String>[];
-    final keyCache = <String, Uint8List>{};
-    for (var i = 0; i < playlist.segments.length; i += 16) {
-      final end = min(i + 16, playlist.segments.length);
-      final batch = <_IsolateSegInput>[];
-      final indices = <int>[];
-      for (var j = i; j < end; j++) {
-        final job = playlist.segments[j];
-        final src = File('$hlsDir/${job.localName}');
-        if (!await src.exists()) continue;
-        Uint8List? keyBytes;
-        if (job.keyLocalName != null) {
-          keyBytes = keyCache[job.keyLocalName!] ??=
-              await File('$hlsDir/${job.keyLocalName!}').readAsBytes();
-        }
-        batch.add(_IsolateSegInput(
-          path: src.path,
-          keyBytes: keyBytes,
-          ivBytes: job.keyLocalName != null
-              ? parseHexIv(job.ivHex, job.mediaSequence)
-              : null,
-          isFmp4: false,
-        ));
-        indices.add(j);
-      }
-      if (batch.isEmpty) continue;
-      final processed = kIsWeb
-          ? _processSegmentBatchSync(batch)
-          : await Isolate.run(() => _processSegmentBatchSync(batch));
-      for (var k = 0; k < processed.length; k++) {
-        final outPath =
-            '$hlsDir/${prefix}_${indices[k].toString().padLeft(4, '0')}.ts';
-        await File(outPath).writeAsBytes(processed[k], flush: false);
-        paths.add(outPath);
-      }
-      onProgress?.call(playlist.segments.isEmpty
-          ? 1.0
-          : end / playlist.segments.length);
-    }
-    return paths;
   }
 
   static List<Uint8List> _processSegmentBatchSync(
