@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 
 import 'platform_media_channel.dart';
+import 'bingeapi_resolver_service.dart';
 
 /// Short-lived, token-protected HTTP bridge for Google Cast receivers.
 ///
@@ -29,6 +30,7 @@ class CastBridgeService {
   String? _temporaryLocalCopy;
   Map<String, String> _headers = const {};
   String? _initialManifest;
+  List<String> _obfHosts = const [];
 
   bool get isRunning => _server != null;
 
@@ -63,6 +65,7 @@ class CastBridgeService {
     required String url,
     Map<String, String> headers = const {},
     String? initialManifest,
+    List<String> obfHosts = const [],
   }) async {
     final parsed = Uri.tryParse(url);
     if (parsed == null ||
@@ -73,6 +76,7 @@ class CastBridgeService {
     _sourceUrl = url;
     _headers = Map.unmodifiable(headers);
     _initialManifest = initialManifest;
+    _obfHosts = List.unmodifiable(obfHosts);
     _localPath = null;
     _localRoot = null;
     return _entryUri(_isHls(url, initialManifest)
@@ -161,6 +165,7 @@ class CastBridgeService {
     _localRoot = null;
     _headers = const {};
     _initialManifest = null;
+    _obfHosts = const [];
   }
 
   Future<void> _handle(HttpRequest request) async {
@@ -236,7 +241,12 @@ class CastBridgeService {
   }) async {
     final client = _client;
     if (client == null) throw StateError('Cast bridge is not running.');
-    final upstream = http.Request(isHead ? 'HEAD' : 'GET', Uri.parse(url))
+    final isObfuscatedManifest =
+        BingeApiResolverService.isObfuscatedManifestUrl(url, _obfHosts);
+    final upstreamUrl = isObfuscatedManifest
+        ? BingeApiResolverService.rewriteObfuscatedManifestUrl(url)
+        : url;
+    final upstream = http.Request(isHead ? 'HEAD' : 'GET', Uri.parse(upstreamUrl))
       ..headers.addAll(_headers)
       ..followRedirects = true
       ..maxRedirects = 8;
@@ -252,13 +262,15 @@ class CastBridgeService {
     if (isManifest && !isHead && response.statusCode >= 200 &&
         response.statusCode < 300) {
       final bytes = await response.stream.toBytes();
-      final body = utf8.decode(bytes, allowMalformed: true);
+      final body = isObfuscatedManifest
+          ? BingeApiResolverService.decodeObfuscatedManifestBytes(bytes)
+          : utf8.decode(bytes, allowMalformed: true);
       if (!body.trimLeft().startsWith('#EXTM3U')) {
         request.response.statusCode = HttpStatus.badGateway;
         await request.response.close();
         return;
       }
-      await _serveManifest(request, body, Uri.parse(url));
+      await _serveManifest(request, body, response.request?.url ?? Uri.parse(url));
       return;
     }
 
