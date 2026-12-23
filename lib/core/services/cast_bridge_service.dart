@@ -215,7 +215,8 @@ class CastBridgeService {
         }
         final manifest = _initialManifest;
         if (manifest != null && _isHls(url, manifest)) {
-          await _serveManifest(request, manifest, Uri.parse(url));
+          await _serveManifest(request, manifest, Uri.parse(url),
+              isHead: isHead);
           return;
         }
         await _serveUpstream(request, url, isHead: isHead);
@@ -329,9 +330,10 @@ class CastBridgeService {
   Future<void> _serveManifest(
     HttpRequest request,
     String body,
-    Uri base,
-  ) async {
-    final rewritten = body.split(RegExp(r'\\r?\\n')).map((raw) {
+    Uri base, {
+    bool isHead = false,
+  }) async {
+    final rewritten = body.split(RegExp(r'\r?\n')).map((raw) {
       final line = raw.trim();
       if (line.isEmpty) return raw;
       if (line.startsWith('#')) {
@@ -343,7 +345,7 @@ class CastBridgeService {
       }
       final resolved = _resolveMediaUri(line, base);
       return resolved == null ? raw : _urlRoute(resolved);
-    }).join('\\n');
+    }).join('\n');
 
     final manifestBytes = utf8.encode(rewritten);
     request.response
@@ -352,7 +354,7 @@ class CastBridgeService {
       ..headers.set(HttpHeaders.contentLengthHeader, '${manifestBytes.length}')
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
       ..headers.set('access-control-allow-origin', '*');
-    request.response.add(manifestBytes);
+    if (!isHead) request.response.add(manifestBytes);
     await request.response.close();
   }
 
