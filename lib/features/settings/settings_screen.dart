@@ -478,6 +478,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onChanged: s.setAutoDownloadNextEpisode,
         ),
         _SwitchTile(
+          icon: Icons.file_upload_outlined,
+          title: 'Automatically Export MP4',
+          subtitle: 'Export each completed download to Downloads/Vyro',
+          value: s.autoExportDownloads,
+          onChanged: s.setAutoExportDownloads,
+        ),
+        _SwitchTile(
           icon: Icons.view_stream_rounded,
           title: 'Sequential Downloads',
           subtitle: 'Download one at a time (uses less battery)',
