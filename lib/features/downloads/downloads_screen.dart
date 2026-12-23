@@ -189,6 +189,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     if (!mounted) return;
     final item = completion.item;
     final exportResult = completion.exportResult;
+    // MediaStore changes are not reflected in our cached device-library list
+    // until it is queried again. Refresh after both manual and automatic export.
+    if (exportResult != null && DeviceDownloadsService.isSupported) {
+      unawaited(_scanDeviceDownloads());
+    }
     final message = completion.exportError != null
         ? '"${item.title}" downloaded, but MP4 export failed: ${completion.exportError}'
         : exportResult == null
@@ -731,6 +736,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         },
       );
       if (!mounted) return;
+      if (DeviceDownloadsService.isSupported) {
+        await _scanDeviceDownloads();
+      }
       final message = deleteAfterExport
           ? result.sourceDeleted
               ? 'Exported "${item.title}" to Downloads/Vyro and removed the in-app copy.'
@@ -852,6 +860,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
 
     if (!mounted) return;
     setState(() => _folderExportTitle = null);
+    if (succeeded > 0 && DeviceDownloadsService.isSupported) {
+      await _scanDeviceDownloads();
+    }
     final summary = 'Exported $succeeded of ${exportable.length} videos';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
