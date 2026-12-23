@@ -47,6 +47,22 @@ jobs:
       - name: Show Flutter version
         run: flutter --version
 
+      # FFmpegKitNext intentionally ships source only. Build the LGPL Android
+      # bundle locally instead of depending on abandoned/prebuilt binaries.
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build FFmpegKitNext Android native libraries
+        run: |
+          git clone --depth 1 --branch v9.0.2 https://github.com/arthenica/ffmpeg-kit-next.git "$RUNNER_TEMP/ffmpeg-kit-next"
+          cd "$RUNNER_TEMP/ffmpeg-kit-next"
+          ./nix-android.sh -p android-r27d --disable-arch-x86
+          mkdir -p "$GITHUB_WORKSPACE/android/libs-maven"
+          cp -a prebuilt/bundle-android-aar-24-maven/. "$GITHUB_WORKSPACE/android/libs-maven/"
+
       - name: Install dependencies
         run: flutter pub get
 
