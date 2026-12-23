@@ -100,7 +100,8 @@ class _OfflineToastState extends State<OfflineToast> {
           ignoring: !_visible,
           child: SafeArea(
             child: Padding(
-              // Keep the toast fully above the phone bottom-navigation bar.\n              padding: const EdgeInsets.fromLTRB(16, 0, 16, 104),
+              // Keep the toast fully above the phone bottom-navigation bar.
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 104),
               child: Align(
                 alignment: Alignment.bottomCenter,
                 // AnimatedOpacity would keep the message in the tree while
