@@ -4085,6 +4085,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                       headers: _buildHeadersForUrl(url, _activeHeaders),
                                       initialManifest:
                                           _pendingManifest ?? widget.masterPlaylist,
+                                      obfHosts: _activeObfHosts,
                                     );
                               final isHls = castUri.path.toLowerCase().endsWith('.m3u8') ||
                                   castUri.queryParameters['mime'] ==
