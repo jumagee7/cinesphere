@@ -5,6 +5,9 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Remuxes locally staged HLS media with FFmpegKitNext.
@@ -60,9 +63,34 @@ internal object FfmpegKitMuxer {
 
             onProgress(0.05)
             // The platform channel invokes this helper on a dedicated worker thread.
-            val completed = FFmpegKit.executeWithArguments(args.toTypedArray())
-            if (!ReturnCode.isSuccess(completed.returnCode)) {
-                Log.e(TAG, "FFmpeg remux failed: ${completed.output}\n${completed.failStackTrace}")
+            val completedRef = AtomicReference<com.arthenica.ffmpegkit.FFmpegSession?>()
+            val completedLatch = CountDownLatch(1)
+            val runningSession = FFmpegKit.executeWithArgumentsAsync(
+                args.toTypedArray(),
+                { session ->
+                    completedRef.set(session)
+                    completedLatch.countDown()
+                },
+                { log ->
+                    Log.d(TAG, log.message)
+                },
+                { statistics ->
+                    val expected = expectedDurationMs ?: 0L
+                    if (expected > 0L) {
+                        val fraction = (statistics.time / expected.toDouble()).coerceIn(0.0, 0.95)
+                        onProgress(0.05 + fraction * 0.83)
+                    }
+                }
+            )
+            if (!completedLatch.await(6, TimeUnit.HOURS)) {
+                FFmpegKit.cancel(runningSession.sessionId)
+                Log.e(TAG, "FFmpeg remux timed out.")
+                output.delete()
+                return false
+            }
+            val completed = completedRef.get()
+            if (completed == null || !ReturnCode.isSuccess(completed.returnCode)) {
+                Log.e(TAG, "FFmpeg remux failed: ${completed?.output}\n${completed?.failStackTrace}")
                 output.delete()
                 return false
             }
