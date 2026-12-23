@@ -1,8 +1,8 @@
 name: cinesphere
 description: A premium movie & TV streaming app with Trakt integration.
 publish_to: 'none'
-# Release build trigger for Vyro 1.0.34
-version: 1.0.34+36
+# Release build trigger for Vyro 1.0.35
+version: 1.0.35+37
 environment:
   sdk: '>=3.0.0 <4.0.0'
 
