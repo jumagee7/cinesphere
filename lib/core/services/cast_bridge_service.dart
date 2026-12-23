@@ -81,7 +81,7 @@ class CastBridgeService {
     _localPath = null;
     _localRoot = null;
     return _entryUri(_isHls(url, initialManifest)
-        ? 'application/x-mpegURL'
+        ? 'application/vnd.apple.mpegurl'
         : _mimeFor(url));
   }
 
@@ -111,7 +111,7 @@ class CastBridgeService {
     _headers = const {};
     _initialManifest = null;
     return _entryUri(file.path.toLowerCase().endsWith('.m3u8')
-        ? 'application/x-mpegURL'
+        ? 'application/vnd.apple.mpegurl'
         : _mimeFor(file.path));
   }
 
