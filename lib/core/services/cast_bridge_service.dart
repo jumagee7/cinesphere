@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:http/http.dart' as http;
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
@@ -122,14 +121,27 @@ class CastBridgeService {
       includeLoopback: false,
       includeLinkLocal: false,
     );
-    final candidates = interfaces
-        .expand((interface) => interface.addresses)
-        .where((address) =>
-            !address.isLoopback && !address.address.startsWith('169.254.'));
+    final preferredInterfaces = interfaces.where((interface) {
+      final name = interface.name.toLowerCase();
+      return name.contains('wlan') ||
+          name.contains('wifi') ||
+          name.contains('eth') ||
+          name.contains('en');
+    });
+    final orderedInterfaces = [
+      ...preferredInterfaces,
+      ...interfaces.where((interface) => !preferredInterfaces.contains(interface)),
+    ];
     String? address;
-    for (final candidate in candidates) {
-      address = candidate.address;
-      break;
+    for (final interface in orderedInterfaces) {
+      for (final candidate in interface.addresses) {
+        if (!candidate.isLoopback &&
+            !candidate.address.startsWith('169.254.')) {
+          address = candidate.address;
+          break;
+        }
+      }
+      if (address != null) break;
     }
     if (address == null) {
       throw StateError('Connect the phone and Chromecast to the same Wi-Fi network.');
@@ -444,7 +456,7 @@ class CastBridgeService {
       }
       final scanEnd = bytes.length < length
           ? 65536
-          : min(bytes.length - 1, 65536);
+          : (bytes.length - 1 < 65536 ? bytes.length - 1 : 65536);
       for (var i = 1; i < scanEnd; i++) {
         if (bytes[i] == 0x47 &&
             (i + 188 >= bytes.length || bytes[i + 188] == 0x47)) {
@@ -480,7 +492,7 @@ class CastBridgeService {
     int startOffset = 0,
   }) async {
     final fileLength = await file.length();
-    final length = max(0, fileLength - startOffset);
+    final length = fileLength > startOffset ? fileLength - startOffset : 0;
     final range = request.headers.value(HttpHeaders.rangeHeader);
     var start = 0;
     var end = length - 1;
@@ -502,7 +514,7 @@ class CastBridgeService {
           await request.response.close();
           return;
         }
-        start = max(0, length - suffix);
+        start = length > suffix ? length - suffix : 0;
       } else {
         start = int.tryParse(a) ?? -1;
         end = b.isEmpty ? length - 1 : (int.tryParse(b) ?? length - 1);
@@ -513,7 +525,7 @@ class CastBridgeService {
         await request.response.close();
         return;
       }
-      end = min(end, length - 1);
+      end = end > length - 1 ? length - 1 : end;
       status = HttpStatus.partialContent;
     }
     final mime = _mimeFor(file.path);
