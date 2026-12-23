@@ -56,7 +56,7 @@ class CastBridgeService {
     await manager.currentSessionStream
         .firstWhere((session) =>
             session?.connectionState ==
-                GoogleCastConnectState.ConnectionStateConnected &&
+                GoogleCastConnectState.connected &&
             session?.device?.friendlyName == device.friendlyName)
         .timeout(const Duration(seconds: 25));
   }
