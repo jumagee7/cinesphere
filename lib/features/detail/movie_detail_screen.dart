@@ -270,8 +270,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     final selection = await _resolveDownloadOptions(
       title: 'Download Season $_selectedSeasonNumber',
       subtitle: '${widget.movie.title} • ${_episodes.length} episodes',
+      movie: widget.movie,
       isTv: true,
       episodeCount: _episodes.length,
+      season: _selectedSeasonNumber,
+      episode: _episodes.first.episodeNumber,
+      duration: _episodes.first.duration,
     );
     if (selection == null || !mounted) return;
 
@@ -303,8 +307,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     final selection = await _resolveDownloadOptions(
       title: 'Download Full Series',
       subtitle: '${widget.movie.title} • ${_seasons.length} seasons',
+      movie: widget.movie,
       isTv: true,
-      episodeCount: _seasons.length * 8,
+      episodeCount: _seasons.fold<int>(0, (total, season) => total + season.episodes.length).clamp(1, 1000),
+      season: _seasons.isEmpty ? 1 : _seasons.first.seasonNumber,
+      episode: 1,
+      duration: _seasons.expand((season) => season.episodes).isEmpty ? null : _seasons.expand((season) => season.episodes).first.duration,
     );
     if (selection == null || !mounted) return;
 
@@ -1188,7 +1196,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       final selection = await _resolveDownloadOptions(
         title: 'Download Movie',
         subtitle: movie.title,
+        movie: movie,
         isTv: false,
+        duration: movie.duration,
       );
       if (selection == null || !mounted) return;
 
@@ -1777,7 +1787,11 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               final selection = await _resolveDownloadOptions(
                 title: 'Download S${ep.seasonNumber} E${ep.episodeNumber}',
                 subtitle: ep.name,
+                movie: movie,
                 isTv: true,
+                season: ep.seasonNumber,
+                episode: ep.episodeNumber,
+                duration: ep.duration,
               );
               if (selection == null || !mounted) return;
               await delivery.downloadEpisode(
