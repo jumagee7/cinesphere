@@ -165,6 +165,11 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           options.add((quality: quality, label: '${height}p', tag: 'Available from this source',
             icon: height >= 1080 ? Icons.hd_rounded : Icons.video_settings_rounded, bandwidth: bandwidth));
         }
+        options.sort((a, b) {
+          final ah = int.tryParse(a.label.replaceAll('p', '')) ?? 0;
+          final bh = int.tryParse(b.label.replaceAll('p', '')) ?? 0;
+          return bh.compareTo(ah);
+        });
       }
     } catch (_) {
       // Providers may not expose a master playlist until the download begins.
