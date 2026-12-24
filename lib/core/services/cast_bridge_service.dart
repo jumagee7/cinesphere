@@ -49,6 +49,54 @@ class CastBridgeService {
   void _logError(String message, Object error, StackTrace stack) =>
       DiagnosticService.instance.error(_logTag, message, error, stack);
 
+  String _safeUriSummary(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null) return 'uri=invalid';
+    final path = uri.path;
+    final extension = _resourceKind(path);
+    final queryKeys = uri.queryParametersAll.keys.toList()..sort();
+    return 'scheme=${uri.scheme.isEmpty ? 'relative' : uri.scheme}, '
+        'host=${uri.host.isEmpty ? 'none' : uri.host}, '
+        'pathExt=$extension, pathSegments=${uri.pathSegments.length}, '
+        'queryKeys=${queryKeys.isEmpty ? 'none' : queryKeys.join(',')}';
+  }
+
+  Map<String, int> _manifestResourceSummary(String body, Uri base) {
+    final extensions = <String, int>{};
+    final hosts = <String>{};
+    var uriCount = 0;
+    var unresolvedCount = 0;
+    for (final raw in body.split(RegExp(r'\r?\n'))) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      final values = <String>[];
+      if (line.startsWith('#')) {
+        values.addAll(RegExp(r'URI="([^"]+)"')
+            .allMatches(line)
+            .map((match) => match.group(1)!));
+      } else {
+        values.add(line);
+      }
+      for (final value in values) {
+        final resolved = _resolveMediaUri(value, base);
+        if (resolved == null) {
+          unresolvedCount++;
+          continue;
+        }
+        uriCount++;
+        hosts.add(resolved.host);
+        final extension = _resourceKind(resolved.path);
+        extensions[extension] = (extensions[extension] ?? 0) + 1;
+      }
+    }
+    _logInfo(
+      'HLS manifest resource map: uriCount=$uriCount, '
+      'unresolved=$unresolvedCount, hosts=${hosts.isEmpty ? 'none' : hosts.join(',')}, '
+      'extensions=${extensions.entries.map((e) => '${e.key}:${e.value}').join(',')}',
+    );
+    return extensions;
+  }
+
   String _resourceKind(String value) {
     final uri = Uri.tryParse(value);
     final path = (uri?.path ?? value).toLowerCase();
@@ -359,7 +407,10 @@ class CastBridgeService {
       upstream.headers[HttpHeaders.rangeHeader] = 'bytes=0-0';
     }
     upstream.headers.putIfAbsent(HttpHeaders.acceptHeader, () => '*/*');
-    _logInfo('Fetching Cast resource (type: $resourceKind, method: GET).');
+    _logInfo(
+      'Fetching Cast resource (type: $resourceKind, method: GET, '
+      '${_safeUriSummary(url)}, range=${range ?? 'none'}).',
+    );
     late http.StreamedResponse response;
     try {
       response = await client.send(upstream).timeout(
@@ -369,16 +420,42 @@ class CastBridgeService {
       _logError('Cast upstream request failed (type: $resourceKind, elapsed: ${stopwatch.elapsedMilliseconds}ms).', error, stack);
       rethrow;
     }
-    _logInfo('Cast upstream response received (type: $resourceKind, status: ${response.statusCode}, content-type: ${response.headers['content-type'] ?? 'unknown'}, elapsed: ${stopwatch.elapsedMilliseconds}ms).');
+    final finalUrl = response.request?.url.toString() ?? url;
+    _logInfo(
+      'Cast upstream response received (type: $resourceKind, '
+      'status: ${response.statusCode}, content-type: ${response.headers['content-type'] ?? 'unknown'}, '
+      'final=${_safeUriSummary(finalUrl)}, '
+      'length=${response.headers['content-length'] ?? 'unknown'}, '
+      'range=${response.headers['content-range'] ?? 'none'}, '
+      'accept-ranges=${response.headers['accept-ranges'] ?? 'none'}, '
+      'elapsed: ${stopwatch.elapsedMilliseconds}ms).',
+    );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _logWarn('Cast upstream returned HTTP ${response.statusCode} for resource type $resourceKind.');
     }
     final contentType = response.headers['content-type'] ?? _mimeFor(url);
+    if (isHtmlMediaResponse(contentType)) {
+      _logWarn(
+        'Cast media request returned HTML instead of media '
+        '(type: $resourceKind, status: ${response.statusCode}, '
+        'requested=${_safeUriSummary(url)}, final=${_safeUriSummary(finalUrl)}, '
+        'server=${response.headers['server'] ?? 'unknown'}, '
+        'locationHeader=${response.headers.containsKey('location')}, '
+        'bodyLength=${response.headers['content-length'] ?? 'unknown'}).',
+      );
+      await response.stream.listen((_) {}).cancel();
+      request.response
+        ..statusCode = HttpStatus.badGateway
+        ..headers.set(HttpHeaders.contentTypeHeader, 'text/plain; charset=utf-8')
+        ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+        ..write('The media provider returned a web page instead of a playable media resource.');
+      await request.response.close();
+      return;
+    }
     // Only the entry URL may use the player's extensionless-HLS fallback.
     // Child resources must be identified by their own playlist URL or MIME;
     // otherwise extensionless keys and fMP4 (.m4s) segments get mistaken for
     // playlists and rejected because their bytes do not begin with #EXTM3U.
-    final finalUrl = response.request?.url.toString() ?? url;
     final isManifest = isManifestResource(url: url, contentType: contentType) ||
         isManifestResource(url: finalUrl, contentType: contentType) ||
         isObfuscatedManifest ||
@@ -680,6 +757,12 @@ class CastBridgeService {
   void _copyHeader(http.StreamedResponse source, HttpRequest target, String name) {
     final value = source.headers[name];
     if (value != null) target.response.headers.set(name, value);
+  }
+
+  @visibleForTesting
+  static bool isHtmlMediaResponse(String contentType) {
+    final mime = contentType.split(';').first.trim().toLowerCase();
+    return mime == 'text/html' || mime == 'application/xhtml+xml';
   }
 
   @visibleForTesting

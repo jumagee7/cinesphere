@@ -2,6 +2,25 @@ import 'package:cinesphere/core/services/cast_bridge_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  group('Cast media response validation', () {
+    test('rejects HTML pages returned in place of media', () {
+      expect(CastBridgeService.isHtmlMediaResponse('text/html'), isTrue);
+      expect(CastBridgeService.isHtmlMediaResponse('text/html; charset=utf-8'), isTrue);
+      expect(CastBridgeService.isHtmlMediaResponse('application/xhtml+xml'), isTrue);
+    });
+
+    test('allows valid media and playlist content types', () {
+      for (final type in [
+        'video/mp2t',
+        'video/mp4',
+        'application/octet-stream',
+        'application/vnd.apple.mpegurl',
+      ]) {
+        expect(CastBridgeService.isHtmlMediaResponse(type), isFalse, reason: type);
+      }
+    });
+  });
+
   group('Cast HLS resource detection', () {
     test('recognizes HLS playlists by extension', () {
       expect(

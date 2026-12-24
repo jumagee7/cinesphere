@@ -278,6 +278,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   String? _error;
 
   MediaDeliveryService? _delivery;
+  bool _castStarting = false;
   bool _pipEnabled = false;
   bool _pipSupported = false;
   bool _inPip = false;
@@ -3996,6 +3997,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<void> _showCastSheet() async {
+    if (_castStarting || !mounted) return;
+    _castStarting = true;
+    var selectedDevice = false;
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
     final castMessenger = ScaffoldMessenger.of(context);
@@ -4018,6 +4022,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         );
       }
       _showControls();
+      _castStarting = false;
       return;
     }
 
@@ -4097,6 +4102,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                   style: const TextStyle(
                                       color: AppColors.onSurfaceVariant)),
                           onTap: () async {
+                            if (selectedDevice) return;
+                            selectedDevice = true;
                             Navigator.of(sheetContext).pop();
                             final bridge = CastBridgeService.instance;
                             try {
@@ -4163,6 +4170,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                   behavior: SnackBarBehavior.floating,
                                 ),
                               );
+                            } finally {
+                              _castStarting = false;
                             }
                           },
                         );
@@ -4187,6 +4196,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ),
       ),
     );
+    if (!selectedDevice) _castStarting = false;
     _showControls();
   }
 
