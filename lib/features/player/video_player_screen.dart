@@ -4605,7 +4605,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 const Divider(color: Colors.white12, height: 1),
                 ...sortedHeights.map(
                   (height) {
+                    // Auto owns the selected-state indicator; a fixed
+                    // resolution can still be labelled "Currently playing"
+                    // without implying that the user selected/pinned it.
                     final isSelected = !isOffline &&
+                        _quality != VideoQuality.auto &&
                         (_manualResolutionHeight == height ||
                             (_manualResolutionHeight == null && selectedHeight == height));
                     return ListTile(
