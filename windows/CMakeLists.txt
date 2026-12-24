@@ -2,6 +2,11 @@
 cmake_minimum_required(VERSION 3.14)
 project(cinesphere LANGUAGES CXX)
 
+# Recent MSVC toolsets turn the legacy coroutine deprecation into an error in
+# Windows plugins that still include <experimental/coroutine>. Keep those
+# third-party plugins buildable while they migrate to the standard C++20 API.
+add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "cinesphere")
