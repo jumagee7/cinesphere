@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/tv_focus.dart';
 import '../player/video_player_screen.dart';
 import 'live_tv_sources_dialog.dart';
+import 'live_tv_guide_screen.dart';
 
 /// Live linear TV: pick a channel, it plays. Channels come from M3U
 /// playlists (sports + cartoons built in, custom sources addable) with
@@ -29,6 +31,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   final _scores = SportsScoreService();
   String _query = '';
   String? _group;
+  String? _quickView;
   SoccerMatch? _matchFilter;
 
   @override
@@ -188,8 +191,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   List<LiveChannel> _visible(LiveTvService svc) {
     // '' means "all channels" (explicit pick from the overview); null means
     // the overview itself is showing.
-    var list = svc.channelsForGroup(
-        _group == null || _group!.isEmpty ? null : _group);
+    var list = _quickView == 'favorites'
+        ? svc.favoriteChannels
+        : _quickView == 'recent'
+            ? svc.recentChannels
+            : svc.channelsForGroup(
+                _group == null || _group!.isEmpty ? null : _group);
     if (svc.dataSaver) {
       list = list.where((c) => !LiveTvService.isHighResName(c.name)).toList();
     }
@@ -225,6 +232,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
 
   Future<void> _play(LiveChannel channel) async {
     HapticFeedback.selectionClick();
+    unawaited(context.read<LiveTvService>().recordRecent(channel));
     // For HLS streams, grab the master playlist once: it yields the audio
     // language list (sports feeds often carry several) and seeds the local
     // proxy so playback starts a round trip sooner.
@@ -264,11 +272,15 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
       MaterialPageRoute<void>(
         builder: (_) => VideoPlayerScreen.fromUrl(
           url: url,
-          title: channel.name,
+          title: context.read<LiveTvService>().nowNext(channel).now == null
+              ? channel.name
+              : '${channel.name} · ${context.read<LiveTvService>().nowNext(channel).now!.title}',
           headers: requestHeaders,
           audioTracks: audioTracks,
           masterPlaylist: masterPlaylist,
           isLive: true,
+          onPlayNext: _adjacentChannelCallback(channel, 1),
+          onPlayPrevious: _adjacentChannelCallback(channel, -1),
           theme: CinePlayerTheme(
             autoPlay: settings.autoPlay,
             defaultSpeed: settings.playbackSpeed,
@@ -279,12 +291,26 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
     );
   }
 
+  VoidCallback? _adjacentChannelCallback(LiveChannel current, int direction) {
+    final channels = context.read<LiveTvService>().channels;
+    final index = channels.indexWhere((item) => item.id == current.id);
+    final target = index + direction;
+    if (index < 0 || target < 0 || target >= channels.length) return null;
+    return () {
+      Navigator.of(context).pop();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _play(channels[target]);
+      });
+    };
+  }
+
   bool get _showOverview =>
-      _group == null && _matchFilter == null && _query.trim().isEmpty;
+      _group == null && _quickView == null && _matchFilter == null && _query.trim().isEmpty;
 
   void _exitBrowse() {
     setState(() {
       _group = null;
+      _quickView = null;
       _matchFilter = null;
       _query = '';
       _searchController.clear();
@@ -356,7 +382,11 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
                 Text(
                   _matchFilter != null
                       ? '${_matchFilter!.homeTeam} v ${_matchFilter!.awayTeam}'
-                      : _group == null
+                      : _quickView == 'favorites'
+                          ? 'Favorite channels'
+                          : _quickView == 'recent'
+                              ? 'Recently watched'
+                              : _group == null
                           ? (_query.trim().isEmpty
                               ? 'Live TV'
                               : 'Search results')
@@ -394,6 +424,16 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
             ),
             onPressed: () =>
                 svc.setDataSaver(!svc.dataSaver),
+          ),
+          IconButton(
+            tooltip: 'TV Guide',
+            icon: const Icon(Icons.calendar_view_week_rounded,
+                color: AppColors.onSurfaceVariant),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const LiveTvGuideScreen(),
+              ),
+            ),
           ),
           IconButton(
             tooltip: 'Refresh',
@@ -463,6 +503,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
       onRefresh: () => _refreshAll(svc),
       child: Column(
         children: [
+          _buildQuickAccess(svc),
           _buildMatchesStrip(svc),
           Expanded(
             child: GridView.builder(
@@ -493,6 +534,37 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
                 );
               },
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickAccess(LiveTvService svc) {
+    return SizedBox(
+      height: 54,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+        children: [
+          _QuickAccessChip(
+            icon: Icons.calendar_view_week_rounded,
+            label: 'TV Guide',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const LiveTvGuideScreen()),
+            ),
+          ),
+          _QuickAccessChip(
+            icon: Icons.favorite_rounded,
+            label: 'Favorites',
+            count: svc.favoriteChannels.length,
+            onTap: () => setState(() { _quickView = 'favorites'; _group = null; }),
+          ),
+          _QuickAccessChip(
+            icon: Icons.history_rounded,
+            label: 'Recently watched',
+            count: svc.recentChannels.length,
+            onTap: () => setState(() { _quickView = 'recent'; _group = null; }),
           ),
         ],
       ),
@@ -586,12 +658,30 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
     }
     if (visible.isEmpty) {
       final mf = _matchFilter;
+      final isFavorites = _quickView == 'favorites';
+      final isRecent = _quickView == 'recent';
       return _emptyState(
-        icon: mf != null ? Icons.sports_soccer_rounded : Icons.search_off_rounded,
-        title: mf != null ? 'Not on your playlists' : 'No matches',
+        icon: mf != null
+            ? Icons.sports_soccer_rounded
+            : isFavorites
+                ? Icons.favorite_border_rounded
+                : isRecent
+                    ? Icons.history_rounded
+                    : Icons.search_off_rounded,
+        title: mf != null
+            ? 'Not on your playlists'
+            : isFavorites
+                ? 'No favorite channels yet'
+                : isRecent
+                    ? 'Nothing watched yet'
+                    : 'No matches',
         message: mf != null
             ? 'No channel in your playlists is showing ${mf.homeTeam} v ${mf.awayTeam} right now. Try the broadcaster named on the match card, or add a playlist.'
-            : 'Try a different search or category.',
+            : isFavorites
+                ? 'Tap the heart on any channel to keep it here for quick access.'
+                : isRecent
+                    ? 'Channels you play will appear here automatically.'
+                    : 'Try a different search or category.',
       );
     }
     return RefreshIndicator(
@@ -606,6 +696,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
             channel: visible[i],
             epg: svc.nowNext(visible[i]),
             health: svc.healthOf(visible[i]),
+            isFavorite: svc.isFavorite(visible[i]),
+            onFavorite: () => svc.toggleFavorite(visible[i]),
             onTap: () => _play(visible[i]),
           ),
         ),
@@ -663,12 +755,16 @@ class _ChannelCard extends StatefulWidget {
   final LiveChannel channel;
   final ({EpgProgramme? now, EpgProgramme? next}) epg;
   final LiveChannelHealth health;
+  final bool isFavorite;
+  final VoidCallback onFavorite;
   final VoidCallback onTap;
 
   const _ChannelCard({
     required this.channel,
     required this.epg,
     required this.health,
+    required this.isFavorite,
+    required this.onFavorite,
     required this.onTap,
   });
 
@@ -733,6 +829,18 @@ class _ChannelCardState extends State<_ChannelCard> {
                                   fontSize: 9,
                                   letterSpacing: 0.5,
                                 ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: widget.isFavorite ? 'Remove from favorites' : 'Add to favorites',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                              padding: EdgeInsets.zero,
+                              onPressed: widget.onFavorite,
+                              icon: Icon(
+                                widget.isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                                color: widget.isFavorite ? AppColors.emerald : AppColors.onSurfaceDisabled,
+                                size: 19,
                               ),
                             ),
                             if (dead) ...[
@@ -831,6 +939,56 @@ class _ChannelCardState extends State<_ChannelCard> {
       style: AppTheme.metadata.copyWith(
         color: AppColors.onSurfaceVariant,
         fontSize: 11,
+      ),
+    );
+  }
+}
+
+class _QuickAccessChip extends StatelessWidget {
+  const _QuickAccessChip({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.count,
+  });
+
+  final IconData icon;
+  final String label;
+  final int? count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: TvFocusable(
+        borderRadius: 999,
+        onSelect: onTap,
+        child: Material(
+          color: AppColors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(999),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(999),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 17, color: AppColors.emerald),
+                  const SizedBox(width: 7),
+                  Text(label, style: AppTheme.badge.copyWith(fontSize: 12)),
+                  if (count != null) ...[
+                    const SizedBox(width: 6),
+                    Text('$count', style: AppTheme.metadata.copyWith(
+                      color: AppColors.onSurfaceVariant, fontSize: 11,
+                    )),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -4912,14 +4912,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     title: Text(
                         _isSeriesPlayback
                             ? 'Previous episode'
-                            : 'Previous title',
+                            : widget.isLive
+                                ? 'Previous channel'
+                                : 'Previous title',
                         style: const TextStyle(color: Colors.white)),
                     subtitle: Text(
                       _isSeriesPlayback
                           ? (_hasPreviousEpisode
                               ? 'Season $_seasonNumber • Episode ${(_episodeNumber ?? 1) - 1}'
                               : 'First episode of this season')
-                          : 'Back in this download list',
+                          : widget.isLive
+                              ? 'Switch to the previous channel'
+                              : 'Back in this download list',
                       style: const TextStyle(color: AppColors.onSurfaceVariant),
                     ),
                     enabled: _canGoPrevious,
@@ -4934,12 +4938,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     leading: const Icon(Icons.skip_next_rounded,
                         color: Colors.white),
                     title: Text(
-                        _isSeriesPlayback ? 'Next episode' : 'Next title',
+                        _isSeriesPlayback
+                            ? 'Next episode'
+                            : widget.isLive
+                                ? 'Next channel'
+                                : 'Next title',
                         style: const TextStyle(color: Colors.white)),
                     subtitle: Text(
                       _isSeriesPlayback
                           ? 'Season $_seasonNumber • Episode ${(_episodeNumber ?? 0) + 1}'
-                          : 'Forward in this download list',
+                          : widget.isLive
+                              ? 'Switch to the next channel'
+                              : 'Forward in this download list',
                       style: const TextStyle(color: AppColors.onSurfaceVariant),
                     ),
                     enabled: _canGoNext,
@@ -5109,7 +5119,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _playNextEpisodeAsync() async {
     if (!mounted || _swappingSource) return;
     _nextEpisodeTimer?.cancel();
-    if (widget.downloadPlayback) {
+    if (widget.downloadPlayback || widget.isLive) {
       _controller?.pause();
       _wantsPlayback = false;
       widget.onPlayNext?.call();
@@ -5627,7 +5637,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   void _playPreviousEpisode() {
     if (!mounted || _swappingSource) return;
     _nextEpisodeTimer?.cancel();
-    if (widget.downloadPlayback) {
+    if (widget.downloadPlayback || widget.isLive) {
       _controller?.pause();
       _wantsPlayback = false;
       widget.onPlayPrevious?.call();
@@ -6836,7 +6846,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     color: _theme.iconColor,
                     semanticLabel: _isSeriesPlayback
                         ? 'Previous episode'
-                        : 'Previous title',
+                        : widget.isLive
+                            ? 'Previous channel'
+                            : 'Previous title',
                     onTap: _playPreviousEpisode,
                   ),
                   const SizedBox(width: 4),
@@ -6847,7 +6859,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     size: _theme.iconSize - 2,
                     color: _theme.iconColor,
                     semanticLabel:
-                        _isSeriesPlayback ? 'Next episode' : 'Next title',
+                        _isSeriesPlayback
+                            ? 'Next episode'
+                            : widget.isLive
+                                ? 'Next channel'
+                                : 'Next title',
                     onTap: _playNextEpisode,
                   ),
                 const SizedBox(width: 6),

@@ -60,7 +60,11 @@ jobs:
         run: |
           git clone --depth 1 --branch v9.0.2 https://github.com/arthenica/ffmpeg-kit-next.git "$RUNNER_TEMP/ffmpeg-kit-next"
           cd "$RUNNER_TEMP/ffmpeg-kit-next"
-          ./nix-android.sh -p android-r27d --disable-arch-x86
+          if ! ./nix-android.sh -p android-r27d --disable-arch-x86 --no-output-redirection; then
+            echo "::error::FFmpegKitNext Android build failed. Last build.log lines:"
+            tail -n 200 build.log || true
+            exit 1
+          fi
           mkdir -p "$GITHUB_WORKSPACE/android/libs-maven"
           cp -a prebuilt/bundle-android-aar-24-maven/. "$GITHUB_WORKSPACE/android/libs-maven/"
 

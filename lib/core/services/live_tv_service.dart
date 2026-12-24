@@ -24,6 +24,8 @@ class LiveTvService extends ChangeNotifier {
 
   static const _sourcesKey = 'live_tv_sources_v1';
   static const _dataSaverKey = 'live_tv_data_saver';
+  static const _favoritesKey = 'live_tv_favorites_v1';
+  static const _recentKey = 'live_tv_recent_v1';
 
   /// Channel names embed their quality ("Foo (1080p)", "Bar 4K"). Entries
   /// explicitly tagged 1080p/2160p/4K are the ones most likely to stutter on
@@ -93,10 +95,19 @@ class LiveTvService extends ChangeNotifier {
   final Map<String, String> _guideUrls = {};
 
   bool _dataSaver = false;
+  final Set<String> _favoriteIds = {};
+  final List<String> _recentIds = [];
+  static const _maxRecentChannels = 30;
 
   /// When on, channels explicitly tagged 1080p/4K are hidden — they are the
   /// most common cause of mid-stream buffering on TV hardware.
   bool get dataSaver => _dataSaver;
+  bool isFavorite(LiveChannel channel) => _favoriteIds.contains(channel.id);
+  List<LiveChannel> get favoriteChannels => _channels
+      .where((channel) => _favoriteIds.contains(channel.id)).toList();
+  List<LiveChannel> get recentChannels => _recentIds
+      .map((id) => _channels.where((channel) => channel.id == id).firstOrNull)
+      .whereType<LiveChannel>().toList();
 
   List<LiveSource> get sources => List.unmodifiable(_sources);
   List<LiveChannel> get channels => List.unmodifiable(_channels);
@@ -121,6 +132,12 @@ class LiveTvService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _dataSaver = prefs.getBool(_dataSaverKey) ?? false;
+      _favoriteIds
+        ..clear()
+        ..addAll(prefs.getStringList(_favoritesKey) ?? const []);
+      _recentIds
+        ..clear()
+        ..addAll(prefs.getStringList(_recentKey) ?? const []);
     } catch (_) {}
     // Re-seed any built-in source the user somehow lost (e.g. older schema).
     for (final def in defaultSources) {
@@ -466,6 +483,38 @@ class LiveTvService extends ChangeNotifier {
 
   /// Public trigger so the UI can retry EPG after channels load.
   Future<void> ensureEpg() => _loadEpg();
+
+  /// Toggle a channel in the user's persistent Live TV favorites.
+  Future<void> toggleFavorite(LiveChannel channel) async {
+    if (!_favoriteIds.add(channel.id)) _favoriteIds.remove(channel.id);
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_favoritesKey, _favoriteIds.toList());
+    } catch (_) {}
+  }
+
+  /// Record a channel when playback is requested; newest channels appear first.
+  Future<void> recordRecent(LiveChannel channel) async {
+    _recentIds.remove(channel.id);
+    _recentIds.insert(0, channel.id);
+    if (_recentIds.length > _maxRecentChannels) {
+      _recentIds.removeRange(_maxRecentChannels, _recentIds.length);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_recentKey, _recentIds);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  /// Programmes in chronological order for a channel, including future slots.
+  List<EpgProgramme> programmesFor(LiveChannel channel) {
+    final programmes = _epgByGuide.values
+        .map((guide) => guide[channel.tvgId])
+        .firstWhere((list) => list != null && list.isNotEmpty, orElse: () => null);
+    return programmes == null ? const [] : List.unmodifiable(programmes);
+  }
 
   Future<void> setDataSaver(bool value) async {
     if (_dataSaver == value) return;
