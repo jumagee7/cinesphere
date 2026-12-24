@@ -443,6 +443,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _isSwitchingStream = false;
   bool _isPlayingOfflineSource = false;
   Duration? _pendingSeekPosition;
+  int? _lastReportedVideoHeight;
 
   // ── Gesture Controls (Brightness & Volume) ──────────────────────────────
   double _brightness = 1.0;
@@ -877,12 +878,22 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // fetch during startup will honor it — no need to force a restart.
     if (c == null || !c.value.isInitialized) return;
     final currentPos = c.value.position;
+    final isLive = widget.isLive;
     final wasPlaying = _wantsPlayback;
     _controllerReplacementInProgress = true;
     _controllerInitRequestId++;
     final replacementRequestId = _controllerInitRequestId;
     _recordControllerReplacement(reason, currentPos);
-    _pendingSeekPosition = currentPos;
+    // Live HLS is a moving window: never restore an expired timestamp.
+    _pendingSeekPosition = isLive ? null : currentPos;
+    if (isLive) {
+      diagnostics.DiagnosticService.instance.info(
+        'VideoPlayer',
+        'Live stream replacement will resume at live edge '
+            '(reason=$reason, previousPosition=${currentPos.inSeconds}s, '
+            'session=$_sessionId)',
+      );
+    }
     _bufferingDiagnosticStartedAt = null;
     c.removeListener(_onTick);
     _controller = null;
@@ -930,7 +941,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final c = _controller;
       if (c != null && c.value.isInitialized) {
         try {
-          await c.seekTo(position);
+          if (!widget.isLive) {
+            await c.seekTo(position);
+          } else {
+            diagnostics.DiagnosticService.instance.info(
+              'VideoPlayer',
+              'Live HLS replacement initialized at live edge '
+                  '(session=$_sessionId)',
+            );
+          }
           if (wasPlaying) await c.play();
         } catch (error) {
           diagnostics.DiagnosticService.instance.warning(
@@ -1451,23 +1470,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   String get _qualityPillLabel {
-    if (_isCurrentSourceOffline) {
-      final dl = _delivery?.findCompletedDownload(
-        widget.movie.id,
-        season: _seasonNumber,
-        episode: _episodeNumber,
-      );
-      final q = dl?.quality ?? _servedQuality;
-      return '${_qualityShortName(q)} (Offline)';
-    }
-    if (_quality == VideoQuality.auto) {
-      return 'Auto (${_qualityShortName(_servedQuality)})';
-    }
-    // Show "Requested → Actual" when the adaptive engine had to step down.
-    if (_rungOf(_servedQuality) < _rungOf(_preferredQuality)) {
-      return '${_qualityShortName(_quality)} → ${_qualityShortName(_servedQuality)}';
-    }
-    return _qualityShortName(_quality);
+    final controller = _controller;
+    final height = controller != null && controller.value.isInitialized
+        ? controller.value.size.height.round()
+        : 0;
+    return height > 0 ? '${height}p' : 'Resolution —';
   }
 
   static String _qualityShortName(VideoQuality q) {
@@ -2190,6 +2197,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // attaching listeners to this stale one would fight it for the surface.
       if (!mounted || _controller != controller) return;
       _initRetryCount = 0;
+      _lastReportedVideoHeight = null;
       _forceLocalProxyFallback = false;
       _forceNetworkProxyFallback = false;
       _controllerReplacementInProgress = false;
@@ -2604,6 +2612,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // play() only *requests* playback, so the hide timer armed at init found
       // isPlaying == false and bailed. Arm it on the real transition instead,
       // otherwise TV users (who never tap) keep the chrome forever.
+      final playingHeight = c.value.size.height.round();
+      if (playingHeight > 0 && playingHeight != _lastReportedVideoHeight) {
+        final previousHeight = _lastReportedVideoHeight;
+        _lastReportedVideoHeight = playingHeight;
+        diagnostics.DiagnosticService.instance.info(
+          'VideoPlayer',
+          'Decoded resolution ${playingHeight}p'
+              '${previousHeight == null ? '' : ' (previous=${previousHeight}p)'}, '
+              'requested=${_quality.name}, served=${_servedQuality.name}, '
+              'live=${widget.isLive}, session=$_sessionId',
+        );
+        setState(() {});
+      }
       final playing = c.value.isPlaying;
       if (playing != _wasPlaying) {
         _wasPlaying = playing;
