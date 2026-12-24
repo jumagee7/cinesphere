@@ -4926,7 +4926,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     subtitle: Text(
                       _isSeriesPlayback
                           ? 'Season $_seasonNumber • Episode ${(_episodeNumber ?? 0) + 1}'
-                          : 'Forward in this download list',
+                          : widget.isLive
+                              ? 'Switch to the next channel'
+                              : 'Forward in this download list',
                       style: const TextStyle(color: AppColors.onSurfaceVariant),
                     ),
                     enabled: _canGoNext,
@@ -6836,7 +6838,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     size: _theme.iconSize - 2,
                     color: _theme.iconColor,
                     semanticLabel:
-                        _isSeriesPlayback ? 'Next episode' : 'Next title',
+                        _isSeriesPlayback
+                            ? 'Next episode'
+                            : widget.isLive
+                                ? 'Next channel'
+                                : 'Next title',
                     onTap: _playNextEpisode,
                   ),
                 const SizedBox(width: 6),
