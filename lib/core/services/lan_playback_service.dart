@@ -259,6 +259,12 @@ class LanPlaybackService extends ChangeNotifier {
           request.response.write(jsonEncode({'error': 'unauthorized'}));
           return;
         }
+        final callback = onUpdateReceived;
+        if (callback == null) {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          request.response.write(jsonEncode({'error': 'tv_update_handler_not_ready'}));
+          return;
+        }
         const maxBytes = 1024 * 1024 * 1024;
         if (request.contentLength <= 0 || request.contentLength > maxBytes) {
           request.response.statusCode = HttpStatus.badRequest;
@@ -296,13 +302,10 @@ class LanPlaybackService extends ChangeNotifier {
           final fileName = Uri.decodeComponent(rawName)
               .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')
               .trim();
-          final callback = onUpdateReceived;
-          if (callback != null) {
-            unawaited(callback(
-              file.path,
-              fileName.toLowerCase().endsWith('.apk') ? fileName : 'update.apk',
-            ).catchError((Object _) {}));
-          }
+          unawaited(callback(
+            file.path,
+            fileName.toLowerCase().endsWith('.apk') ? fileName : 'update.apk',
+          ).catchError((Object _) {}));
           request.response.statusCode = HttpStatus.accepted;
           request.response.write(jsonEncode({'accepted': true, 'bytes': received}));
         } catch (_) {
