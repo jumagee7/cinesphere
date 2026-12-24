@@ -36,6 +36,9 @@ dependencies:
 
   # ── Video Player ─────────────────────────────────────────────────────────────
   video_player: ^2.9.2
+  # Desktop implementation for the existing VideoPlayerController pipeline.
+  # Routes Windows playback through media_kit (HLS, HTTP headers and local files).
+  video_player_media_kit: ^2.0.0
   chewie: ^1.8.5
   # CinMax engine: libmpv / FFmpeg for custom HTTP headers and advanced decoding
   media_kit: ^1.1.10+1
