@@ -23,6 +23,7 @@ import 'core/services/stream_resolver_service.dart';
 import 'core/services/live_tv_service.dart';
 import 'core/services/diagnostic_service.dart';
 import 'core/providers/movie_provider.dart';
+import 'shared/widgets/update_dialog.dart';
 
 /// Root navigator key — required by [StreamResolverService] to insert
 /// the hidden InAppWebView overlay without a BuildContext.
