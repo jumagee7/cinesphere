@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:cinesphere/core/services/cast_bridge_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
