@@ -80,6 +80,7 @@ class LiveTvService extends ChangeNotifier {
   List<LiveChannel> _channels = [];
   bool _initialized = false;
   bool _loading = false;
+  bool _refreshAgain = false;
   String? _error;
   DateTime? _loadedAt;
 
@@ -187,7 +188,10 @@ class LiveTvService extends ChangeNotifier {
   // ── Channel loading ──────────────────────────────────────────────────────
 
   Future<void> refresh() async {
-    if (_loading) return;
+    if (_loading) {
+      _refreshAgain = true;
+      return;
+    }
     _loading = true;
     _error = null;
     notifyListeners();
@@ -232,6 +236,10 @@ class LiveTvService extends ChangeNotifier {
     } finally {
       _loading = false;
       notifyListeners();
+      if (_refreshAgain) {
+        _refreshAgain = false;
+        unawaited(refresh());
+      }
     }
   }
 
@@ -269,15 +277,16 @@ class LiveTvService extends ChangeNotifier {
     String? pendingTvgId;
     String? pendingLogo;
     List<String> pendingGroups = const [];
+    final pendingHeaders = <String, String>{};
 
     void flush() {
-      if (pendingName == null) return;
       // The URL is the line after EXTINF; handled in the loop below — this
       // helper only resets per-entry state.
       pendingName = null;
       pendingTvgId = null;
       pendingLogo = null;
       pendingGroups = const [];
+      pendingHeaders.clear();
     }
 
     for (final raw in lines) {
@@ -304,10 +313,22 @@ class LiveTvService extends ChangeNotifier {
         if (pendingName!.isEmpty) pendingName = null;
         continue;
       }
-      if (line.startsWith('#')) {
-        // #EXTVLCOPT, #EXTGRP, comments, etc. — skip but keep pending entry.
+      if (line.startsWith('#EXTVLCOPT:')) {
+        _readPlaylistOption(line.substring('#EXTVLCOPT:'.length), pendingHeaders);
         continue;
       }
+      if (line.startsWith('#KODIPROP:')) {
+        final option = line.substring('#KODIPROP:'.length);
+        final split = option.indexOf('=');
+        if (split >= 0 &&
+            option.substring(0, split).toLowerCase().contains('stream_headers')) {
+          for (final header in option.substring(split + 1).split('|')) {
+            _readPlaylistOption(header, pendingHeaders);
+          }
+        }
+        continue;
+      }
+      if (line.startsWith('#')) continue;
       // Non-# line: stream URL for the pending EXTINF entry.
       if (pendingName != null) {
         final url = line;
@@ -323,6 +344,7 @@ class LiveTvService extends ChangeNotifier {
           groups: pendingGroups,
           sourceId: source.id,
           sourceName: source.name,
+          headers: Map.unmodifiable(pendingHeaders),
         ));
       }
       flush();
@@ -330,11 +352,44 @@ class LiveTvService extends ChangeNotifier {
     return (channels: channels, guideUrl: guideUrl);
   }
 
+  static void _readPlaylistOption(String raw, Map<String, String> headers) {
+    final split = raw.indexOf('=');
+    if (split <= 0) return;
+    final key = raw.substring(0, split).trim().toLowerCase();
+    final value = raw.substring(split + 1).trim();
+    if (value.isEmpty) return;
+    switch (key) {
+      case 'http-user-agent':
+      case 'user-agent':
+        headers['User-Agent'] = value;
+        break;
+      case 'http-referrer':
+      case 'http-referer':
+      case 'referer':
+      case 'referrer':
+        headers['Referer'] = value;
+        break;
+      case 'http-cookie':
+      case 'cookie':
+        headers['Cookie'] = value;
+        break;
+    }
+  }
+
+  @visibleForTesting
+  static bool isHlsUrl(String url, {String? contentType}) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? url.toLowerCase();
+    final type = (contentType ?? '').toLowerCase();
+    return path.endsWith('.m3u8') ||
+        type.contains('mpegurl') ||
+        type.contains('vnd.apple.mpegurl');
+  }
+
   static Map<String, String> _parseAttrs(String line) {
     final map = <String, String>{};
-    final re = RegExp(r'''([\w-]+)\s*=\s*"([^"]*)"''');
+    final re = RegExp(r'''([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))''');
     for (final m in re.allMatches(line)) {
-      map[m.group(1)!] = m.group(2)!;
+      map[m.group(1)!] = m.group(2) ?? m.group(3) ?? m.group(4) ?? '';
     }
     return map;
   }
@@ -386,6 +441,7 @@ class LiveTvService extends ChangeNotifier {
   /// Kick off guide fetches for every source that declared one. Safe to call
   /// repeatedly — already-requested guides are skipped.
   Future<void> _loadEpg() async {
+    if (_epgLoading) return;
     final wanted = _channels.map((c) => c.tvgId).where((id) => id.isNotEmpty).toSet();
     if (wanted.isEmpty) return;
     final todo = _guideUrls.values
@@ -396,9 +452,11 @@ class LiveTvService extends ChangeNotifier {
     notifyListeners();
     try {
       await Future.wait(todo.map((u) async {
-        _epgRequested.add(u);
         final programmes = await _fetchGuide(u, wanted);
-        if (programmes != null) _epgByGuide[u] = programmes;
+        if (programmes != null) {
+          _epgByGuide[u] = programmes;
+          _epgRequested.add(u);
+        }
       }));
     } finally {
       _epgLoading = false;
@@ -632,13 +690,13 @@ class LiveTvService extends ChangeNotifier {
   Future<void> _probe(String url) async {
     var alive = false;
     try {
+      final channel = _channels.where((c) => c.streamUrl == url).firstOrNull;
       final req = http.Request('GET', Uri.parse(url))
-        ..headers['User-Agent'] = 'Vyro/1.0';
+        ..headers.addAll(channel?.headers ?? const {'User-Agent': 'Vyro/1.0'});
+      req.headers.putIfAbsent('User-Agent', () => 'Vyro/1.0');
       final res = await _client.send(req).timeout(const Duration(seconds: 7));
       if (res.statusCode >= 200 && res.statusCode < 400) {
-        final lower = url.toLowerCase();
-        final isManifest = lower.contains('.m3u8') ||
-            (res.headers['content-type'] ?? '').contains('mpegurl');
+        final isManifest = isHlsUrl(url, contentType: res.headers['content-type']);
         // Read only the first few KB: enough to confirm bytes flow and, for
         // manifests, that the body is really an HLS playlist (#EXTM3U) rather
         // than an HTML error page.
