@@ -276,6 +276,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
           audioTracks: audioTracks,
           masterPlaylist: masterPlaylist,
           isLive: true,
+          onPlayNext: _adjacentChannelCallback(channel, 1),
+          onPlayPrevious: _adjacentChannelCallback(channel, -1),
           theme: CinePlayerTheme(
             autoPlay: settings.autoPlay,
             defaultSpeed: settings.playbackSpeed,
@@ -284,6 +286,19 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
         ),
       ),
     );
+  }
+
+  VoidCallback? _adjacentChannelCallback(LiveChannel current, int direction) {
+    final channels = context.read<LiveTvService>().channels;
+    final index = channels.indexWhere((item) => item.id == current.id);
+    final target = index + direction;
+    if (index < 0 || target < 0 || target >= channels.length) return null;
+    return () {
+      Navigator.of(context).pop();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _play(channels[target]);
+      });
+    };
   }
 
   bool get _showOverview =>
