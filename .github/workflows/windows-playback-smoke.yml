@@ -1,4 +1,5 @@
 name: Windows Playback Smoke Test
+# Re-trigger after integration_test SDK dependency is committed.
 
 on:
   push:
