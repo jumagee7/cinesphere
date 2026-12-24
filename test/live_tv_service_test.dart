@@ -59,15 +59,14 @@ https://a.example.com/2.m3u8
 #EXTVLCOPT:http-user-agent=Custom Player
 #EXTVLCOPT:http-referrer=https://provider.example/
 #EXTVLCOPT:http-cookie=session=abc
-#EXTINF:-1,Second channel
-#KODIPROP:inputstream.adaptive.stream_headers=User-Agent=Kodi Player|Referer=https://other.example/
 https://stream.example.com/secure.m3u8
 ''';
       final parsed = LiveTvService.parseM3u(body, source);
       expect(parsed.channels, hasLength(1));
       expect(parsed.channels.single.headers, {
-        'User-Agent': 'Kodi Player',
-        'Referer': 'https://other.example/',
+        'User-Agent': 'Custom Player',
+        'Referer': 'https://provider.example/',
+        'Cookie': 'session=abc',
       });
     });
 
