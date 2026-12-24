@@ -115,13 +115,13 @@ Future<void> maybeRequestBatteryExemptionOnce() async {
 /// the tvdpi band (1.6-1.9) with a 16:9 canvas is the Android/Linux TV box
 /// pattern — a tablet at that aspect runs 4:3 or 3:2 instead.
 DeviceForm detectDeviceForm(Size logicalSize, double devicePixelRatio,
-    {bool nativeTv = false}) {
+    {bool nativeTv = false, TargetPlatform? platform}) {
   if (nativeTv || nativeTvDetected) return DeviceForm.tv;
 
   // Vyro's Windows desktop experience starts with the tablet layout. A user
   // can still choose another layout explicitly through the layout settings;
   // Android TV detection above continues to take precedence.
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+  if (!kIsWeb && (platform ?? defaultTargetPlatform) == TargetPlatform.windows) {
     return DeviceForm.tablet;
   }
 
