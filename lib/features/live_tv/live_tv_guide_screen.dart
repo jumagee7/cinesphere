@@ -45,7 +45,9 @@ class _LiveTvGuideScreenState extends State<LiveTvGuideScreen> {
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => VideoPlayerScreen.fromUrl(
         url: channel.streamUrl,
-        title: channel.name,
+        title: service.nowNext(channel).now == null
+            ? channel.name
+            : '${channel.name} · ${service.nowNext(channel).now!.title}',
         headers: {'User-Agent': 'Vyro/1.0', ...channel.headers},
         isLive: true,
         onPlayNext: index >= 0 && index < channels.length - 1
@@ -117,25 +119,24 @@ class _LiveTvGuideScreenState extends State<LiveTvGuideScreen> {
                 padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
                 child: Row(
                   children: [
-                    const Expanded(child: Text('CHANNEL', style: TextStyle(
+                    const SizedBox(width: 116, child: Text('CHANNEL', style: TextStyle(
                       color: AppColors.onSurfaceVariant,
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 1.1,
                     ))),
-                    Text('NOW', style: TextStyle(
+                    const Expanded(child: Text('NOW', textAlign: TextAlign.center, style: TextStyle(
                       color: AppColors.emerald,
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 1.1,
-                    )),
-                    const SizedBox(width: 150),
-                    const Text('UP NEXT', style: TextStyle(
+                    ))),
+                    const Expanded(child: Text('UP NEXT', textAlign: TextAlign.center, style: TextStyle(
                       color: AppColors.onSurfaceVariant,
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 1.1,
-                    )),
+                    ))),
                   ],
                 ),
               ),
@@ -195,7 +196,7 @@ class _GuideChannelRow extends StatelessWidget {
         ? 0.0
         : DateTime.now().toUtc().difference(now!.start).inMilliseconds /
             now!.stop.difference(now!.start).inMilliseconds;
-    final safeProgress = progress.clamp(0.0, 1.0);
+    final safeProgress = progress.isFinite ? progress.clamp(0.0, 1.0).toDouble() : 0.0;
     return TvFocusable(
       borderRadius: 12,
       semanticLabel: 'Play ${channel.name}',
