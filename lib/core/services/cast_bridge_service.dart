@@ -592,7 +592,8 @@ class CastBridgeService {
     final mime = (contentType ?? '').split(';').first.trim().toLowerCase();
     if (mime == 'application/vnd.apple.mpegurl' ||
         mime == 'application/x-mpegurl' ||
-        mime == 'audio/mpegurl') {
+        mime == 'audio/mpegurl' ||
+        mime == 'audio/x-mpegurl') {
       return true;
     }
     final path = (Uri.tryParse(url)?.path ?? url.split('?').first).toLowerCase();
