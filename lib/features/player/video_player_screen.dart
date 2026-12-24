@@ -1470,12 +1470,32 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
   }
 
-  String get _qualityPillLabel {
+  /// Actual decoded output size when the platform reports it. For a
+  /// manually pinned stream, retain the requested exact height as a labelled
+  /// fallback until the decoder publishes its first video dimensions.
+  int get _reportedVideoHeight {
     final controller = _controller;
-    final height = controller != null && controller.value.isInitialized
+    final actual = controller != null && controller.value.isInitialized
         ? controller.value.size.height.round()
         : 0;
-    return height > 0 ? '${height}p' : 'Resolution —';
+    if (actual > 0) return actual;
+    return _manualResolutionHeight ?? 0;
+  }
+
+  String get _qualityPillLabel {
+    final height = _reportedVideoHeight;
+    if (height > 0) return '${height}p';
+    // Native HLS Auto may change renditions without the proxy's served rung
+    // tracking those changes. Do not present that rung as the actual output.
+    if (_quality == VideoQuality.auto) return 'Auto';
+    final targetHeight = switch (_quality) {
+      VideoQuality.sd480 => 480,
+      VideoQuality.hd720 => 720,
+      VideoQuality.fullHd1080 => 1080,
+      VideoQuality.uhd4k || VideoQuality.highest => 2160,
+      VideoQuality.auto => 0,
+    };
+    return targetHeight > 0 ? '${targetHeight}p target' : 'Resolution —';
   }
 
   static String _qualityShortName(VideoQuality q) {
@@ -4468,10 +4488,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
       } catch (_) {}
     }
-    final currentHeight = activeController?.value.size.height.round() ?? 0;
-    if (availableHeights.isEmpty && currentHeight > 0) {
-      availableHeights.add(currentHeight);
+    final actualCurrentHeight =
+        activeController != null && activeController.value.isInitialized
+            ? activeController.value.size.height.round()
+            : 0;
+    // Keep the list restricted to renditions actually advertised by the
+    // manifest/player. Only use the decoder's observed output as a last-resort
+    // option when neither source exposes a rendition list.
+    if (availableHeights.isEmpty && actualCurrentHeight > 0) {
+      availableHeights.add(actualCurrentHeight);
     }
+    final selectedHeight =
+        actualCurrentHeight > 0 ? actualCurrentHeight : _reportedVideoHeight;
     final sortedHeights = availableHeights.toList()..sort((a, b) => b.compareTo(a));
 
     final result = await showModalBottomSheet<_QualityOption>(
@@ -4579,7 +4607,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   (height) {
                     final isSelected = !isOffline &&
                         (_manualResolutionHeight == height ||
-                            (_manualResolutionHeight == null && currentHeight == height));
+                            (_manualResolutionHeight == null && selectedHeight == height));
                     return ListTile(
                       dense: true,
                       leading: Icon(
@@ -4598,7 +4626,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         ),
                       ),
                       subtitle: Text(
-                        'Available in this stream${height == currentHeight ? ' • Current' : ''}',
+                        '${height == selectedHeight ? 'Currently playing' : 'Available in this stream'}',
                         style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.6),
                             fontSize: 11),
