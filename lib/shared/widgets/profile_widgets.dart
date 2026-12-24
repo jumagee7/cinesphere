@@ -226,11 +226,11 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
               ),
             ),
           ],
-          ),
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 
   Future<void> _promptAdd(BuildContext context, ProfileService service) async {
     final controller = TextEditingController();
