@@ -162,7 +162,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           if (height <= 0) continue;
           final quality = height >= 1800 ? VideoQuality.uhd4k : height >= 900 ? VideoQuality.fullHd1080 : height >= 600 ? VideoQuality.hd720 : VideoQuality.sd480;
           if (options.any((option) => option.quality == quality)) continue;
-          options.add((quality: quality, label: '\${height}p', tag: 'Available from this source',
+          options.add((quality: quality, label: '${height}p', tag: 'Available from this source',
             icon: height >= 1080 ? Icons.hd_rounded : Icons.video_settings_rounded, bandwidth: bandwidth));
         }
       }
@@ -175,7 +175,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         icon: Icons.auto_awesome_rounded, bandwidth: null));
     } else {
       final highest = options.first;
-      options.insert(0, (quality: VideoQuality.highest, label: 'Highest available (\${highest.label})',
+      options.insert(0, (quality: VideoQuality.highest, label: 'Highest available (${highest.label})',
         tag: 'Use the highest rendition offered by this source',
         icon: Icons.auto_awesome_rounded, bandwidth: highest.bandwidth));
     }
@@ -202,8 +202,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     var exportAfterDownload = false;
     var deleteAfterExport = false;
     String formatBytes(int bytes) {
-      if (bytes >= 1024 * 1024 * 1024) return '~\${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
-      if (bytes >= 1024 * 1024) return '~\${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
+      if (bytes >= 1024 * 1024 * 1024) return '~${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+      if (bytes >= 1024 * 1024) return '~${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
       return 'Size unavailable';
     }
     return showModalBottomSheet<_DownloadSelection>(
