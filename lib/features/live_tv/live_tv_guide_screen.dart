@@ -172,15 +172,22 @@ class _LiveTvGuideScreenState extends State<LiveTvGuideScreen> {
                                       onTap: _openTvKeyboard,
                                       borderRadius: BorderRadius.circular(12),
                                       child: Padding(
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 13,
+                                        ),
                                         child: Row(
                                           children: [
-                                            const Icon(Icons.search_rounded,
-                                                color: AppColors.onSurfaceVariant),
+                                            const Icon(
+                                              Icons.search_rounded,
+                                              color: AppColors.onSurfaceVariant,
+                                            ),
                                             const SizedBox(width: 10),
                                             Expanded(
                                               child: Text(
-                                                _query.isEmpty ? 'Find a channel' : _query,
+                                                _query.isEmpty
+                                                    ? 'Find a channel'
+                                                    : _query,
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: AppTheme.cardTitle.copyWith(
@@ -199,11 +206,13 @@ class _LiveTvGuideScreenState extends State<LiveTvGuideScreen> {
                                 )
                               : TextField(
                                   controller: _searchController,
-                                  onChanged: (value) => setState(() => _query = value),
+                                  onChanged: (value) =>
+                                      setState(() => _query = value),
                                   style: AppTheme.cardTitle.copyWith(fontSize: 14),
                                   decoration: InputDecoration(
                                     hintText: 'Find a channel',
-                                    prefixIcon: const Icon(Icons.search_rounded),
+                                    prefixIcon:
+                                        const Icon(Icons.search_rounded),
                                     filled: true,
                                     fillColor: AppColors.surfaceContainerHigh,
                                     isDense: true,
@@ -214,61 +223,82 @@ class _LiveTvGuideScreenState extends State<LiveTvGuideScreen> {
                                   ),
                                 ),
                         ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-                child: Row(
-                  children: [
-                    const SizedBox(width: 116, child: Text('CHANNEL', style: TextStyle(
-                      color: AppColors.onSurfaceVariant,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
-                    ))),
-                    const Expanded(child: Text('NOW', textAlign: TextAlign.center, style: TextStyle(
-                      color: AppColors.emerald,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
-                    ))),
-                    const Expanded(child: Text('UP NEXT', textAlign: TextAlign.center, style: TextStyle(
-                      color: AppColors.onSurfaceVariant,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
-                    ))),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: channels.isEmpty
-                    ? Center(
-                        child: Text(
-                          service.isLoading
-                              ? 'Loading channels…'
-                              : 'No channels found.',
-                          style: AppTheme.metadata.copyWith(
-                            color: AppColors.onSurfaceVariant,
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+                          child: Row(
+                            children: [
+                              const SizedBox(
+                                width: 116,
+                                child: Text(
+                                  'CHANNEL',
+                                  style: TextStyle(
+                                    color: AppColors.onSurfaceVariant,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.1,
+                                  ),
+                                ),
+                              ),
+                              const Expanded(
+                                child: Text(
+                                  'NOW',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: AppColors.emerald,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.1,
+                                  ),
+                                ),
+                              ),
+                              const Expanded(
+                                child: Text(
+                                  'UP NEXT',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: AppColors.onSurfaceVariant,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.1,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                        itemCount: channels.length,
-                        separatorBuilder: (_, __) =>
-                            const SizedBox(height: 8),
-                        itemBuilder: (_, index) {
-                          final channel = channels[index];
-                          final epg = service.nowNext(channel);
-                          return _GuideChannelRow(
-                            channel: channel,
-                            now: epg.now,
-                            next: epg.next,
-                            onTap: () => _play(channel),
-                          );
-                        },
-                      ),
-                      ),
-                    ],
+                        Expanded(
+                          child: channels.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    service.isLoading
+                                        ? 'Loading channels…'
+                                        : 'No channels found.',
+                                    style: AppTheme.metadata.copyWith(
+                                      color: AppColors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                )
+                              : ListView.separated(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16, 0, 16, 24,
+                                  ),
+                                  itemCount: channels.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(height: 8),
+                                  itemBuilder: (_, index) {
+                                    final channel = channels[index];
+                                    final epg = service.nowNext(channel);
+                                    return _GuideChannelRow(
+                                      channel: channel,
+                                      now: epg.now,
+                                      next: epg.next,
+                                      onTap: () => _play(channel),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 if (keyboardOpen)
