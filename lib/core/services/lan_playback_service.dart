@@ -240,14 +240,14 @@ class LanPlaybackService extends ChangeNotifier {
     } finally { client.close(force: true); }
   }
 
-  Future<void> clearPendingAppUpdate() async {
+  Future<void> clearPendingAppUpdate({bool deleteFile = true}) async {
     final path = _pendingAppUpdatePath;
     _pendingAppUpdatePath = null;
     _pendingAppUpdateVersion = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_pendingUpdatePathKey);
     await prefs.remove(_pendingUpdateVersionKey);
-    if (path != null) { try { await File(path).delete(); } catch (_) {} }
+    if (deleteFile && path != null) { try { await File(path).delete(); } catch (_) {} }
     notifyListeners();
   }
 
