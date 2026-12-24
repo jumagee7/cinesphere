@@ -1805,7 +1805,6 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                 title: 'Download S${ep.seasonNumber} E${ep.episodeNumber}',
                 subtitle: ep.name,
                 movie: movie,
-                isTv: true,
                 season: ep.seasonNumber,
                 episode: ep.episodeNumber,
                 duration: ep.duration,
