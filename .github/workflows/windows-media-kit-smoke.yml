@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   playback:
-    name: Windows Media Kit (${{ matrix.label }}})
+    name: Windows Media Kit (${{ matrix.label }})
     runs-on: windows-latest
     timeout-minutes: 8
     strategy:
@@ -34,4 +34,4 @@ jobs:
         run: flutter pub get
       - name: Run native playback smoke test
         timeout-minutes: 5
-        run: flutter test test/windows_media_kit_smoke_test.dart -d windows --plain-name '${{ matrix.test_name }}}' --reporter expanded
+        run: flutter test test/windows_media_kit_smoke_test.dart -d windows --plain-name '${{ matrix.test_name }}' --reporter expanded
