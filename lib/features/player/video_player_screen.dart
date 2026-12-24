@@ -5088,7 +5088,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _playNextEpisodeAsync() async {
     if (!mounted || _swappingSource) return;
     _nextEpisodeTimer?.cancel();
-    if (widget.downloadPlayback) {
+    if (widget.downloadPlayback || widget.isLive) {
       _controller?.pause();
       _wantsPlayback = false;
       widget.onPlayNext?.call();
@@ -5606,7 +5606,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   void _playPreviousEpisode() {
     if (!mounted || _swappingSource) return;
     _nextEpisodeTimer?.cancel();
-    if (widget.downloadPlayback) {
+    if (widget.downloadPlayback || widget.isLive) {
       _controller?.pause();
       _wantsPlayback = false;
       widget.onPlayPrevious?.call();
