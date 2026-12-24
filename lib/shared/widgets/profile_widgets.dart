@@ -268,6 +268,7 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
                     const SizedBox(height: 12),
                     TvKeyboard(
                       text: controller.text,
+                      submitLabel: 'Done',
                       onCharacter: (character) {
                         final selection = controller.selection;
                         final start = selection.isValid
@@ -357,6 +358,7 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
         content: TextField(
           controller: controller,
           autofocus: true,
+          textInputAction: TextInputAction.done,
           style: const TextStyle(color: Colors.white),
         ),
         actions: [
