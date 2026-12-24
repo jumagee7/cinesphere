@@ -149,8 +149,13 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   }) async {
     final options = <_DownloadQualityOption>[];
     try {
-      final source = await context.read<MediaOrchestratorService>().resolveStream(movie, season: season, episode: episode);
-      final master = source.masterPlaylist;
+      final source = await context.read<MediaDeliveryService>().resolveDownloadSource(
+        movie,
+        quality: VideoQuality.highest,
+        season: season,
+        episode: episode,
+      );
+      final master = source?.masterPlaylist;
       if (master != null && master.trim().isNotEmpty) {
         for (final raw in master.split(RegExp(r'\r?\n'))) {
           final line = raw.trim();
