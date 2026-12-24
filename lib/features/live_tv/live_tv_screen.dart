@@ -12,7 +12,7 @@ import '../../core/services/sports_score_service.dart';
 import '../../core/services/stream_resolver_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/theme/screen_metrics.dart;
+import '../../core/theme/screen_metrics.dart';
 import '../../shared/widgets/tv_focus.dart';
 import '../../shared/widgets/tv_keyboard.dart';
 import '../player/video_player_screen.dart';
