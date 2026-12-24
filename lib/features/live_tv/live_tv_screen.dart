@@ -657,12 +657,30 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
     }
     if (visible.isEmpty) {
       final mf = _matchFilter;
+      final isFavorites = _quickView == 'favorites';
+      final isRecent = _quickView == 'recent';
       return _emptyState(
-        icon: mf != null ? Icons.sports_soccer_rounded : Icons.search_off_rounded,
-        title: mf != null ? 'Not on your playlists' : 'No matches',
+        icon: mf != null
+            ? Icons.sports_soccer_rounded
+            : isFavorites
+                ? Icons.favorite_border_rounded
+                : isRecent
+                    ? Icons.history_rounded
+                    : Icons.search_off_rounded,
+        title: mf != null
+            ? 'Not on your playlists'
+            : isFavorites
+                ? 'No favorite channels yet'
+                : isRecent
+                    ? 'Nothing watched yet'
+                    : 'No matches',
         message: mf != null
             ? 'No channel in your playlists is showing ${mf.homeTeam} v ${mf.awayTeam} right now. Try the broadcaster named on the match card, or add a playlist.'
-            : 'Try a different search or category.',
+            : isFavorites
+                ? 'Tap the heart on any channel to keep it here for quick access.'
+                : isRecent
+                    ? 'Channels you play will appear here automatically.'
+                    : 'Try a different search or category.',
       );
     }
     return RefreshIndicator(
