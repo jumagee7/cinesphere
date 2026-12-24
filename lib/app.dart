@@ -13,6 +13,7 @@ import 'features/home/home_screen.dart';
 import 'features/explore/explore_screen.dart';
 import 'features/downloads/downloads_screen.dart';
 import 'features/library/library_screen.dart';
+import 'features/live_tv/live_tv_screen.dart';
 import 'features/settings/layout_choice_prompt.dart';
 import 'shared/widgets/offline_toast.dart';
 import 'shared/widgets/tv_focus.dart';
@@ -245,6 +246,7 @@ class _MainNavigationState extends State<MainNavigation>
     _NavItem(icon: Icons.explore_rounded, label: 'Explore'),
     _NavItem(icon: Icons.download_rounded, label: 'Downloads'),
     _NavItem(icon: Icons.video_library_rounded, label: 'Library'),
+    _NavItem(icon: Icons.live_tv_rounded, label: 'Live TV'),
   ];
 
   /// Downloads browses folders and swallows system back while nested, so it is
@@ -253,7 +255,8 @@ class _MainNavigationState extends State<MainNavigation>
         0 => const HomeScreen(),
         1 => const ExploreScreen(),
         2 => DownloadsScreen(active: _currentIndex == i),
-        _ => const LibraryScreen(),
+        3 => const LibraryScreen(),
+        _ => const LiveTvScreen(),
       };
 
   @override
