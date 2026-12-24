@@ -31,6 +31,8 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   final ScrollController _scroll = ScrollController();
   bool _checkingUpdate = false;
+  bool _sendingTvUpdate = false;
+  double _tvUpdateProgress = 0;
 
   @override
   void dispose() {
@@ -908,6 +910,85 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _sendUpdateToTv() async {
+    if (_sendingTvUpdate) return;
+    final lan = LanPlaybackService.instance;
+    setState(() { _sendingTvUpdate = true; _tvUpdateProgress = 0; });
+    try {
+      final info = await lan.pairedDeviceInfo();
+      final abis = (info['deviceAbis'] as List?)?.whereType<String>().toList() ?? const <String>[];
+      final current = info['version']?.toString() ?? '';
+      if (current.isEmpty) throw StateError('The TV did not report its installed version.');
+      final update = await UpdateService.latestForAbis(abis, currentVersion: current);
+      if (update == null) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('The paired TV is already up to date.')));
+        return;
+      }
+      final path = await UpdateService.downloadApk(update.url, onProgress: (progress) {
+        if (mounted) setState(() => _tvUpdateProgress = progress * 0.65);
+      });
+      await lan.sendAppUpdate(path, update.version, onProgress: (progress) {
+        if (mounted) setState(() => _tvUpdateProgress = 0.65 + progress * 0.35);
+      });
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Vyro ${update.version} sent to TV. Open Settings on the TV and select Install received update.'), behavior: SnackBarBehavior.floating));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not send update to TV: $error'), behavior: SnackBarBehavior.floating));
+    } finally {
+      if (mounted) setState(() => _sendingTvUpdate = false);
+    }
+  }
+
+  Future<void> _installReceivedTvUpdate() async {
+    final lan = LanPlaybackService.instance;
+    final path = lan.pendingAppUpdatePath;
+    if (path == null) return;
+    if (!await UpdateService.hasInstallPermission()) {
+      await UpdateService.openInstallPermissionSettings();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Allow Vyro to install unknown apps, return here, then tap Install received update again.')));
+      return;
+    }
+    try {
+      await UpdateService.installApk(path);
+      await lan.clearPendingAppUpdate(deleteFile: false);
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not open the TV installer: $error')));
+    }
+  }
+
+  Widget _buildTvAppUpdateTile() {
+    final lan = LanPlaybackService.instance;
+    final isTv = context.select((SettingsService s) => s.useTvLayout);
+    return AnimatedBuilder(
+      animation: lan,
+      builder: (context, _) {
+        if (isTv) {
+          final version = lan.pendingAppUpdateVersion;
+          if (lan.pendingAppUpdatePath == null) return const SizedBox.shrink();
+          return _SettingsTile(
+            icon: Icons.install_mobile_rounded,
+            iconColor: AppColors.primaryLight,
+            title: 'Install received update',
+            subtitle: 'Vyro ${version ?? ''} is ready to install on this TV',
+            trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.onSurfaceVariant),
+            onTap: _installReceivedTvUpdate,
+          );
+        }
+        return _SettingsTile(
+          icon: Icons.tv_rounded,
+          iconColor: AppColors.primaryLight,
+          title: 'Send Update to TV',
+          subtitle: lan.isPaired
+              ? 'Download the TV-compatible GitHub APK and send it over Wi-Fi'
+              : 'Pair this phone with your TV in Play on TV first',
+          trailing: _sendingTvUpdate
+              ? SizedBox(width: 34, child: Column(mainAxisSize: MainAxisSize.min, children: [Text('${(_tvUpdateProgress * 100).round()}%', style: AppTheme.metadata.copyWith(fontSize: 10)), const SizedBox(height: 3), LinearProgressIndicator(value: _tvUpdateProgress, minHeight: 3)]) )
+              : Icon(lan.isPaired ? Icons.send_rounded : Icons.link_rounded, color: AppColors.onSurfaceVariant),
+          onTap: lan.isPaired && !_sendingTvUpdate ? _sendUpdateToTv : null,
+        );
+      },
+    );
+  }
+
   Widget _buildAboutSection(BuildContext context) {
     return _Section(
       title: 'About',
@@ -974,6 +1055,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   color: AppColors.onSurfaceVariant),
           onTap: _checkingUpdate ? null : _checkForUpdates,
         ),
+        _buildTvAppUpdateTile(),
         const _VersionTile(),
       ],
     );
