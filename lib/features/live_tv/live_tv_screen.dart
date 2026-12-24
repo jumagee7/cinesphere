@@ -6,12 +6,15 @@ import 'package:provider/provider.dart';
 
 import '../../core/models/live_channel.dart';
 import '../../core/services/live_tv_service.dart';
+import '../../core/services/device_form.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/services/sports_score_service.dart';
 import '../../core/services/stream_resolver_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/theme/screen_metrics.dart';
 import '../../shared/widgets/tv_focus.dart';
+import '../../shared/widgets/tv_keyboard.dart';
 import '../player/video_player_screen.dart';
 import 'live_tv_sources_dialog.dart';
 import 'live_tv_guide_screen.dart';
@@ -28,6 +31,10 @@ class LiveTvScreen extends StatefulWidget {
 
 class _LiveTvScreenState extends State<LiveTvScreen> {
   final _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode(debugLabel: 'Live TV search');
+  bool _isEditingSearch = false;
+  bool _remoteTextEntry = false;
+  bool get _tvKeyboardOpen => _isEditingSearch && _remoteTextEntry;
   final _scores = SportsScoreService();
   String _query = '';
   String? _group;
@@ -185,7 +192,62 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   @override
   void dispose() {
     _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  void _openTvKeyboard() {
+    if (_isEditingSearch) return;
+    setState(() => _isEditingSearch = true);
+  }
+
+  void _closeTvKeyboard() {
+    if (!_isEditingSearch) return;
+    setState(() => _isEditingSearch = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
+  }
+
+  void _setSearchText(String value) {
+    _searchController.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    setState(() => _query = value);
+  }
+
+  void _appendSearchCharacter(String value) =>
+      _setSearchText(_searchController.text + value);
+
+  void _backspaceSearch() {
+    final value = _searchController.text;
+    if (value.isEmpty) return;
+    _setSearchText(value.substring(0, value.length - 1));
+  }
+
+  void _submitTvSearch() {
+    setState(() => _isEditingSearch = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
+  }
+
+  Widget _tvIconButton({
+    required String tooltip,
+    required Icon icon,
+    required VoidCallback? onPressed,
+  }) {
+    return TvButton(
+      onSelect: onPressed,
+      enabled: onPressed != null,
+      semanticLabel: tooltip,
+      child: IconButton(
+        tooltip: tooltip,
+        icon: icon,
+        onPressed: onPressed,
+      ),
+    );
   }
 
   List<LiveChannel> _visible(LiveTvService svc) {
@@ -335,19 +397,50 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
         svc.init();
         final groups = svc.groups;
         final visible = _visible(svc);
-        return Scaffold(
-          backgroundColor: AppColors.background,
-          body: SafeArea(
-            child: Column(
-              children: [
-                _buildHeader(svc, visible.length),
-                _buildSearch(),
-                Expanded(
-                  child: _showOverview
-                      ? _buildOverview(svc, groups)
-                      : _buildBody(svc, visible),
-                ),
-              ],
+        _remoteTextEntry = ScreenMetrics.of(context).couch || nativeTvDetected;
+        final keyboardOpen = _tvKeyboardOpen;
+        return PopScope(
+          canPop: !keyboardOpen,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && keyboardOpen) _closeTvKeyboard();
+          },
+          child: Scaffold(
+            backgroundColor: AppColors.background,
+            body: SafeArea(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: ExcludeFocusTraversal(
+                      excluding: keyboardOpen,
+                      child: Column(
+                        children: [
+                          _buildHeader(svc, visible.length),
+                          _buildSearch(),
+                          Expanded(
+                            child: _showOverview
+                                ? _buildOverview(svc, groups)
+                                : _buildBody(svc, visible),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (keyboardOpen)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: TvKeyboard(
+                        text: _searchController.text,
+                        onCharacter: _appendSearchCharacter,
+                        onBackspace: _backspaceSearch,
+                        onClear: () => _setSearchText(''),
+                        onSubmit: _submitTvSearch,
+                        onDismiss: _closeTvKeyboard,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         );
@@ -362,7 +455,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
       child: Row(
         children: [
           if (drilled)
-            IconButton(
+            _tvIconButton(
               tooltip: 'Back to categories',
               icon: const Icon(Icons.arrow_back_rounded,
                   color: AppColors.onSurfaceVariant),
@@ -410,7 +503,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
               ],
             ),
           ),
-          IconButton(
+          _tvIconButton(
             tooltip: svc.dataSaver
                 ? 'Data saver on — showing 720p and below'
                 : 'Data saver off — all qualities',
@@ -425,7 +518,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
             onPressed: () =>
                 svc.setDataSaver(!svc.dataSaver),
           ),
-          IconButton(
+          _tvIconButton(
             tooltip: 'TV Guide',
             icon: const Icon(Icons.calendar_view_week_rounded,
                 color: AppColors.onSurfaceVariant),
@@ -435,13 +528,13 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
               ),
             ),
           ),
-          IconButton(
+          _tvIconButton(
             tooltip: 'Refresh',
             icon: const Icon(Icons.refresh_rounded,
                 color: AppColors.onSurfaceVariant),
             onPressed: svc.isLoading ? null : () => _refreshAll(svc),
           ),
-          IconButton(
+          _tvIconButton(
             tooltip: 'Manage playlists',
             icon: const Icon(Icons.playlist_add_rounded,
                 color: AppColors.onSurfaceVariant),
@@ -455,27 +548,71 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   Widget _buildSearch() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-      child: TextField(
-        controller: _searchController,
-        style: AppTheme.cardTitle.copyWith(fontSize: 15),
-        decoration: InputDecoration(
-          hintText: 'Search channels or sports…',
-          hintStyle: AppTheme.metadata
-              .copyWith(color: AppColors.onSurfaceDisabled),
-          prefixIcon: const Icon(Icons.search_rounded,
-              color: AppColors.onSurfaceVariant, size: 20),
-          filled: true,
-          fillColor: AppColors.surfaceContainerHigh,
-          isDense: true,
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide.none,
-          ),
-        ),
-        onChanged: (v) => setState(() => _query = v),
-      ),
+      child: _remoteTextEntry
+          ? TvFocusable(
+              focusNode: _searchFocusNode,
+              semanticLabel: 'Search channels or sports',
+              borderRadius: 12,
+              onSelect: _openTvKeyboard,
+              child: Material(
+                color: AppColors.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  onTap: _openTvKeyboard,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.search_rounded,
+                            color: AppColors.onSurfaceVariant, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _query.isEmpty ? 'Search channels or sports…' : _query,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.cardTitle.copyWith(
+                              fontSize: 15,
+                              color: _query.isEmpty
+                                  ? AppColors.onSurfaceDisabled
+                                  : AppColors.white,
+                            ),
+                          ),
+                        ),
+                        if (_query.isNotEmpty)
+                          IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () => _setSearchText(''),
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : TextField(
+              controller: _searchController,
+              style: AppTheme.cardTitle.copyWith(fontSize: 15),
+              decoration: InputDecoration(
+                hintText: 'Search channels or sports…',
+                hintStyle: AppTheme.metadata
+                    .copyWith(color: AppColors.onSurfaceDisabled),
+                prefixIcon: const Icon(Icons.search_rounded,
+                    color: AppColors.onSurfaceVariant, size: 20),
+                filled: true,
+                fillColor: AppColors.surfaceContainerHigh,
+                isDense: true,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+              onChanged: (v) => setState(() => _query = v),
+            ),
     );
   }
 
