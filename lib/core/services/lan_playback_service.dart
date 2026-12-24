@@ -192,7 +192,6 @@ class LanPlaybackService extends ChangeNotifier {
     }
   }
 
-  /// Reads the paired TV's ABI and installed version before selecting a release.
   Future<Map<String, dynamic>> pairedDeviceInfo() async {
     final host = _pairedDeviceAddress;
     final token = _token;
@@ -203,14 +202,11 @@ class LanPlaybackService extends ChangeNotifier {
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       final response = await request.close().timeout(const Duration(seconds: 8));
       final body = jsonDecode(await response.transform(utf8.decoder).join());
-      if (response.statusCode != HttpStatus.ok || body is! Map<String, dynamic>) {
-        throw StateError('Could not read the paired TV details.');
-      }
+      if (response.statusCode != HttpStatus.ok || body is! Map<String, dynamic>) throw StateError('Could not read the paired TV details.');
       return body;
     } finally { client.close(force: true); }
   }
 
-  /// Sends a downloaded, TV-compatible APK to the paired receiver over LAN.
   Future<void> sendAppUpdate(String apkPath, String version, {void Function(double)? onProgress}) async {
     final host = _pairedDeviceAddress;
     final token = _token;
@@ -234,9 +230,7 @@ class LanPlaybackService extends ChangeNotifier {
       }
       final response = await request.close().timeout(const Duration(minutes: 3));
       final body = jsonDecode(await response.transform(utf8.decoder).join());
-      if (response.statusCode != HttpStatus.accepted || body is! Map || body['received'] != true) {
-        throw StateError(body is Map ? (body['error']?.toString() ?? 'TV rejected the APK transfer.') : 'TV rejected the APK transfer.');
-      }
+      if (response.statusCode != HttpStatus.accepted || body is! Map || body['received'] != true) throw StateError(body is Map ? (body['error']?.toString() ?? 'TV rejected the APK transfer.') : 'TV rejected the APK transfer.');
     } finally { client.close(force: true); }
   }
 
@@ -262,30 +256,21 @@ class LanPlaybackService extends ChangeNotifier {
   }
 
   Future<void> _handleRequest(HttpRequest request) async {
-    request.response.headers.contentType = ContentType.json;
     request.response.headers
+      ..contentType = ContentType.json
       ..set(HttpHeaders.cacheControlHeader, 'no-store')
       ..set('Access-Control-Allow-Origin', '*')
       ..set('Access-Control-Allow-Headers', 'Authorization, Content-Type')
-      ..set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      ..set('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
     if (request.method == 'OPTIONS') {
       request.response.statusCode = HttpStatus.noContent;
       await request.response.close();
       return;
     }
     try {
-      if (request.method == 'OPTIONS') {
-        request.response.statusCode = HttpStatus.noContent;
-        await request.response.close();
-        return;
-      }
-      if (request.method != 'POST') {
-        request.response.statusCode = HttpStatus.methodNotAllowed;
-        request.response.write(jsonEncode({'error': 'method_not_allowed'}));
-        return;
-      }
-      final supplied = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
-      if (request.uri.path == '/device-info') {
+      final path = request.uri.path;
+      if (path == '/device-info' && request.method == 'GET') {
+        final supplied = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
         if (_token == null || supplied != 'Bearer $_token') {
           request.response.statusCode = HttpStatus.unauthorized;
           request.response.write(jsonEncode({'error': 'unauthorized'}));
@@ -296,7 +281,8 @@ class LanPlaybackService extends ChangeNotifier {
             'version': await UpdateService.currentVersion(),
           }));
         }
-      } else if (request.uri.path == '/app-update') {
+      } else if (path == '/app-update' && request.method == 'POST') {
+        final supplied = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
         if (_token == null || supplied != 'Bearer $_token') {
           request.response.statusCode = HttpStatus.unauthorized;
           request.response.write(jsonEncode({'error': 'unauthorized'}));
@@ -305,83 +291,8 @@ class LanPlaybackService extends ChangeNotifier {
           request.response.write(jsonEncode({'error': 'invalid_apk_size'}));
         } else {
           final version = request.headers.value('X-App-Version')?.trim() ?? '';
-          if (version.isEmpty || !RegExp(r'^\\d+(?:\\.\\d+){1,3}
-        final pin = payload['pin']?.toString() ?? '';
-        if (_pairingPin == null || pin != _pairingPin || _pairAttempts >= 5) {
-          _pairAttempts++;
-          request.response.statusCode = HttpStatus.forbidden;
-          request.response.write(jsonEncode({'error': 'invalid_or_expired_pin'}));
-          if (_pairAttempts >= 5) {
-            _pairingPin = null;
-            _pinExpiry?.cancel();
-          }
-        } else {
-          _pairAttempts = 0;
-          _pairingPin = null;
-          _pinExpiry?.cancel();
-          _token = _randomToken();
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString(_tokenKey, _token!);
-          _pairedDeviceAddress = request.connectionInfo?.remoteAddress.address;
-          _pairedDeviceName = payload['name']?.toString().trim().isNotEmpty == true
-              ? payload['name'].toString().trim()
-              : 'Paired phone';
-          await prefs.setString(_peerKey, jsonEncode({
-            'name': _pairedDeviceName,
-            'address': _pairedDeviceAddress,
-          }));
-          request.response.statusCode = HttpStatus.ok;
-          request.response.write(jsonEncode({
-            'token': _token,
-            'deviceName': Platform.localHostname,
-          }));
-          notifyListeners();
-        }
-      } else if (request.uri.path == '/play') {
-        final supplied = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
-        if (_token == null || supplied != 'Bearer $_token') {
-          request.response.statusCode = HttpStatus.unauthorized;
-          request.response.write(jsonEncode({'error': 'unauthorized'}));
-        } else {
-          final id = (payload['tmdbId'] as num?)?.toInt() ?? 0;
-          final title = payload['title']?.toString().trim() ?? '';
-          final position = (payload['positionMs'] as num?)?.toInt() ?? 0;
-          if (id <= 0 || title.isEmpty || position < 0 || position > 7 * 24 * 60 * 60 * 1000) {
-            request.response.statusCode = HttpStatus.badRequest;
-            request.response.write(jsonEncode({'error': 'invalid_playback_request'}));
-          } else {
-            final accepted = await onPlayCommand?.call(payload) ?? false;
-            request.response.statusCode =
-                accepted ? HttpStatus.accepted : HttpStatus.serviceUnavailable;
-            request.response.write(jsonEncode({'accepted': accepted}));
-          }
-        }
-      } else {
-        request.response.statusCode = HttpStatus.notFound;
-        request.response.write(jsonEncode({'error': 'not_found'}));
-      }
-      }
-    } catch (error) {
-      request.response.statusCode = HttpStatus.badRequest;
-      request.response.write(jsonEncode({'error': error.toString()}));
-    } finally {
-      await request.response.close();
-    }
-  }
-
-  String _randomToken() {
-    final bytes = List<int>.generate(32, (_) => Random.secure().nextInt(256));
-    return base64UrlEncode(bytes).replaceAll('=', '');
-  }
-
-  @override
-  void dispose() {
-    _pinExpiry?.cancel();
-    _server?.close(force: true);
-    super.dispose();
-  }
-}
-).hasMatch(version)) {
+          final validVersion = RegExp(r'^[0-9]+([.][0-9]+){1,3}$').hasMatch(version);
+          if (!validVersion) {
             request.response.statusCode = HttpStatus.badRequest;
             request.response.write(jsonEncode({'error': 'invalid_version'}));
           } else {
@@ -391,10 +302,18 @@ class LanPlaybackService extends ChangeNotifier {
             final sink = file.openWrite();
             var received = 0;
             try {
-              await for (final chunk in request) { received += chunk.length; if (received > request.contentLength || received > 300 * 1024 * 1024) throw StateError('APK exceeded its declared size.'); sink.add(chunk); }
+              await for (final chunk in request) {
+                received += chunk.length;
+                if (received > request.contentLength || received > 300 * 1024 * 1024) {
+                  throw StateError('APK exceeded its declared size.');
+                }
+                sink.add(chunk);
+              }
               await sink.flush();
               await sink.close();
-              if (received != request.contentLength || received == 0) throw StateError('APK transfer was incomplete.');
+              if (received != request.contentLength || received == 0) {
+                throw StateError('APK transfer was incomplete.');
+              }
               _pendingAppUpdatePath = file.path;
               _pendingAppUpdateVersion = version;
               final prefs = await SharedPreferences.getInstance();
@@ -410,62 +329,65 @@ class LanPlaybackService extends ChangeNotifier {
             }
           }
         }
+      } else if (request.method != 'POST') {
+        request.response.statusCode = HttpStatus.methodNotAllowed;
+        request.response.write(jsonEncode({'error': 'method_not_allowed'}));
       } else {
         final payload = jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, dynamic>;
-      if (request.uri.path == '/pair') {
-        final pin = payload['pin']?.toString() ?? '';
-        if (_pairingPin == null || pin != _pairingPin || _pairAttempts >= 5) {
-          _pairAttempts++;
-          request.response.statusCode = HttpStatus.forbidden;
-          request.response.write(jsonEncode({'error': 'invalid_or_expired_pin'}));
-          if (_pairAttempts >= 5) {
+        if (path == '/pair') {
+          final pin = payload['pin']?.toString() ?? '';
+          if (_pairingPin == null || pin != _pairingPin || _pairAttempts >= 5) {
+            _pairAttempts++;
+            request.response.statusCode = HttpStatus.forbidden;
+            request.response.write(jsonEncode({'error': 'invalid_or_expired_pin'}));
+            if (_pairAttempts >= 5) {
+              _pairingPin = null;
+              _pinExpiry?.cancel();
+            }
+          } else {
+            _pairAttempts = 0;
             _pairingPin = null;
             _pinExpiry?.cancel();
+            _token = _randomToken();
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(_tokenKey, _token!);
+            _pairedDeviceAddress = request.connectionInfo?.remoteAddress.address;
+            _pairedDeviceName = payload['name']?.toString().trim().isNotEmpty == true
+                ? payload['name'].toString().trim()
+                : 'Paired phone';
+            await prefs.setString(_peerKey, jsonEncode({
+              'name': _pairedDeviceName,
+              'address': _pairedDeviceAddress,
+            }));
+            request.response.statusCode = HttpStatus.ok;
+            request.response.write(jsonEncode({
+              'token': _token,
+              'deviceName': Platform.localHostname,
+            }));
+            notifyListeners();
           }
-        } else {
-          _pairAttempts = 0;
-          _pairingPin = null;
-          _pinExpiry?.cancel();
-          _token = _randomToken();
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString(_tokenKey, _token!);
-          _pairedDeviceAddress = request.connectionInfo?.remoteAddress.address;
-          _pairedDeviceName = payload['name']?.toString().trim().isNotEmpty == true
-              ? payload['name'].toString().trim()
-              : 'Paired phone';
-          await prefs.setString(_peerKey, jsonEncode({
-            'name': _pairedDeviceName,
-            'address': _pairedDeviceAddress,
-          }));
-          request.response.statusCode = HttpStatus.ok;
-          request.response.write(jsonEncode({
-            'token': _token,
-            'deviceName': Platform.localHostname,
-          }));
-          notifyListeners();
-        }
-      } else if (request.uri.path == '/play') {
-        final supplied = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
-        if (_token == null || supplied != 'Bearer $_token') {
-          request.response.statusCode = HttpStatus.unauthorized;
-          request.response.write(jsonEncode({'error': 'unauthorized'}));
-        } else {
-          final id = (payload['tmdbId'] as num?)?.toInt() ?? 0;
-          final title = payload['title']?.toString().trim() ?? '';
-          final position = (payload['positionMs'] as num?)?.toInt() ?? 0;
-          if (id <= 0 || title.isEmpty || position < 0 || position > 7 * 24 * 60 * 60 * 1000) {
-            request.response.statusCode = HttpStatus.badRequest;
-            request.response.write(jsonEncode({'error': 'invalid_playback_request'}));
+        } else if (path == '/play') {
+          final supplied = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
+          if (_token == null || supplied != 'Bearer $_token') {
+            request.response.statusCode = HttpStatus.unauthorized;
+            request.response.write(jsonEncode({'error': 'unauthorized'}));
           } else {
-            final accepted = await onPlayCommand?.call(payload) ?? false;
-            request.response.statusCode =
-                accepted ? HttpStatus.accepted : HttpStatus.serviceUnavailable;
-            request.response.write(jsonEncode({'accepted': accepted}));
+            final id = (payload['tmdbId'] as num?)?.toInt() ?? 0;
+            final title = payload['title']?.toString().trim() ?? '';
+            final position = (payload['positionMs'] as num?)?.toInt() ?? 0;
+            if (id <= 0 || title.isEmpty || position < 0 || position > 7 * 24 * 60 * 60 * 1000) {
+              request.response.statusCode = HttpStatus.badRequest;
+              request.response.write(jsonEncode({'error': 'invalid_playback_request'}));
+            } else {
+              final accepted = await onPlayCommand?.call(payload) ?? false;
+              request.response.statusCode = accepted ? HttpStatus.accepted : HttpStatus.serviceUnavailable;
+              request.response.write(jsonEncode({'accepted': accepted}));
+            }
           }
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+          request.response.write(jsonEncode({'error': 'not_found'}));
         }
-      } else {
-        request.response.statusCode = HttpStatus.notFound;
-        request.response.write(jsonEncode({'error': 'not_found'}));
       }
     } catch (error) {
       request.response.statusCode = HttpStatus.badRequest;
