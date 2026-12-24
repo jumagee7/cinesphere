@@ -271,7 +271,9 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
       MaterialPageRoute<void>(
         builder: (_) => VideoPlayerScreen.fromUrl(
           url: url,
-          title: channel.name,
+          title: context.read<LiveTvService>().nowNext(channel).now == null
+              ? channel.name
+              : '${channel.name} · ${context.read<LiveTvService>().nowNext(channel).now!.title}',
           headers: requestHeaders,
           audioTracks: audioTracks,
           masterPlaylist: masterPlaylist,
@@ -918,6 +920,56 @@ class _ChannelCardState extends State<_ChannelCard> {
       style: AppTheme.metadata.copyWith(
         color: AppColors.onSurfaceVariant,
         fontSize: 11,
+      ),
+    );
+  }
+}
+
+class _QuickAccessChip extends StatelessWidget {
+  const _QuickAccessChip({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.count,
+  });
+
+  final IconData icon;
+  final String label;
+  final int? count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: TvFocusable(
+        borderRadius: 999,
+        onSelect: onTap,
+        child: Material(
+          color: AppColors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(999),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(999),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 17, color: AppColors.emerald),
+                  const SizedBox(width: 7),
+                  Text(label, style: AppTheme.badge.copyWith(fontSize: 12)),
+                  if (count != null) ...[
+                    const SizedBox(width: 6),
+                    Text('$count', style: AppTheme.metadata.copyWith(
+                      color: AppColors.onSurfaceVariant, fontSize: 11,
+                    )),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
