@@ -13,7 +13,7 @@ jobs:
   playback:
     name: Windows Media Kit (${{ matrix.label }})
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +32,16 @@ jobs:
         run: flutter config --enable-windows-desktop
       - name: Install dependencies
         run: flutter pub get
+      - name: Build Windows app and stage native media libraries
+        shell: pwsh
+        run: |
+          flutter build windows --debug
+          $runnerDir = Join-Path $PWD 'build/windows/x64/runner/Debug'
+          $mpv = Join-Path $runnerDir 'libmpv-2.dll'
+          if (-not (Test-Path $mpv)) {
+            throw "Windows build did not stage libmpv-2.dll in $runnerDir"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $runnerDir
       - name: Run native playback smoke test
         timeout-minutes: 5
         run: flutter test test/windows_media_kit_smoke_test.dart -d windows --plain-name '${{ matrix.test_name }}' --reporter expanded
