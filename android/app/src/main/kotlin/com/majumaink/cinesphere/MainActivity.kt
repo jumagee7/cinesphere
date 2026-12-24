@@ -1163,9 +1163,16 @@ class MainActivity : FlutterFragmentActivity() {
 class UpdateInstalledReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        val apk = File(context.getExternalFilesDir(null), "vyro_update.apk")
+        val apk = File(context.getExternalFilesDir(null) ?: context.cacheDir, "vyro_update.apk")
         try {
             if (apk.exists()) apk.delete()
+        } catch (_: Exception) {
+        }
+        // Older installs may have used the cache fallback if external app
+        // storage was unavailable when the APK was received.
+        try {
+            val cachedApk = File(context.cacheDir, "vyro_update.apk")
+            if (cachedApk.exists()) cachedApk.delete()
         } catch (_: Exception) {
         }
     }
