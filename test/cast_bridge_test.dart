@@ -1,7 +1,30 @@
+import 'dart:convert';
+
 import 'package:cinesphere/core/services/cast_bridge_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  group('Cast bridge route decoding', () {
+    test('decodes unpadded Base64URL path segments', () {
+      const original = 'https://cdn.example/live/segment.ts?token=secret';
+      final encoded = base64Url.encode(utf8.encode(original)).replaceAll('=', '');
+      expect(CastBridgeService.decodeRouteSegment(encoded), original);
+    });
+
+    test('decodes Base64URL path segments with existing padding', () {
+      const original = '/storage/emulated/0/Movies/video.mp4';
+      final encoded = base64Url.encode(utf8.encode(original));
+      expect(CastBridgeService.decodeRouteSegment(encoded), original);
+    });
+
+    test('rejects malformed Base64URL path segments', () {
+      expect(
+        () => CastBridgeService.decodeRouteSegment('not valid***'),
+        throwsFormatException,
+      );
+    });
+  });
+
   group('Cast HLS resource detection', () {
     test('recognizes HLS playlists by extension', () {
       expect(
