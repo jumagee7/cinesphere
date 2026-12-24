@@ -374,6 +374,17 @@ class CastBridgeService {
       _logWarn('Cast upstream returned HTTP ${response.statusCode} for resource type $resourceKind.');
     }
     final contentType = response.headers['content-type'] ?? _mimeFor(url);
+    if (isHtmlMediaResponse(contentType)) {
+      _logWarn('Cast media request returned an HTML document instead of media (type: $resourceKind, status: ${response.statusCode}, finalType: $contentType).');
+      await response.stream.listen((_) {}).cancel();
+      request.response
+        ..statusCode = HttpStatus.badGateway
+        ..headers.set(HttpHeaders.contentTypeHeader, 'text/plain; charset=utf-8')
+        ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+        ..write('The media provider returned a web page instead of a playable media resource.');
+      await request.response.close();
+      return;
+    }
     // Only the entry URL may use the player's extensionless-HLS fallback.
     // Child resources must be identified by their own playlist URL or MIME;
     // otherwise extensionless keys and fMP4 (.m4s) segments get mistaken for
@@ -680,6 +691,12 @@ class CastBridgeService {
   void _copyHeader(http.StreamedResponse source, HttpRequest target, String name) {
     final value = source.headers[name];
     if (value != null) target.response.headers.set(name, value);
+  }
+
+  @visibleForTesting
+  static bool isHtmlMediaResponse(String contentType) {
+    final mime = contentType.split(';').first.trim().toLowerCase();
+    return mime == 'text/html' || mime == 'application/xhtml+xml';
   }
 
   @visibleForTesting
