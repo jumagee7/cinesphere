@@ -231,12 +231,16 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
     List<AudioTrackOption> audioTracks = const [];
     String? masterPlaylist;
     final url = channel.streamUrl;
-    if (url.contains('.m3u8')) {
+    final requestHeaders = <String, String>{
+      'User-Agent': 'Vyro/1.0',
+      ...channel.headers,
+    };
+    if (LiveTvService.isHlsUrl(url)) {
       try {
         final res = await context
             .read<LiveTvService>()
             .client
-            .get(Uri.parse(url), headers: {'User-Agent': 'Vyro/1.0'})
+            .get(Uri.parse(url), headers: requestHeaders)
             .timeout(const Duration(seconds: 6));
         if (res.statusCode == 200 && res.body.contains('#EXTM3U')) {
           final tracks = StreamManifestUtils.parseMasterTracks(
@@ -261,6 +265,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
         builder: (_) => VideoPlayerScreen.fromUrl(
           url: url,
           title: channel.name,
+          headers: requestHeaders,
           audioTracks: audioTracks,
           masterPlaylist: masterPlaylist,
           isLive: true,
