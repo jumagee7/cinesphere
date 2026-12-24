@@ -105,7 +105,12 @@ class CastBridgeService {
       throw ArgumentError('The stream URL is not an HTTP or HTTPS address.');
     }
     _logInfo('Preparing network media for Cast (resource type: ${_resourceKind(url)}).');
-    await _start();
+    try {
+      await _start();
+    } catch (error, stack) {
+      _logError('Failed to prepare Cast network bridge.', error, stack);
+      rethrow;
+    }
     _sourceUrl = url;
     _headers = Map.unmodifiable(headers);
     _initialManifest = initialManifest;
@@ -118,6 +123,7 @@ class CastBridgeService {
   }
 
   Future<Uri> startLocalMedia(String path) async {
+    _logInfo('Preparing local media for Cast (type: ${_resourceKind(path)}).');
     final resolved = path.startsWith('file://')
         ? Uri.parse(path).toFilePath()
         : path;
@@ -125,13 +131,22 @@ class CastBridgeService {
         ? await PlatformMediaChannel.copyContentUriToCache(resolved)
         : resolved;
     if (materialized == null || materialized.isEmpty) {
+      final error = UnsupportedError('Could not materialize local media.');
+      _logError('Failed to prepare local media for Cast.', error, StackTrace.current);
       throw UnsupportedError('Cinesphere could not read this downloaded file for Cast.');
     }
     final file = File(materialized);
     if (!await file.exists()) {
+      final error = FileSystemException('Downloaded media file was not found.', resolved);
+      _logError('Local media file is missing for Cast.', error, StackTrace.current);
       throw FileSystemException('Downloaded media file was not found.', resolved);
     }
-    await _start();
+    try {
+      await _start();
+    } catch (error, stack) {
+      _logError('Failed to start Cast bridge for local media.', error, stack);
+      rethrow;
+    }
     _localPath = file.absolute.path;
     _localRoot = file.parent.absolute.path;
     _encryptedLocalTsPaths = file.path.toLowerCase().endsWith('.m3u8')
@@ -142,6 +157,7 @@ class CastBridgeService {
     _sourceUrl = null;
     _headers = const {};
     _initialManifest = null;
+    _logInfo('Cast local media bridge ready.');
     return _entryUri(file.path.toLowerCase().endsWith('.m3u8')
         ? 'application/x-mpegURL'
         : _mimeFor(file.path));
@@ -188,7 +204,14 @@ class CastBridgeService {
     _token = base64Url.encode(tokenBytes).replaceAll('=', '');
     _lanAddress = address;
     _client = http.Client();
-    _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    try {
+      _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    } catch (error, stack) {
+      _client?.close();
+      _client = null;
+      _logError('Could not bind the local Cast HTTP server.', error, stack);
+      rethrow;
+    }
     _server!.listen(_handle, onError: (Object error, StackTrace stack) {
       _logError('Cast bridge HTTP server listener failed.', error, stack);
     });
@@ -336,6 +359,9 @@ class CastBridgeService {
       rethrow;
     }
     _logInfo('Cast upstream response received (type: $resourceKind, status: ${response.statusCode}, content-type: ${response.headers['content-type'] ?? 'unknown'}, elapsed: ${stopwatch.elapsedMilliseconds}ms).');
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _logWarn('Cast upstream returned HTTP ${response.statusCode} for resource type $resourceKind.');
+    }
     final contentType = response.headers['content-type'] ?? _mimeFor(url);
     // Only the entry URL may use the player's extensionless-HLS fallback.
     // Child resources must be identified by their own playlist URL or MIME;
