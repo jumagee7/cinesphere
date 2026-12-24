@@ -145,7 +145,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   /// Inspect the resolved source before offering download qualities.
   Future<_DownloadSelection?> _resolveDownloadOptions({
     required String title, required String subtitle, required Movie movie,
-    bool isTv = false, int episodeCount = 1, int? season, int? episode, String? duration,
+    int episodeCount = 1, int? season, int? episode, String? duration,
   }) async {
     final options = <_DownloadQualityOption>[];
     try {
@@ -275,7 +275,6 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       title: 'Download Season $_selectedSeasonNumber',
       subtitle: '${widget.movie.title} • ${_episodes.length} episodes',
       movie: widget.movie,
-      isTv: true,
       episodeCount: _episodes.length,
       season: _selectedSeasonNumber,
       episode: _episodes.first.episodeNumber,
@@ -308,44 +307,59 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
 
   Future<void> _downloadFullSeries(MediaDeliveryService delivery) async {
     HapticFeedback.selectionClick();
-    final selection = await _resolveDownloadOptions(
-      title: 'Download Full Series',
-      subtitle: '${widget.movie.title} • ${_seasons.length} seasons',
-      movie: widget.movie,
-      isTv: true,
-      episodeCount: _seasons.fold<int>(0, (total, season) => total + season.episodes.length).clamp(1, 1000),
-      season: _seasons.isEmpty ? 1 : _seasons.first.seasonNumber,
-      episode: 1,
-      duration: _seasons.expand((season) => season.episodes).isEmpty ? null : _seasons.expand((season) => season.episodes).first.duration,
-    );
-    if (selection == null || !mounted) return;
-
     final orchestrator = context.read<MediaOrchestratorService>();
     final scaffold = ScaffoldMessenger.of(context);
     scaffold.showSnackBar(
       SnackBar(
         content: Text(
+          'Checking episodes for ${widget.movie.title}…',
+          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+        ),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: AppColors.surfaceContainerHigh,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+
+    // Resolve each season before estimating the series size. This avoids the
+    // old fixed assumption of eight episodes per season.
+    final seasonEpisodes = <int, List<EpisodeItem>>{};
+    for (final season in _seasons) {
+      var episodes = season.episodes;
+      if (episodes.isEmpty) {
+        episodes = await orchestrator.fetchSeasonEpisodes(widget.movie, season.seasonNumber);
+      }
+      seasonEpisodes[season.seasonNumber] = episodes;
+    }
+    if (!mounted) return;
+    final totalEpisodes = seasonEpisodes.values.fold<int>(0, (total, episodes) => total + episodes.length);
+    final firstSeason = _seasons.isEmpty ? 1 : _seasons.first.seasonNumber;
+    final firstEpisode = seasonEpisodes[firstSeason]?.isNotEmpty == true
+        ? seasonEpisodes[firstSeason]!.first
+        : null;
+
+    final selection = await _resolveDownloadOptions(
+      title: 'Download Full Series',
+      subtitle: '${widget.movie.title} • ${_seasons.length} seasons • $totalEpisodes episodes',
+      movie: widget.movie,
+      episodeCount: totalEpisodes > 0 ? totalEpisodes : 1,
+      season: firstSeason,
+      episode: firstEpisode?.episodeNumber ?? 1,
+      duration: firstEpisode?.duration,
+    );
+    if (selection == null || !mounted) return;
+
+    scaffold.showSnackBar(
+      SnackBar(
+        content: Text(
           'Starting full series download (${selection.quality.label})…',
-          style: const TextStyle(
-              color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
         ),
         behavior: SnackBarBehavior.floating,
         backgroundColor: AppColors.surfaceContainerHigh,
         duration: const Duration(seconds: 1),
       ),
     );
-
-    // Load any seasons whose episodes aren't cached yet, then queue them all
-    // in order so a sequential queue downloads S1E1 → S1E2 → … naturally.
-    final seasonEpisodes = <int, List<EpisodeItem>>{};
-    for (final s in _seasons) {
-      List<EpisodeItem> eps = s.episodes;
-      if (eps.isEmpty) {
-        eps = await orchestrator.fetchSeasonEpisodes(
-            widget.movie, s.seasonNumber);
-      }
-      seasonEpisodes[s.seasonNumber] = eps;
-    }
 
     final totalQueued = await delivery.downloadSeries(
       movie: widget.movie,
@@ -1201,7 +1215,6 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         title: 'Download Movie',
         subtitle: movie.title,
         movie: movie,
-        isTv: false,
         duration: movie.duration,
       );
       if (selection == null || !mounted) return;
