@@ -32,16 +32,24 @@ jobs:
         run: flutter config --enable-windows-desktop
       - name: Install dependencies
         run: flutter pub get
+      - name: Provide a build-only TMDB config
+        shell: pwsh
+        run: |
+          $configDir = Join-Path $PWD 'lib/core/config'
+          New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+          Set-Content -Path (Join-Path $configDir 'tmdb_key.local.dart') -Value "const String tmdbApiKey = '';"
       - name: Build Windows app and stage native media libraries
         shell: pwsh
         run: |
           flutter build windows --debug
-          $runnerDir = Join-Path $PWD 'build/windows/x64/runner/Debug'
-          $mpv = Join-Path $runnerDir 'libmpv-2.dll'
-          if (-not (Test-Path $mpv)) {
-            throw "Windows build did not stage libmpv-2.dll in $runnerDir"
+          $mpvFiles = Get-ChildItem -Path (Join-Path $PWD 'build/windows') -Filter 'libmpv-2.dll' -Recurse -ErrorAction SilentlyContinue
+          if (-not $mpvFiles) {
+            throw 'Windows build completed without staging libmpv-2.dll. Check the media_kit_libs_windows_video plugin integration.'
           }
-          Add-Content -Path $env:GITHUB_PATH -Value $runnerDir
+          $mpvFiles | ForEach-Object {
+            Write-Host "Found native MPV runtime: $($_.FullName)"
+            Add-Content -Path $env:GITHUB_PATH -Value $_.DirectoryName
+          }
       - name: Run native playback smoke test
         timeout-minutes: 5
         run: flutter test test/windows_media_kit_smoke_test.dart -d windows --plain-name '${{ matrix.test_name }}' --reporter expanded
