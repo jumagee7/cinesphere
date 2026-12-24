@@ -24,6 +24,8 @@ class LiveTvService extends ChangeNotifier {
 
   static const _sourcesKey = 'live_tv_sources_v1';
   static const _dataSaverKey = 'live_tv_data_saver';
+  static const _favoritesKey = 'live_tv_favorites_v1';
+  static const _recentKey = 'live_tv_recent_v1';
 
   /// Channel names embed their quality ("Foo (1080p)", "Bar 4K"). Entries
   /// explicitly tagged 1080p/2160p/4K are the ones most likely to stutter on
@@ -93,10 +95,15 @@ class LiveTvService extends ChangeNotifier {
   final Map<String, String> _guideUrls = {};
 
   bool _dataSaver = false;
+  final Set<String> _favoriteUrls = <String>{};
+  final List<String> _recentUrls = <String>[];
 
   /// When on, channels explicitly tagged 1080p/4K are hidden — they are the
   /// most common cause of mid-stream buffering on TV hardware.
   bool get dataSaver => _dataSaver;
+  List<LiveChannel> get favoriteChannels => _channels.where((channel) => _favoriteUrls.contains(channel.streamUrl)).toList(growable: false);
+  List<LiveChannel> get recentChannels => _recentUrls.map((url) => _channels.where((channel) => channel.streamUrl == url).firstOrNull).whereType<LiveChannel>().toList(growable: false);
+  bool isFavorite(LiveChannel channel) => _favoriteUrls.contains(channel.streamUrl);
 
   List<LiveSource> get sources => List.unmodifiable(_sources);
   List<LiveChannel> get channels => List.unmodifiable(_channels);
@@ -121,6 +128,8 @@ class LiveTvService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _dataSaver = prefs.getBool(_dataSaverKey) ?? false;
+      _favoriteUrls..clear()..addAll(prefs.getStringList(_favoritesKey) ?? const <String>[]);
+      _recentUrls..clear()..addAll(prefs.getStringList(_recentKey) ?? const <String>[]);
     } catch (_) {}
     // Re-seed any built-in source the user somehow lost (e.g. older schema).
     for (final def in defaultSources) {
@@ -396,6 +405,28 @@ class LiveTvService extends ChangeNotifier {
 
   static String? _firstAttr(String line, String key) =>
       _parseAttrs(line)[key];
+
+  /// Persist a channel favourite by stream URL so it survives playlist refreshes.
+  Future<void> toggleFavorite(LiveChannel channel) async {
+    if (!_favoriteUrls.add(channel.streamUrl)) _favoriteUrls.remove(channel.streamUrl);
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_favoritesKey, _favoriteUrls.toList());
+    } catch (_) {}
+  }
+
+  /// Keep a compact, de-duplicated watch history (newest first).
+  Future<void> recordRecent(LiveChannel channel) async {
+    _recentUrls.remove(channel.streamUrl);
+    _recentUrls.insert(0, channel.streamUrl);
+    if (_recentUrls.length > 20) _recentUrls.removeRange(20, _recentUrls.length);
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_recentKey, _recentUrls);
+    } catch (_) {}
+  }
 
   // ── Filtering helpers ────────────────────────────────────────────────────
 
