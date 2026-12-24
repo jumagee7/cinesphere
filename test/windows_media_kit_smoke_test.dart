@@ -20,9 +20,7 @@ void main() {
       await player.open(Media(file.path), play: false)
           .timeout(const Duration(seconds: 60));
       print('[MP4] Open completed; starting playback');
-      print('[HLS] Open completed; starting playback');
       await player.play().timeout(const Duration(seconds: 15));
-      print('[HLS] Play completed; waiting for decoded position');
       print('[MP4] Play completed; waiting for decoded position');
       final position = await player.stream.position
           .firstWhere((value) => value >= const Duration(seconds: 1))
@@ -49,7 +47,9 @@ void main() {
         ),
         play: false,
       ).timeout(const Duration(seconds: 60));
+      print('[HLS] Open completed; starting playback');
       await player.play().timeout(const Duration(seconds: 15));
+      print('[HLS] Play completed; waiting for decoded position');
       final position = await player.stream.position
           .firstWhere((value) => value >= const Duration(seconds: 2))
           .timeout(const Duration(seconds: 30));
