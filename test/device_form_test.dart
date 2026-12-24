@@ -30,14 +30,9 @@ void main() {
 
   group('detectDeviceForm', () {
     test('Windows desktop defaults to the tablet layout', () {
-      final previousPlatform = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      addTearDown(() {
-        debugDefaultTargetPlatformOverride = previousPlatform;
-      });
-
       expect(
-        detectDeviceForm(const Size(1920, 1080), 1),
+        detectDeviceForm(const Size(1920, 1080), 1,
+            platform: TargetPlatform.windows),
         DeviceForm.tablet,
       );
     });
