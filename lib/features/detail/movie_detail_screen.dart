@@ -741,8 +741,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               SliverToBoxAdapter(child: _buildDetails(movie)),
               SliverToBoxAdapter(child: _buildActions(movie, library)),
             ],
-            if (movie.isTV)
-              SliverToBoxAdapter(child: _buildSeasonsAndEpisodes(movie)),
+            if (movie.isTV) ..._buildSeasonsAndEpisodeSlivers(movie),
             SliverToBoxAdapter(child: _buildCast()),
             SliverToBoxAdapter(child: _buildMoreLikeThis()),
             const SliverToBoxAdapter(child: SizedBox(height: 100)),
@@ -1692,7 +1691,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     );
   }
 
-  Widget _buildSeasonsAndEpisodes(Movie movie) {
+  Widget _buildSeasonsAndEpisodesHeader(Movie movie) {
     final delivery = context.watch<MediaDeliveryService>();
 
     return Padding(
@@ -1890,39 +1889,59 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             ),
             const SizedBox(height: 16),
 
-            // Episodes list
-            if (_loadingEpisodes)
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 30),
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              )
-            else if (_episodes.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 20),
-                child: Text(
-                  'No episodes found for Season $_selectedSeasonNumber',
-                  style: AppTheme.metadata
-                      .copyWith(color: AppColors.onSurfaceVariant),
-                ),
-              )
-            else
-              // Not a nested ListView: directional focus traversal only hops
-              // between nodes that share the page's vertical Scrollable, so a
-              // second scrollable hides every episode row from the remote.
-              Column(
-                children: [
-                  for (final ep in _episodes) ...[
-                    _episodeTile(movie, ep, delivery),
-                    if (ep != _episodes.last) const SizedBox(height: 14),
-                  ],
-                ],
-              )
           ],
         ],
       ),
     );
+  }
+
+  List<Widget> _buildSeasonsAndEpisodeSlivers(Movie movie) {
+    final slivers = <Widget>[
+      SliverToBoxAdapter(child: _buildSeasonsAndEpisodesHeader(movie)),
+    ];
+    if (_loadingSeasons || _seasons.isEmpty || _loadingEpisodes || _episodes.isEmpty) {
+      Widget? message;
+      if (_loadingSeasons || _loadingEpisodes) {
+        message = const Center(
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: 30),
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        );
+      } else if (_seasons.isNotEmpty) {
+        message = Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+          child: Text(
+            'No episodes found for Season $_selectedSeasonNumber',
+            style: AppTheme.metadata.copyWith(color: AppColors.onSurfaceVariant),
+          ),
+        );
+      }
+      if (message != null) {
+        slivers.add(SliverToBoxAdapter(child: message));
+      }
+      return slivers;
+    }
+
+    final delivery = context.watch<MediaDeliveryService>();
+    slivers.add(
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        sliver: SliverList(
+          delegate: SliverChildBuilderDelegate(
+            (context, index) {
+              if (index.isOdd) return const SizedBox(height: 14);
+              final episodeIndex = index ~/ 2;
+              return _episodeTile(movie, _episodes[episodeIndex], delivery);
+            },
+            childCount: _episodes.length * 2 - 1,
+            addAutomaticKeepAlives: false,
+            addRepaintBoundaries: true,
+          ),
+        ),
+      ),
+    );
+    return slivers;
   }
 
   Widget _episodeTile(
