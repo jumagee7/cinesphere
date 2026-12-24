@@ -22,6 +22,18 @@ flutter pub get
 flutter run
 ```
 
+## Windows Desktop
+
+The Windows runner uses the same Vyro player UI and stream-resolution pipeline as Android. `video_player_media_kit` registers a Media Kit/FFmpeg backend for `VideoPlayerController`, enabling desktop playback of direct video URLs, HLS streams, authenticated proxy streams, and local media files. Windows native media libraries are bundled through the existing `media_kit_libs_video` dependency.
+
+```bash
+flutter config --enable-windows-desktop
+flutter pub get
+flutter run -d windows
+```
+
+Build a Windows release with `flutter build windows --release`. This is separate from the Android APK workflow.
+
 ## Architecture
 
 ```
