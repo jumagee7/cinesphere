@@ -290,6 +290,7 @@ class CastBridgeService {
     final finalUrl = response.request?.url.toString() ?? url;
     final isManifest = isManifestResource(url: url, contentType: contentType) ||
         isManifestResource(url: finalUrl, contentType: contentType) ||
+        isObfuscatedManifest ||
         (isRootStream && _isHls(url, null));
     if (isManifest && !isHead && response.statusCode >= 200 &&
         response.statusCode < 300) {
