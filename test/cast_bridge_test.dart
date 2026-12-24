@@ -23,6 +23,34 @@ void main() {
     });
   });
 
+  group('HLS URI attribute routing', () {
+    test('rewrites media resource URI attributes', () {
+      for (final line in [
+        '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"',
+        '#EXT-X-MAP:URI="init.mp4"',
+        '#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8"',
+        '#EXT-X-PART:DURATION=0.2,URI="part.m4s"',
+        '#EXT-X-PRELOAD-HINT:TYPE=PART,URI="next.m4s"',
+        '#EXT-X-RENDITION-REPORT:URI="other.m3u8"',
+      ]) {
+        expect(
+          CastBridgeService.shouldRewriteHlsUriAttribute(line),
+          isTrue,
+          reason: line,
+        );
+      }
+    });
+
+    test('does not route session metadata URI as a media resource', () {
+      expect(
+        CastBridgeService.shouldRewriteHlsUriAttribute(
+          '#EXT-X-SESSION-DATA:DATA-ID="com.example",URI="metadata.html"',
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('Cast media response validation', () {
     test('rejects HTML pages returned in place of media', () {
       expect(CastBridgeService.isHtmlMediaResponse('text/html'), isTrue);
