@@ -140,6 +140,16 @@ void main() async {
   // its own provider configuration and stream credentials.
   final lanPlayback = LanPlaybackService.instance;
   await lanPlayback.initialize();
+  lanPlayback.onUpdateReceived = (apkPath, fileName) async {
+    final navContext = _navigatorKey.currentContext;
+    if (navContext == null) return;
+    await showLanUpdateInstallDialog(
+      navContext,
+      apkPath: apkPath,
+      fileName: fileName,
+    );
+  };
+
   lanPlayback.onPlayCommand = (payload) async {
     final rawMovie = payload['movie'];
     if (rawMovie is! Map) return false;
