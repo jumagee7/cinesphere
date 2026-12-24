@@ -561,16 +561,7 @@ class CastBridgeService {
         // may point to a web document and must not be exposed as a media
         // segment to the Cast receiver. Rewrite only tags whose URI identifies
         // a playlist, segment, key, map, rendition, or low-latency part.
-        const mediaUriTags = {
-          '#EXT-X-KEY:',
-          '#EXT-X-SESSION-KEY:',
-          '#EXT-X-MAP:',
-          '#EXT-X-MEDIA:',
-          '#EXT-X-I-FRAME-STREAM-INF:',
-          '#EXT-X-PART:',
-          '#EXT-X-PRELOAD-HINT:',
-        };
-        if (!mediaUriTags.any((tag) => line.startsWith(tag))) return raw;
+        if (!shouldRewriteHlsUriAttribute(line)) return raw;
         return raw.replaceAllMapped(RegExp(r'URI="([^"]+)"'), (match) {
           final value = match.group(1)!;
           final resolved = _resolveMediaUri(value, base);
@@ -814,6 +805,25 @@ class CastBridgeService {
   void _copyHeader(http.StreamedResponse source, HttpRequest target, String name) {
     final value = source.headers[name];
     if (value != null) target.response.headers.set(name, value);
+  }
+
+  /// True only when an HLS URI attribute points to a resource the media
+  /// pipeline must fetch. Session-data URIs are metadata and may be ordinary
+  /// web pages; proxying them as media caused Cast to request HTML documents.
+  @visibleForTesting
+  static bool shouldRewriteHlsUriAttribute(String line) {
+    const mediaUriTags = {
+      '#EXT-X-KEY:',
+      '#EXT-X-SESSION-KEY:',
+      '#EXT-X-MAP:',
+      '#EXT-X-MEDIA:',
+      '#EXT-X-I-FRAME-STREAM-INF:',
+      '#EXT-X-IMAGE-STREAM-INF:',
+      '#EXT-X-PART:',
+      '#EXT-X-PRELOAD-HINT:',
+      '#EXT-X-RENDITION-REPORT:',
+    };
+    return mediaUriTags.any((tag) => line.trimLeft().startsWith(tag));
   }
 
   @visibleForTesting
