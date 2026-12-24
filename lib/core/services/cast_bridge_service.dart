@@ -306,6 +306,13 @@ class CastBridgeService {
     _obfHosts = const [];
   }
 
+  /// Decode URL-safe route segments generated without Base64 padding.
+  /// Android/Chromecast requests can contain path segments whose encoded
+  /// length is not divisible by four; normalize before decoding.
+  @visibleForTesting
+  static String decodeRouteSegment(String segment) =>
+      utf8.decode(base64Url.decode(base64Url.normalize(segment)));
+
   Future<void> _handle(HttpRequest request) async {
     final stopwatch = Stopwatch()..start();
     final route = request.uri.pathSegments.length > 1
@@ -354,7 +361,15 @@ class CastBridgeService {
         await request.response.close();
         return;
       }
-      final decoded = utf8.decode(base64Url.decode(segments[2]));
+      late final String decoded;
+      try {
+        decoded = decodeRouteSegment(segments[2]);
+      } on FormatException {
+        _logWarn('Rejected malformed Cast bridge resource path.');
+        request.response.statusCode = HttpStatus.badRequest;
+        await request.response.close();
+        return;
+      }
       if (segments[1] == 'u') {
         final uri = Uri.tryParse(decoded);
         if (uri == null ||
@@ -380,6 +395,29 @@ class CastBridgeService {
     }
   }
 
+  /// Provider credentials are valid for the origin that issued them.
+  /// Do not forward cookies or authorization to third-party CDN/ad hosts
+  /// referenced by an HLS playlist.
+  Map<String, String> _headersForResource(Uri target) {
+    final source = Uri.tryParse(_sourceUrl ?? '');
+    if (source == null ||
+        (source.scheme == target.scheme &&
+            source.host == target.host &&
+            source.port == target.port)) {
+      return Map<String, String>.from(_headers);
+    }
+    const sensitive = {
+      'authorization',
+      'cookie',
+      'proxy-authorization',
+      'x-api-key',
+    };
+    return {
+      for (final entry in _headers.entries)
+        if (!sensitive.contains(entry.key.toLowerCase())) entry.key: entry.value,
+    };
+  }
+
   Future<void> _serveUpstream(
     HttpRequest request,
     String url, {
@@ -395,8 +433,9 @@ class CastBridgeService {
     final upstreamUrl = isObfuscatedManifest
         ? BingeApiResolverService.rewriteObfuscatedManifestUrl(url)
         : url;
-    final upstream = http.Request('GET', Uri.parse(upstreamUrl))
-      ..headers.addAll(_headers)
+    final targetUri = Uri.parse(upstreamUrl);
+    final upstream = http.Request('GET', targetUri)
+      ..headers.addAll(_headersForResource(targetUri))
       ..followRedirects = true
       ..maxRedirects = 8;
     final range = request.headers.value(HttpHeaders.rangeHeader);
@@ -518,14 +557,32 @@ class CastBridgeService {
       final line = raw.trim();
       if (line.isEmpty) return raw;
       if (line.startsWith('#')) {
+        // URI attributes are not all media. In particular, EXT-X-SESSION-DATA
+        // may point to a web document and must not be exposed as a media
+        // segment to the Cast receiver. Rewrite only tags whose URI identifies
+        // a playlist, segment, key, map, rendition, or low-latency part.
+        const mediaUriTags = {
+          '#EXT-X-KEY:',
+          '#EXT-X-SESSION-KEY:',
+          '#EXT-X-MAP:',
+          '#EXT-X-MEDIA:',
+          '#EXT-X-I-FRAME-STREAM-INF:',
+          '#EXT-X-PART:',
+          '#EXT-X-PRELOAD-HINT:',
+        };
+        if (!mediaUriTags.any((tag) => line.startsWith(tag))) return raw;
         return raw.replaceAllMapped(RegExp(r'URI="([^"]+)"'), (match) {
           final value = match.group(1)!;
           final resolved = _resolveMediaUri(value, base);
-          return resolved == null ? match.group(0)! : 'URI="${_urlRoute(resolved)}"';
+          if (resolved == null) return match.group(0)!;
+          _logInfo('Rewriting HLS media URI (${_safeUriSummary(resolved.toString())}).');
+          return 'URI="${_urlRoute(resolved)}"';
         });
       }
       final resolved = _resolveMediaUri(line, base);
-      return resolved == null ? raw : _urlRoute(resolved);
+      if (resolved == null) return raw;
+      _logInfo('Rewriting HLS playlist entry (${_safeUriSummary(resolved.toString())}).');
+      return _urlRoute(resolved);
     }).join('\n');
 
     final manifestBytes = utf8.encode(rewritten);
