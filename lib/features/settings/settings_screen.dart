@@ -674,7 +674,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _SettingsTile(
             icon: Icons.system_update_alt_rounded,
             title: 'Send app update to TV',
-            subtitle: 'Choose an APK on this phone and transfer it over Wi-Fi',
+            subtitle: 'Choose the armeabi-v7a APK for this 32-bit TV and transfer it over Wi-Fi',
             trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.onSurfaceVariant),
             onTap: () => _sendApkUpdateToTv(context),
           ),
