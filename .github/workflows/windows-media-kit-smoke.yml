@@ -1,0 +1,37 @@
+name: Windows Media Kit playback smoke
+
+on:
+  push:
+    branches:
+      - test/windows-media-kit-smoke
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  playback:
+    name: Windows Media Kit (${{ matrix.label }}})
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: MP4
+            test_name: Windows Media Kit decodes and advances a local MP4
+          - label: HLS
+            test_name: Windows Media Kit plays an HLS stream
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Run native playback smoke test
+        timeout-minutes: 5
+        run: flutter test test/windows_media_kit_smoke_test.dart -d windows --plain-name '${{ matrix.test_name }}}' --reporter expanded
