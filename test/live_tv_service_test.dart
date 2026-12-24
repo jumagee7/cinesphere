@@ -70,6 +70,22 @@ https://stream.example.com/secure.m3u8
       });
     });
 
+    test('parses Kodi stream headers and single-quoted attributes', () {
+      const body = '''#EXTM3U
+#EXTINF:-1 tvg-id='secure' group-title='Sports',Secure channel
+#KODIPROP:inputstream.adaptive.stream_headers=User-Agent=Kodi Player|Referer=https://provider.example/
+https://stream.example.com/secure
+''';
+      final parsed = LiveTvService.parseM3u(body, source);
+      expect(parsed.channels, hasLength(1));
+      expect(parsed.channels.single.tvgId, 'secure');
+      expect(parsed.channels.single.groups, ['Sports']);
+      expect(parsed.channels.single.headers, {
+        'User-Agent': 'Kodi Player',
+        'Referer': 'https://provider.example/',
+      });
+    });
+
     test('skips EXTINF without a following URL and VLC opts', () {
       const body = '''#EXTM3U
 #EXTINF:-1 tvg-id="a",No URL
