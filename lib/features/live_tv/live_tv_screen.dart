@@ -30,6 +30,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   String _query = '';
   String? _group;
   SoccerMatch? _matchFilter;
+  String _quickFilter = 'all';
 
   @override
   void initState() {
@@ -190,6 +191,13 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
     // the overview itself is showing.
     var list = svc.channelsForGroup(
         _group == null || _group!.isEmpty ? null : _group);
+    if (_quickFilter == 'favorites') {
+      final urls = svc.favoriteChannels.map((c) => c.streamUrl).toSet();
+      list = list.where((c) => urls.contains(c.streamUrl)).toList();
+    } else if (_quickFilter == 'recent') {
+      final urls = svc.recentChannels.map((c) => c.streamUrl).toSet();
+      list = list.where((c) => urls.contains(c.streamUrl)).toList();
+    }
     if (svc.dataSaver) {
       list = list.where((c) => !LiveTvService.isHighResName(c.name)).toList();
     }
@@ -225,6 +233,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
 
   Future<void> _play(LiveChannel channel) async {
     HapticFeedback.selectionClick();
+    unawaited(context.read<LiveTvService>().recordRecent(channel));
     // For HLS streams, grab the master playlist once: it yields the audio
     // language list (sports feeds often carry several) and seeds the local
     // proxy so playback starts a round trip sooner.
@@ -316,6 +325,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
               children: [
                 _buildHeader(svc, visible.length),
                 _buildSearch(),
+                _buildQuickFilters(svc),
                 Expanded(
                   child: _showOverview
                       ? _buildOverview(svc, groups)
@@ -437,6 +447,35 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
         onChanged: (v) => setState(() => _query = v),
       ),
     );
+  }
+
+  Widget _buildQuickFilters(LiveTvService svc) {
+    final options = <({String key, String label, IconData icon, int count})>[
+      (key: 'all', label: 'All', icon: Icons.grid_view_rounded, count: svc.channels.length),
+      (key: 'favorites', label: 'Favorites', icon: Icons.star_rounded, count: svc.favoriteChannels.length),
+      (key: 'recent', label: 'Recently watched', icon: Icons.history_rounded, count: svc.recentChannels.length),
+    ];
+    return SizedBox(height: 42, child: ListView.separated(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      itemCount: options.length,
+      separatorBuilder: (_, __) => const SizedBox(width: 8),
+      itemBuilder: (_, index) {
+        final option = options[index];
+        final selected = _quickFilter == option.key;
+        return ChoiceChip(
+          avatar: Icon(option.icon, size: 16),
+          label: Text('\${option.label} (\${option.count})'),
+          selected: selected,
+          onSelected: (_) => setState(() => _quickFilter = option.key),
+          selectedColor: AppColors.emerald.withValues(alpha: 0.18),
+          labelStyle: AppTheme.metadata.copyWith(color: selected ? AppColors.emerald : AppColors.onSurfaceVariant, fontWeight: selected ? FontWeight.w700 : FontWeight.w500),
+          side: BorderSide(color: selected ? AppColors.emerald : AppColors.outlineVariant),
+          backgroundColor: AppColors.surfaceContainerHigh,
+          visualDensity: VisualDensity.compact,
+        );
+      },
+    ));
   }
 
   /// Category landing view: one card per playlist group plus an "All"
@@ -606,6 +645,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
             channel: visible[i],
             epg: svc.nowNext(visible[i]),
             health: svc.healthOf(visible[i]),
+            isFavorite: svc.isFavorite(visible[i]),
+            onToggleFavorite: () => svc.toggleFavorite(visible[i]),
             onTap: () => _play(visible[i]),
           ),
         ),
@@ -663,12 +704,16 @@ class _ChannelCard extends StatefulWidget {
   final LiveChannel channel;
   final ({EpgProgramme? now, EpgProgramme? next}) epg;
   final LiveChannelHealth health;
+  final bool isFavorite;
+  final VoidCallback onToggleFavorite;
   final VoidCallback onTap;
 
   const _ChannelCard({
     required this.channel,
     required this.epg,
     required this.health,
+    required this.isFavorite,
+    required this.onToggleFavorite,
     required this.onTap,
   });
 
@@ -769,6 +814,11 @@ class _ChannelCardState extends State<_ChannelCard> {
                         _epgLine(),
                       ],
                     ),
+                  ),
+                  IconButton(
+                    tooltip: widget.isFavorite ? 'Remove from favorites' : 'Add to favorites',
+                    onPressed: widget.onToggleFavorite,
+                    icon: Icon(widget.isFavorite ? Icons.star_rounded : Icons.star_border_rounded, color: widget.isFavorite ? AppColors.emerald : AppColors.onSurfaceDisabled),
                   ),
                 ],
               ),
