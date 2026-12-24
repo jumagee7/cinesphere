@@ -118,6 +118,13 @@ DeviceForm detectDeviceForm(Size logicalSize, double devicePixelRatio,
     {bool nativeTv = false}) {
   if (nativeTv || nativeTvDetected) return DeviceForm.tv;
 
+  // Vyro's Windows desktop experience starts with the tablet layout. A user
+  // can still choose another layout explicitly through the layout settings;
+  // Android TV detection above continues to take precedence.
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+    return DeviceForm.tablet;
+  }
+
   final shortest = logicalSize.shortestSide;
   final longest = logicalSize.longestSide;
   final aspect = shortest == 0 ? 1.0 : longest / shortest;
