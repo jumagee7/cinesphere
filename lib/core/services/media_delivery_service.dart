@@ -397,6 +397,23 @@ class MediaDeliveryService extends ChangeNotifier {
     );
   }
 
+  /// Resolves using the same for-download path used by transferDownload,
+  /// so the quality picker inspects the source the download queue will use.
+  Future<ResolvedStream?> resolveDownloadSource(
+    Movie movie, {
+    required VideoQuality quality,
+    int? season,
+    int? episode,
+  }) {
+    return _streamingService.resolveLicensedStream(
+      movie,
+      quality: quality,
+      season: season,
+      episode: episode,
+      forDownload: true,
+    );
+  }
+
   /// Delegates to StreamingService to resolve the stream URL and headers.
   Future<ResolvedStream?> resolveLicensedStream(
     Movie movie, {
