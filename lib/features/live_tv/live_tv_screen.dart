@@ -289,13 +289,14 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   }
 
   bool get _showOverview =>
-      _group == null && _matchFilter == null && _query.trim().isEmpty;
+      _group == null && _matchFilter == null && _query.trim().isEmpty && _quickFilter == 'all';
 
   void _exitBrowse() {
     setState(() {
       _group = null;
       _matchFilter = null;
       _query = '';
+      _quickFilter = 'all';
       _searchController.clear();
     });
   }
