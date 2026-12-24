@@ -66,7 +66,7 @@ class CastBridgeService {
     final hosts = <String>{};
     var uriCount = 0;
     var unresolvedCount = 0;
-    for (final raw in body.split(RegExp(r'\\r?\\n'))) {
+    for (final raw in body.split(RegExp(r'\r?\n'))) {
       final line = raw.trim();
       if (line.isEmpty) continue;
       final values = <String>[];
