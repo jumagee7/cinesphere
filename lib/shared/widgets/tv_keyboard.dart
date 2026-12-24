@@ -5,6 +5,10 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import 'tv_focus.dart';
 
+class _TvKeyboardDismissIntent extends Intent {
+  const _TvKeyboardDismissIntent();
+}
+
 /// A D-pad-driven on-screen keyboard drawn inside the Flutter tree.
 ///
 /// On Android TV the platform IME lives in a separate window, but the remote's
@@ -23,6 +27,7 @@ class TvKeyboard extends StatefulWidget {
     required this.onClear,
     required this.onSubmit,
     required this.onDismiss,
+    this.submitLabel = 'Search',
   });
 
   /// What has been typed so far, echoed in the header so the query stays
@@ -35,7 +40,10 @@ class TvKeyboard extends StatefulWidget {
   final VoidCallback onBackspace;
   final VoidCallback onClear;
 
-  /// The Search key: commit and close.
+  /// Label for the commit key (Search in search fields, Done in forms).
+  final String submitLabel;
+
+  /// Commit and close.
   final VoidCallback onSubmit;
 
   /// Remote Back / Escape: close without committing.
@@ -122,12 +130,33 @@ class _TvKeyboardState extends State<TvKeyboard> {
 
   @override
   Widget build(BuildContext context) {
-    return FocusScope(
-      node: _scope,
-      child: Focus(
-        canRequestFocus: false,
-        onKeyEvent: _onKey,
-        child: FocusTraversalGroup(
+    return Shortcuts(
+      // Override the app-level route-dismiss shortcut while this keyboard is
+      // visible. Some TV remotes report Back as browserBack rather than Escape.
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.escape):
+            _TvKeyboardDismissIntent(),
+        SingleActivator(LogicalKeyboardKey.goBack):
+            _TvKeyboardDismissIntent(),
+        SingleActivator(LogicalKeyboardKey.browserBack):
+            _TvKeyboardDismissIntent(),
+      },
+      child: Actions(
+        actions: {
+          _TvKeyboardDismissIntent:
+              CallbackAction<_TvKeyboardDismissIntent>(
+            onInvoke: (_) {
+              widget.onDismiss();
+              return null;
+            },
+          ),
+        },
+        child: FocusScope(
+          node: _scope,
+          child: Focus(
+            canRequestFocus: false,
+            onKeyEvent: _onKey,
+            child: FocusTraversalGroup(
           // Widget order sorts the ring; directional movement stays geometric,
           // so Up/Down hop between rows and Left/Right stay on one.
           policy: WidgetOrderTraversalPolicy(),
@@ -172,10 +201,12 @@ class _TvKeyboardState extends State<TvKeyboard> {
                 ),
               ),
             ),
+            ),
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildHeader() {
@@ -266,9 +297,9 @@ class _TvKeyboardState extends State<TvKeyboard> {
         Expanded(
           flex: 3,
           child: _key(
-            label: 'Search',
+            label: widget.submitLabel,
             width: double.infinity,
-            semanticLabel: 'Search',
+            semanticLabel: widget.submitLabel,
             primary: true,
             onSelect: widget.onSubmit,
           ),

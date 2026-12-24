@@ -217,6 +217,7 @@ class _MainNavigationState extends State<MainNavigation>
   /// Whether the last build used the couch layout; focus has to follow the tab
   /// there, because a remote has no other way onto the new page.
   bool _couch = false;
+  bool _exitDialogShowing = false;
 
   /// A scope isolates its page, and by default that wall is solid: directional
   /// traversal stops at the page's edge, so the rail becomes unreachable.
@@ -303,12 +304,70 @@ class _MainNavigationState extends State<MainNavigation>
     final tvLayout = context.select((SettingsService s) => s.useTvLayout);
     _couch = tvLayout;
     _syncOrientation(tvLayout);
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      extendBody: !tvLayout,
-      body: tvLayout ? _buildTvBody() : _buildPhoneBody(),
-      bottomNavigationBar: tvLayout ? null : _buildBottomNav(),
+    return PopScope<Object?>(
+      // Keep the root route alive long enough to ask before the app exits.
+      // Pushed pages and modal routes still handle their own Back navigation.
+      canPop: false,
+      onPopInvoked: (didPop) {
+        if (!didPop) _confirmExit();
+      },
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        extendBody: !tvLayout,
+        body: tvLayout ? _buildTvBody() : _buildPhoneBody(),
+        bottomNavigationBar: tvLayout ? null : _buildBottomNav(),
+      ),
     );
+  }
+
+  Future<void> _confirmExit() async {
+    if (_exitDialogShowing || !mounted) return;
+    _exitDialogShowing = true;
+    final onTv = deviceFormOf(context).isTv;
+    final shouldExit = await showDialog<bool>(
+      context: context,
+      barrierDismissible: !onTv,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.surfaceContainerHigh,
+        title: const Text(
+          'Exit Vyro?',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: const Text(
+          'Are you sure you want to close the app?',
+          style: TextStyle(color: AppColors.onSurfaceVariant),
+        ),
+        actions: [
+          TvButton(
+            autofocus: onTv,
+            semanticLabel: 'Stay in Vyro',
+            onSelect: () => Navigator.pop(dialogContext, false),
+            child: TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.onSurfaceVariant,
+              ),
+              child: const Text('Stay'),
+            ),
+          ),
+          TvButton(
+            semanticLabel: 'Exit Vyro',
+            onSelect: () => Navigator.pop(dialogContext, true),
+            child: TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.error,
+              ),
+              child: const Text('Exit'),
+            ),
+          ),
+        ],
+      ),
+    );
+    _exitDialogShowing = false;
+    if (shouldExit == true && mounted) {
+      await SystemNavigator.pop();
+    }
   }
 
   Widget _buildPhoneBody() {
