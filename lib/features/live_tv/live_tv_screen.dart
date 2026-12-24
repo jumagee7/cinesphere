@@ -468,7 +468,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
         final selected = _quickFilter == option.key;
         return ChoiceChip(
           avatar: Icon(option.icon, size: 16),
-          label: Text('\${option.label} (\${option.count})'),
+          label: Text('${option.label} (${option.count})'),
           selected: selected,
           onSelected: (_) => setState(() => _quickFilter = option.key),
           selectedColor: AppColors.emerald.withValues(alpha: 0.18),
