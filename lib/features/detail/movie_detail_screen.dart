@@ -21,11 +21,8 @@ import '../../shared/widgets/tv_focus.dart';
 import '../home/widgets/media_cards.dart';
 import '../player/play_launcher.dart';
 
-typedef _DownloadSelection = ({
-  VideoQuality quality,
-  bool exportMp4,
-  bool deleteAfterExport
-});
+typedef _DownloadSelection = ({VideoQuality quality, bool exportMp4, bool deleteAfterExport});
+typedef _DownloadQualityOption = ({VideoQuality quality, String label, String tag, IconData icon, int? bandwidth});
 
 class MovieDetailScreen extends StatefulWidget {
   final Movie movie;
@@ -145,335 +142,125 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         season: ep.seasonNumber, episode: ep.episodeNumber);
   }
 
-  /// `null` means the user dismissed the download options.
+  /// Inspect the resolved source before offering download qualities.
   Future<_DownloadSelection?> _resolveDownloadOptions({
-    required String title,
-    required String subtitle,
-    bool isTv = false,
-    int episodeCount = 1,
+    required String title, required String subtitle, required Movie movie,
+    bool isTv = false, int episodeCount = 1, int? season, int? episode, String? duration,
   }) async {
-    final pinned = context.read<SettingsService>().downloadQuality;
-    if (!pinned.asksFirst) {
-      return _showDownloadExportChoice(
-        title: title,
-        subtitle: subtitle,
-        quality: pinned.videoQuality,
-      );
+    final options = <_DownloadQualityOption>[];
+    try {
+      final source = await context.read<MediaOrchestratorService>().resolveStream(movie, season: season, episode: episode);
+      final master = source.masterPlaylist;
+      if (master != null && master.trim().isNotEmpty) {
+        for (final raw in master.split(RegExp(r'\r?\n'))) {
+          final line = raw.trim();
+          if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
+          final resolution = RegExp(r'RESOLUTION=\d+x(\d+)').firstMatch(line);
+          final bandwidthMatch = RegExp(r'(?:AVERAGE-)?BANDWIDTH=(\d+)').firstMatch(line);
+          final height = resolution == null ? 0 : int.tryParse(resolution.group(1)!) ?? 0;
+          final bandwidth = bandwidthMatch == null ? null : int.tryParse(bandwidthMatch.group(1)!);
+          if (height <= 0) continue;
+          final quality = height >= 1800 ? VideoQuality.uhd4k : height >= 900 ? VideoQuality.fullHd1080 : height >= 600 ? VideoQuality.hd720 : VideoQuality.sd480;
+          if (options.any((option) => option.quality == quality)) continue;
+          options.add((quality: quality, label: '\${height}p', tag: 'Available from this source',
+            icon: height >= 1080 ? Icons.hd_rounded : Icons.video_settings_rounded, bandwidth: bandwidth));
+        }
+        options.sort((a, b) => b.quality.index.compareTo(a.quality.index));
+      }
+    } catch (_) {
+      // Providers may not expose a master playlist until the download begins.
     }
-    return _showQualityPickerDialog(
-      context: context,
-      title: title,
-      subtitle: subtitle,
-      isTv: isTv,
-      episodeCount: episodeCount,
-    );
+    if (options.isEmpty) {
+      options.add((quality: VideoQuality.highest, label: 'Highest available',
+        tag: 'The provider does not expose selectable resolutions',
+        icon: Icons.auto_awesome_rounded, bandwidth: null));
+    } else {
+      final highest = options.first;
+      options.insert(0, (quality: VideoQuality.highest, label: 'Highest available (\${highest.label})',
+        tag: 'Use the highest rendition offered by this source',
+        icon: Icons.auto_awesome_rounded, bandwidth: highest.bandwidth));
+    }
+    return _showQualityPickerDialog(context: context, title: title, subtitle: subtitle,
+      options: options, durationSeconds: _durationSeconds(duration), episodeCount: episodeCount);
   }
 
-  Future<_DownloadSelection?> _showDownloadExportChoice({
-    required String title,
-    required String subtitle,
-    required VideoQuality quality,
-  }) {
-    var deleteAfterExport = false;
-    return showModalBottomSheet<_DownloadSelection>(
-      context: context,
-      backgroundColor: AppColors.surfaceContainerHigh,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title,
-                    style: AppTheme.sectionTitle.copyWith(fontSize: 18)),
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  style: AppTheme.metadata
-                      .copyWith(color: AppColors.onSurfaceVariant),
-                ),
-                const SizedBox(height: 12),
-                ListTile(
-                  leading: const Icon(Icons.download_rounded,
-                      color: AppColors.secondary),
-                  title: const Text('Download for in-app playback'),
-                  subtitle:
-                      const Text('Keep the download in private app storage'),
-                  onTap: () => Navigator.of(ctx).pop((
-                    quality: quality,
-                    exportMp4: false,
-                    deleteAfterExport: false,
-                  )),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.file_upload_outlined,
-                      color: AppColors.primaryLight),
-                  title: const Text('Download & Export MP4'),
-                  subtitle: const Text(
-                    'Also save an MP4 in Downloads/Vyro when it finishes',
-                  ),
-                  onTap: () => Navigator.of(ctx).pop((
-                    quality: quality,
-                    exportMp4: true,
-                    deleteAfterExport: deleteAfterExport,
-                  )),
-                ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  value: deleteAfterExport,
-                  title: const Text(
-                      'Delete the in-app copy after successful export'),
-                  subtitle: const Text(
-                    'Frees storage, but you will no longer be able to watch it here',
-                  ),
-                  onChanged: (value) => setDialogState(
-                    () => deleteAfterExport = value ?? false,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  int? _durationSeconds(String? duration) {
+    if (duration == null || duration.trim().isEmpty) return null;
+    final value = duration.toLowerCase();
+    final h = int.tryParse(RegExp(r'(\d+)\s*h').firstMatch(value)?.group(1) ?? '') ?? 0;
+    final m = int.tryParse(RegExp(r'(\d+)\s*m').firstMatch(value)?.group(1) ?? '') ?? 0;
+    final sec = int.tryParse(RegExp(r'(\d+)\s*s').firstMatch(value)?.group(1) ?? '') ?? 0;
+    final total = h * 3600 + m * 60 + sec;
+    return total > 0 ? total : null;
   }
 
   Future<_DownloadSelection?> _showQualityPickerDialog({
-    required BuildContext context,
-    required String title,
-    required String subtitle,
-    bool isTv = false,
-    int episodeCount = 1,
+    required BuildContext context, required String title, required String subtitle,
+    required List<_DownloadQualityOption> options, required int? durationSeconds,
+    required int episodeCount,
   }) async {
     HapticFeedback.lightImpact();
     var exportAfterDownload = false;
     var deleteAfterExport = false;
+    String formatBytes(int bytes) {
+      if (bytes >= 1024 * 1024 * 1024) return '~\${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+      if (bytes >= 1024 * 1024) return '~\${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
+      return 'Size unavailable';
+    }
     return showModalBottomSheet<_DownloadSelection>(
-      context: context,
-      backgroundColor: AppColors.surfaceContainerHigh,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        final options = [
-          (
-            quality: VideoQuality.fullHd1080,
-            label: '1080p Full HD',
-            tag: 'Crisp image, best for tablets & big screens',
-            icon: Icons.hd_rounded,
-          ),
-          (
-            quality: VideoQuality.hd720,
-            label: '720p HD',
-            tag: 'Balanced quality & fast download',
-            icon: Icons.video_settings_rounded,
-          ),
-          (
-            quality: VideoQuality.sd480,
-            label: '480p SD',
-            tag: 'Saves storage, quicker transfer',
-            icon: Icons.sd_rounded,
-          ),
-          (
-            quality: VideoQuality.highest,
-            label: 'Highest available',
-            tag: 'Best rendition the source offers',
-            icon: Icons.auto_awesome_rounded,
-          ),
-        ];
-
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      margin: const EdgeInsets.only(bottom: 16),
-                      decoration: BoxDecoration(
-                        color: AppColors.outlineVariant,
-                        borderRadius: BorderRadius.circular(2),
+      context: context, backgroundColor: AppColors.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setDialogState) => SafeArea(
+        child: Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+          child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: AppTheme.sectionTitle.copyWith(fontSize: 18)),
+              const SizedBox(height: 3),
+              Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis,
+                style: AppTheme.metadata.copyWith(color: AppColors.onSurfaceVariant)),
+              const SizedBox(height: 16),
+              const Text('Available source resolutions', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              ...options.map((opt) {
+                final bytes = opt.bandwidth != null && durationSeconds != null
+                    ? (opt.bandwidth! * durationSeconds * episodeCount / 8).round() : null;
+                return Padding(padding: const EdgeInsets.only(bottom: 8),
+                  child: Material(color: AppColors.surfaceContainerHighest, borderRadius: BorderRadius.circular(14),
+                    clipBehavior: Clip.antiAlias, child: InkWell(
+                      onTap: () => Navigator.of(ctx).pop((quality: opt.quality, exportMp4: exportAfterDownload,
+                        deleteAfterExport: exportAfterDownload && deleteAfterExport)),
+                      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        child: Row(children: [
+                          Icon(opt.icon, color: AppColors.secondary, size: 24),
+                          const SizedBox(width: 14),
+                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(opt.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14)),
+                            Text(opt.tag, style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                          ])),
+                          Text(bytes == null ? 'Size unavailable' : formatBytes(bytes),
+                            style: const TextStyle(color: AppColors.secondary, fontSize: 12, fontWeight: FontWeight.w700)),
+                        ]),
                       ),
                     ),
                   ),
-                  Row(
-                    children: [
-                      const Icon(Icons.download_for_offline_rounded,
-                          color: AppColors.secondary, size: 24),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              style:
-                                  AppTheme.sectionTitle.copyWith(fontSize: 18),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTheme.metadata
-                                  .copyWith(color: AppColors.onSurfaceVariant),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Select Download Quality',
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  ...options.map((opt) {
-                    final sizeMb = MediaDeliveryService.estimateSizeMb(
-                          opt.quality,
-                          isTv: isTv,
-                        ) *
-                        episodeCount;
-                    final sizeStr = sizeMb >= 1024
-                        ? '${(sizeMb / 1024).toStringAsFixed(1)} GB'
-                        : '$sizeMb MB';
-
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Material(
-                        color: AppColors.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(14),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          onTap: () => Navigator.of(ctx).pop((
-                            quality: opt.quality,
-                            exportMp4: exportAfterDownload,
-                            deleteAfterExport:
-                                exportAfterDownload && deleteAfterExport,
-                          )),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 12),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: AppColors.surfaceContainer,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Icon(opt.icon,
-                                      color: AppColors.secondary, size: 20),
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        opt.label,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 14,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        opt.tag,
-                                        style: TextStyle(
-                                          color: Colors.white
-                                              .withValues(alpha: 0.6),
-                                          fontSize: 11,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.secondary
-                                        .withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    '~$sizeStr',
-                                    style: const TextStyle(
-                                      color: AppColors.secondary,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-                  const SizedBox(height: 8),
-                  StatefulBuilder(
-                    builder: (context, setDialogState) => Column(
-                      children: [
-                        CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          controlAffinity: ListTileControlAffinity.leading,
-                          value: exportAfterDownload,
-                          title: const Text('Download & Export MP4'),
-                          subtitle: const Text(
-                            'Also save an MP4 in Downloads/Vyro when it finishes',
-                          ),
-                          onChanged: (value) => setDialogState(
-                            () => exportAfterDownload = value ?? false,
-                          ),
-                        ),
-                        if (exportAfterDownload)
-                          CheckboxListTile(
-                            contentPadding: EdgeInsets.zero,
-                            controlAffinity: ListTileControlAffinity.leading,
-                            value: deleteAfterExport,
-                            title: const Text(
-                              'Delete the in-app copy after successful export',
-                            ),
-                            subtitle: const Text(
-                              'Frees storage, but you will no longer be able to watch it here',
-                            ),
-                            onChanged: (value) => setDialogState(
-                              () => deleteAfterExport = value ?? false,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+                );
+              }),
+              const SizedBox(height: 4),
+              const Text('Sizes are estimates from source bitrate and runtime. Actual size can differ; the final size is measured after download.',
+                style: TextStyle(color: Colors.white54, fontSize: 11)),
+              CheckboxListTile(contentPadding: EdgeInsets.zero, controlAffinity: ListTileControlAffinity.leading,
+                value: exportAfterDownload, title: const Text('Download & Export MP4'),
+                subtitle: const Text('Also save an MP4 in Downloads/Vyro when it finishes'),
+                onChanged: (v) => setDialogState(() => exportAfterDownload = v ?? false)),
+              if (exportAfterDownload)
+                CheckboxListTile(contentPadding: EdgeInsets.zero, controlAffinity: ListTileControlAffinity.leading,
+                  value: deleteAfterExport, title: const Text('Delete the in-app copy after successful export'),
+                  subtitle: const Text('Frees storage, but you will no longer be able to watch it here'),
+                  onChanged: (v) => setDialogState(() => deleteAfterExport = v ?? false)),
+            ]),
           ),
-        );
-      },
+        ),
+      )),
     );
   }
 
