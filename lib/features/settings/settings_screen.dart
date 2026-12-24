@@ -602,7 +602,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildLanPlaybackSection(BuildContext context) {
     final lan = LanPlaybackService.instance;
-    final isTvLayout = context.watch<SettingsService>().useTvLayout;
+    final isTvLayout = nativeTvDetected || context.watch<SettingsService>().useTvLayout;
     return _Section(
       title: 'Play on TV',
       icon: Icons.cast_rounded,
