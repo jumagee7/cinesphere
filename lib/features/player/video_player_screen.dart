@@ -6691,7 +6691,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   _rotationLocked ? 'Unlock rotation' : 'Lock rotation',
               onTap: _toggleRotationLock,
             ),
-          if (_theme.showCastButton)
+          if (_theme.showCastButton) ...[
             _CircleIconButton(
               icon: Icons.cast_rounded,
               size: _theme.iconSize - 6,
@@ -6699,6 +6699,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               semanticLabel: 'Cast',
               onTap: _showCastSheet,
             ),
+            _CircleIconButton(
+              icon: Icons.live_tv_rounded,
+              size: _theme.iconSize - 6,
+              color: _theme.accent,
+              semanticLabel: 'Play on TV',
+              onTap: _showPlayOnTvSheet,
+            ),
+          ],
           if (_theme.showMoreButton)
             _CircleIconButton(
               icon: Icons.more_vert_rounded,
