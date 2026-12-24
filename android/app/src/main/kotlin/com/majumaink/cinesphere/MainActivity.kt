@@ -47,7 +47,9 @@ class MainActivity : FlutterFragmentActivity() {
     private val STORAGE_CHANNEL = "cinesphere/storage"
 
     private val REQ_PICK_DOWNLOAD_FOLDER = 9142
+    private val REQ_PICK_UPDATE_APK = 9143
     private var pendingFolderPickResult: MethodChannel.Result? = null
+    private var pendingUpdateApkPickResult: MethodChannel.Result? = null
 
     private var isPlaying = true
     private var enableAutoPip = false
@@ -527,6 +529,28 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("INSTALL_FAILED", e.message, null)
                     }
                 }
+                "pickApk" -> {
+                    if (pendingUpdateApkPickResult != null) {
+                        result.error("PICKER_BUSY", "An APK picker is already open.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingUpdateApkPickResult = result
+                    try {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/vnd.android.package-archive"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                                "application/vnd.android.package-archive",
+                                "application/octet-stream"
+                            ))
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivityForResult(intent, REQ_PICK_UPDATE_APK)
+                    } catch (e: Exception) {
+                        pendingUpdateApkPickResult = null
+                        result.error("PICKER_FAILED", e.message, null)
+                    }
+                }
                 "deviceAbis" -> {
                     // Device ABI preference, best first, used to pick the right
                     // release split. SUPPORTED_ABIS already leads with the best
@@ -785,6 +809,33 @@ class MainActivity : FlutterFragmentActivity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_UPDATE_APK) {
+            val pending = pendingUpdateApkPickResult
+            pendingUpdateApkPickResult = null
+            if (pending == null) return
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                pending.success(null)
+                return
+            }
+            try {
+                val source = contentResolver.openInputStream(data.data!!)
+                    ?: throw IllegalStateException("Could not read the selected APK.")
+                val destination = File(cacheDir, "vyro_selected_update.apk")
+                source.use { input -> destination.outputStream().use { output -> input.copyTo(output) } }
+                val signature = ByteArray(4)
+                val read = destination.inputStream().use { it.read(signature) }
+                if (destination.length() < 4L || read != 4 ||
+                    signature[0] != 0x50.toByte() || signature[1] != 0x4b.toByte() ||
+                    signature[2] != 0x03.toByte() || signature[3] != 0x04.toByte()) {
+                    destination.delete()
+                    throw IllegalArgumentException("The selected file is not a valid APK archive.")
+                }
+                pending.success(destination.absolutePath)
+            } catch (e: Exception) {
+                pending.error("APK_READ_FAILED", e.message, null)
+            }
+            return
+        }
         if (requestCode == REQ_PICK_DOWNLOAD_FOLDER) {
             val pending = pendingFolderPickResult
             pendingFolderPickResult = null
@@ -1104,6 +1155,18 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: Exception) {}
         if (::videoPreviewHandler.isInitialized) {
             videoPreviewHandler.dispose()
+        }
+    }
+}
+
+/** Removes the temporary updater APK only after Android confirms this app was replaced. */
+class UpdateInstalledReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val apk = File(context.getExternalFilesDir(null), "vyro_update.apk")
+        try {
+            if (apk.exists()) apk.delete()
+        } catch (_: Exception) {
         }
     }
 }
