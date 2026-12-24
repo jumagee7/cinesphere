@@ -1,0 +1,32 @@
+name: Windows Playback Smoke Test
+
+on:
+  push:
+    branches:
+      - test/windows-playback-smoke
+
+permissions:
+  contents: read
+
+jobs:
+  windows-playback:
+    name: Windows native playback (MP4 + HLS)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run native Windows playback tests
+        run: flutter test integration_test/windows_playback_test.dart -d windows --reporter expanded
