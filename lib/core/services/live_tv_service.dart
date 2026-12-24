@@ -280,7 +280,6 @@ class LiveTvService extends ChangeNotifier {
     final pendingHeaders = <String, String>{};
 
     void flush() {
-      if (pendingName == null) return;
       // The URL is the line after EXTINF; handled in the loop below — this
       // helper only resets per-entry state.
       pendingName = null;
