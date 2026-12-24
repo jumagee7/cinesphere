@@ -29,6 +29,19 @@ void main() {
   });
 
   group('detectDeviceForm', () {
+    test('Windows desktop defaults to the tablet layout', () {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = previousPlatform;
+      });
+
+      expect(
+        detectDeviceForm(const Size(1920, 1080), 1),
+        DeviceForm.tablet,
+      );
+    });
+
     test('a phone is a phone', () {
       expect(detectDeviceForm(const Size(360, 800), 3), DeviceForm.phone);
     });
