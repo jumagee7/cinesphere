@@ -15,6 +15,9 @@ class LiveChannel {
   final String sourceId;
   final String sourceName;
 
+  /// Per-channel HTTP headers supplied by an M3U playlist.
+  final Map<String, String> headers;
+
   const LiveChannel({
     required this.id,
     required this.name,
@@ -23,6 +26,7 @@ class LiveChannel {
     required this.groups,
     required this.sourceId,
     required this.sourceName,
+    this.headers = const {},
     this.logoUrl,
   });
 }
