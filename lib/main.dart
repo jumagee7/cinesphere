@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:video_player_media_kit/video_player_media_kit.dart';
 import 'app.dart';
 import 'core/services/device_form.dart';
 import 'core/services/settings_service.dart';
@@ -33,6 +34,11 @@ void main() async {
   // The fullscreen player opts into immersive mode only while it is active.
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   MediaKit.ensureInitialized();
+  // video_player has no built-in Windows implementation. Keep the same
+  // VideoPlayerController API and custom in-app controls by routing Windows
+  // playback through media_kit. Its FFmpeg backend also handles HLS and the
+  // authenticated loopback proxy used by our stream resolver.
+  VideoPlayerMediaKit.ensureInitialized(windows: true);
 
   // Google Cast discovery is independent of the authenticated Cinesphere LAN
   // handoff service initialized below.

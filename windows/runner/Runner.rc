@@ -89,11 +89,11 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "cinesphere" "\0"
+            VALUE "CompanyName", "Majuma Ink" "\0"
+            VALUE "FileDescription", "Vyro" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "cinesphere" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Majuma Ink. All rights reserved." "\0"
             VALUE "OriginalFilename", "cinesphere.exe" "\0"
             VALUE "ProductName", "cinesphere" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
