@@ -31,40 +31,17 @@ class _LiveTvGuideScreenState extends State<LiveTvGuideScreen> {
   }
 
   Future<void> _play(LiveChannel channel) async {
-    final settings = context.read<SettingsService>();
     final service = context.read<LiveTvService>();
     await service.recordRecent(channel);
     if (!mounted) return;
+    _pushPlayer(channel);
+  }
+
+  void _pushPlayer(LiveChannel channel) {
+    final service = context.read<LiveTvService>();
+    final settings = context.read<SettingsService>();
     final channels = service.channels;
     final index = channels.indexWhere((item) => item.id == channel.id);
-    void playAdjacent(int offset) {
-      final target = index + offset;
-      if (target < 0 || target >= channels.length) return;
-      Navigator.of(context).pop();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          Navigator.of(context).push(MaterialPageRoute<void>(
-            builder: (_) => VideoPlayerScreen.fromUrl(
-              url: channels[target].streamUrl,
-              title: channels[target].name,
-              headers: {
-                'User-Agent': 'Vyro/1.0',
-                ...channels[target].headers,
-              },
-              isLive: true,
-              onPlayNext: target < channels.length - 1 ? () => playAdjacentFromPlayer(target, 1, channels) : null,
-              onPlayPrevious: target > 0 ? () => playAdjacentFromPlayer(target, -1, channels) : null,
-              theme: CinePlayerTheme(
-                autoPlay: settings.autoPlay,
-                defaultSpeed: settings.playbackSpeed,
-                subtitlesOn: false,
-              ),
-            ),
-          ));
-        }
-      });
-    }
-
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => VideoPlayerScreen.fromUrl(
         url: channel.streamUrl,
@@ -72,9 +49,11 @@ class _LiveTvGuideScreenState extends State<LiveTvGuideScreen> {
         headers: {'User-Agent': 'Vyro/1.0', ...channel.headers},
         isLive: true,
         onPlayNext: index >= 0 && index < channels.length - 1
-            ? () => playAdjacent(1)
+            ? () => _switchChannel(channels[index + 1])
             : null,
-        onPlayPrevious: index > 0 ? () => playAdjacent(-1) : null,
+        onPlayPrevious: index > 0
+            ? () => _switchChannel(channels[index - 1])
+            : null,
         theme: CinePlayerTheme(
           autoPlay: settings.autoPlay,
           defaultSpeed: settings.playbackSpeed,
@@ -84,32 +63,11 @@ class _LiveTvGuideScreenState extends State<LiveTvGuideScreen> {
     ));
   }
 
-  void playAdjacentFromPlayer(
-      int index, int offset, List<LiveChannel> channels) {
-    final target = index + offset;
-    if (target < 0 || target >= channels.length) return;
-    final settings = context.read<SettingsService>();
-    final channel = channels[target];
-    context.read<LiveTvService>().recordRecent(channel);
-    Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
-      builder: (_) => VideoPlayerScreen.fromUrl(
-        url: channel.streamUrl,
-        title: channel.name,
-        headers: {'User-Agent': 'Vyro/1.0', ...channel.headers},
-        isLive: true,
-        onPlayNext: target < channels.length - 1
-            ? () => playAdjacentFromPlayer(target, 1, channels)
-            : null,
-        onPlayPrevious: target > 0
-            ? () => playAdjacentFromPlayer(target, -1, channels)
-            : null,
-        theme: CinePlayerTheme(
-          autoPlay: settings.autoPlay,
-          defaultSpeed: settings.playbackSpeed,
-          subtitlesOn: false,
-        ),
-      ),
-    ));
+  void _switchChannel(LiveChannel channel) {
+    Navigator.of(context).pop();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _play(channel);
+    });
   }
 
   @override
