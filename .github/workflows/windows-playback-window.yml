@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   playback:
-    name: Visible Windows playback (\${{ matrix.target }})
+    name: Visible Windows playback (${{ matrix.target }})
     runs-on: windows-latest
     timeout-minutes: 12
     strategy:
@@ -38,4 +38,4 @@ jobs:
         timeout-minutes: 7
         shell: pwsh
         run: |
-          flutter run -d windows -t tool/windows_playback_smoke.dart --dart-define=PLAYBACK_TARGET=\${{ matrix.target }} --verbose
+          flutter run -d windows -t tool/windows_playback_smoke.dart --dart-define=PLAYBACK_TARGET=${{ matrix.target }} --verbose
