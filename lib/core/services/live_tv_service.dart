@@ -80,6 +80,7 @@ class LiveTvService extends ChangeNotifier {
   List<LiveChannel> _channels = [];
   bool _initialized = false;
   bool _loading = false;
+  bool _refreshAgain = false;
   String? _error;
   DateTime? _loadedAt;
 
@@ -187,7 +188,10 @@ class LiveTvService extends ChangeNotifier {
   // ── Channel loading ──────────────────────────────────────────────────────
 
   Future<void> refresh() async {
-    if (_loading) return;
+    if (_loading) {
+      _refreshAgain = true;
+      return;
+    }
     _loading = true;
     _error = null;
     notifyListeners();
@@ -232,6 +236,10 @@ class LiveTvService extends ChangeNotifier {
     } finally {
       _loading = false;
       notifyListeners();
+      if (_refreshAgain) {
+        _refreshAgain = false;
+        unawaited(refresh());
+      }
     }
   }
 
@@ -380,9 +388,9 @@ class LiveTvService extends ChangeNotifier {
 
   static Map<String, String> _parseAttrs(String line) {
     final map = <String, String>{};
-    final re = RegExp(r'''([\w-]+)\s*=\s*"([^"]*)"''');
+    final re = RegExp(r'''([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))''');
     for (final m in re.allMatches(line)) {
-      map[m.group(1)!] = m.group(2)!;
+      map[m.group(1)!] = m.group(2) ?? m.group(3) ?? m.group(4) ?? '';
     }
     return map;
   }
