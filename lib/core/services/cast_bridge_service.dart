@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
+
+import 'diagnostic_service.dart';
 
 import 'platform_media_channel.dart';
 import 'bingeapi_resolver_service.dart';
@@ -35,31 +38,59 @@ class CastBridgeService {
 
   bool get isRunning => _server != null;
 
+  static const String _logTag = 'CastBridge';
+
+  void _logInfo(String message, [String? details]) =>
+      DiagnosticService.instance.info(_logTag, message, details);
+
+  void _logWarn(String message, [String? details]) =>
+      DiagnosticService.instance.warn(_logTag, message, details);
+
+  void _logError(String message, Object error, StackTrace stack) =>
+      DiagnosticService.instance.error(_logTag, message, error, stack);
+
+  String _resourceKind(String value) {
+    final uri = Uri.tryParse(value);
+    final path = (uri?.path ?? value).toLowerCase();
+    final extension = path.contains('.')
+        ? path.substring(path.lastIndexOf('.') + 1)
+        : 'extensionless';
+    return extension.length > 8 ? 'unknown' : extension;
+  }
+
   /// Starts a Cast session and waits until the receiver is actually connected.
   /// The plugin's startSessionWithDevice result only confirms that the request
   /// was accepted; loading media before ConnectionStateConnected is a race.
   Future<void> connectToDevice(GoogleCastDevice device) async {
-    final manager = GoogleCastSessionManager.instance;
-    var current = manager.currentSession;
-    if (current?.device?.friendlyName != device.friendlyName) {
-      if (current != null) {
-        await manager.endSessionAndStopCasting();
+    final stopwatch = Stopwatch()..start();
+    _logInfo('Connecting to Cast receiver.');
+    try {
+      final manager = GoogleCastSessionManager.instance;
+      var current = manager.currentSession;
+      if (current?.device?.friendlyName != device.friendlyName) {
+        if (current != null) {
+          await manager.endSessionAndStopCasting();
+        }
+        final started = await manager.startSessionWithDevice(device);
+        if (!started && manager.currentSession == null) {
+          throw StateError('Could not start the requested Cast session.');
+        }
       }
-      final started = await manager.startSessionWithDevice(device);
-      if (!started && manager.currentSession == null) {
-        throw StateError('Could not start a Cast session with ${device.friendlyName}.');
+      if (manager.hasConnectedSession &&
+          manager.currentSession?.device?.friendlyName == device.friendlyName) {
+        _logInfo('Cast receiver was already connected.');
+        return;
       }
+      await manager.currentSessionStream
+          .firstWhere((session) =>
+              session?.connectionState == GoogleCastConnectState.connected &&
+              session?.device?.friendlyName == device.friendlyName)
+          .timeout(const Duration(seconds: 25));
+      _logInfo('Cast receiver connected in ${stopwatch.elapsedMilliseconds}ms.');
+    } catch (error, stack) {
+      _logError('Cast receiver connection failed after ${stopwatch.elapsedMilliseconds}ms.', error, stack);
+      rethrow;
     }
-    if (manager.hasConnectedSession &&
-        manager.currentSession?.device?.friendlyName == device.friendlyName) {
-      return;
-    }
-    await manager.currentSessionStream
-        .firstWhere((session) =>
-            session?.connectionState ==
-                GoogleCastConnectState.connected &&
-            session?.device?.friendlyName == device.friendlyName)
-        .timeout(const Duration(seconds: 25));
   }
 
   Future<Uri> startStream({
@@ -71,21 +102,39 @@ class CastBridgeService {
     final parsed = Uri.tryParse(url);
     if (parsed == null ||
         (parsed.scheme != 'http' && parsed.scheme != 'https')) {
-      throw ArgumentError('The stream URL is not an HTTP or HTTPS address.');
+      final error = ArgumentError('The stream URL is not an HTTP or HTTPS address.');
+      _logError('Cast rejected an unsupported media URL scheme.', error, StackTrace.current);
+      throw error;
     }
-    await _start();
+    _logInfo('Preparing network media for Cast (resource type: ${_resourceKind(url)}).');
+    try {
+      await _start();
+    } catch (error, stack) {
+      _logError('Failed to prepare Cast network bridge.', error, stack);
+      rethrow;
+    }
     _sourceUrl = url;
     _headers = Map.unmodifiable(headers);
     _initialManifest = initialManifest;
     _obfHosts = List.unmodifiable(obfHosts);
     _localPath = null;
     _localRoot = null;
-    return _entryUri(_isHls(url, initialManifest)
-        ? 'application/vnd.apple.mpegurl'
-        : _mimeFor(url));
+    final hls = _isHls(url, initialManifest);
+    _logInfo('Cast media bridge ready (protocol: ${hls ? 'HLS' : 'progressive'}).');
+    return _entryUri(hls ? 'application/x-mpegURL' : _mimeFor(url));
   }
 
   Future<Uri> startLocalMedia(String path) async {
+    try {
+      return await _startLocalMedia(path);
+    } catch (error, stack) {
+      _logError('Local media Cast setup failed.', error, stack);
+      rethrow;
+    }
+  }
+
+  Future<Uri> _startLocalMedia(String path) async {
+    _logInfo('Preparing local media for Cast (type: ${_resourceKind(path)}).');
     final resolved = path.startsWith('file://')
         ? Uri.parse(path).toFilePath()
         : path;
@@ -93,13 +142,22 @@ class CastBridgeService {
         ? await PlatformMediaChannel.copyContentUriToCache(resolved)
         : resolved;
     if (materialized == null || materialized.isEmpty) {
+      final error = UnsupportedError('Could not materialize local media.');
+      _logError('Failed to prepare local media for Cast.', error, StackTrace.current);
       throw UnsupportedError('Cinesphere could not read this downloaded file for Cast.');
     }
     final file = File(materialized);
     if (!await file.exists()) {
+      final error = FileSystemException('Downloaded media file was not found.', resolved);
+      _logError('Local media file is missing for Cast.', error, StackTrace.current);
       throw FileSystemException('Downloaded media file was not found.', resolved);
     }
-    await _start();
+    try {
+      await _start();
+    } catch (error, stack) {
+      _logError('Failed to start Cast bridge for local media.', error, stack);
+      rethrow;
+    }
     _localPath = file.absolute.path;
     _localRoot = file.parent.absolute.path;
     _encryptedLocalTsPaths = file.path.toLowerCase().endsWith('.m3u8')
@@ -110,12 +168,14 @@ class CastBridgeService {
     _sourceUrl = null;
     _headers = const {};
     _initialManifest = null;
+    _logInfo('Cast local media bridge ready.');
     return _entryUri(file.path.toLowerCase().endsWith('.m3u8')
-        ? 'application/vnd.apple.mpegurl'
+        ? 'application/x-mpegURL'
         : _mimeFor(file.path));
   }
 
   Future<void> _start() async {
+    _logInfo('Starting local Cast media bridge.');
     await stop();
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
@@ -145,6 +205,8 @@ class CastBridgeService {
       if (address != null) break;
     }
     if (address == null) {
+      final error = StateError('No usable LAN IPv4 interface found.');
+      _logError('Cast bridge could not find a LAN interface.', error, StackTrace.current);
       throw StateError('Connect the phone and Chromecast to the same Wi-Fi network.');
     }
 
@@ -153,8 +215,18 @@ class CastBridgeService {
     _token = base64Url.encode(tokenBytes).replaceAll('=', '');
     _lanAddress = address;
     _client = http.Client();
-    _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
-    _server!.listen(_handle, onError: (_) {});
+    try {
+      _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    } catch (error, stack) {
+      _client?.close();
+      _client = null;
+      _logError('Could not bind the local Cast HTTP server.', error, stack);
+      rethrow;
+    }
+    _server!.listen(_handle, onError: (Object error, StackTrace stack) {
+      _logError('Cast bridge HTTP server listener failed.', error, stack);
+    });
+    _logInfo('Cast bridge listening on a local network interface.');
   }
 
   Uri _entryUri(String mime) {
@@ -187,14 +259,20 @@ class CastBridgeService {
   }
 
   Future<void> _handle(HttpRequest request) async {
+    final stopwatch = Stopwatch()..start();
+    final route = request.uri.pathSegments.length > 1
+        ? request.uri.pathSegments[1]
+        : 'invalid';
     try {
       final segments = request.uri.pathSegments;
       if (segments.length < 2 || segments.first != _token) {
+        _logWarn('Rejected Cast bridge request with invalid session token.');
         request.response.statusCode = HttpStatus.notFound;
         await request.response.close();
         return;
       }
       if (request.method != 'GET' && request.method != 'HEAD') {
+        _logWarn('Rejected unsupported Cast bridge method: ${request.method}.');
         request.response.statusCode = HttpStatus.methodNotAllowed;
         await request.response.close();
         return;
@@ -219,7 +297,7 @@ class CastBridgeService {
               isHead: isHead);
           return;
         }
-        await _serveUpstream(request, url, isHead: isHead);
+        await _serveUpstream(request, url, isHead: isHead, isRootStream: true);
         return;
       }
 
@@ -244,7 +322,8 @@ class CastBridgeService {
         request.response.statusCode = HttpStatus.notFound;
         await request.response.close();
       }
-    } catch (error) {
+    } catch (error, stack) {
+      _logError('Cast bridge request failed (route: $route, method: ${request.method}, elapsed: ${stopwatch.elapsedMilliseconds}ms).', error, stack);
       try {
         request.response.statusCode = HttpStatus.badGateway;
         request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
@@ -257,7 +336,10 @@ class CastBridgeService {
     HttpRequest request,
     String url, {
     required bool isHead,
+    bool isRootStream = false,
   }) async {
+    final stopwatch = Stopwatch()..start();
+    final resourceKind = _resourceKind(url);
     final client = _client;
     if (client == null) throw StateError('Cast bridge is not running.');
     final isObfuscatedManifest =
@@ -277,12 +359,30 @@ class CastBridgeService {
       upstream.headers[HttpHeaders.rangeHeader] = 'bytes=0-0';
     }
     upstream.headers.putIfAbsent(HttpHeaders.acceptHeader, () => '*/*');
-    final response = await client.send(upstream).timeout(
-          const Duration(seconds: 20),
-        );
+    _logInfo('Fetching Cast resource (type: $resourceKind, method: GET).');
+    late http.StreamedResponse response;
+    try {
+      response = await client.send(upstream).timeout(
+        const Duration(seconds: 20),
+      );
+    } catch (error, stack) {
+      _logError('Cast upstream request failed (type: $resourceKind, elapsed: ${stopwatch.elapsedMilliseconds}ms).', error, stack);
+      rethrow;
+    }
+    _logInfo('Cast upstream response received (type: $resourceKind, status: ${response.statusCode}, content-type: ${response.headers['content-type'] ?? 'unknown'}, elapsed: ${stopwatch.elapsedMilliseconds}ms).');
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _logWarn('Cast upstream returned HTTP ${response.statusCode} for resource type $resourceKind.');
+    }
     final contentType = response.headers['content-type'] ?? _mimeFor(url);
-    final isManifest = _isHls(url, null) ||
-        contentType.toLowerCase().contains('mpegurl');
+    // Only the entry URL may use the player's extensionless-HLS fallback.
+    // Child resources must be identified by their own playlist URL or MIME;
+    // otherwise extensionless keys and fMP4 (.m4s) segments get mistaken for
+    // playlists and rejected because their bytes do not begin with #EXTM3U.
+    final finalUrl = response.request?.url.toString() ?? url;
+    final isManifest = isManifestResource(url: url, contentType: contentType) ||
+        isManifestResource(url: finalUrl, contentType: contentType) ||
+        isObfuscatedManifest ||
+        (isRootStream && _isHls(url, null));
     if (isManifest && !isHead && response.statusCode >= 200 &&
         response.statusCode < 300) {
       final bytes = await response.stream.toBytes();
@@ -290,10 +390,12 @@ class CastBridgeService {
           ? BingeApiResolverService.decodeObfuscatedManifestBytes(bytes)
           : utf8.decode(bytes, allowMalformed: true);
       if (!body.trimLeft().startsWith('#EXTM3U')) {
+        _logError('Cast HLS playlist validation failed (type: $resourceKind, status: ${response.statusCode}, bytes: ${bytes.length}).', FormatException('Expected #EXTM3U at the start of the playlist.'), StackTrace.current);
         request.response.statusCode = HttpStatus.badGateway;
         await request.response.close();
         return;
       }
+      _logInfo('Rewriting Cast HLS playlist (bytes: ${bytes.length}).');
       await _serveManifest(
           request, body, response.request?.url ?? Uri.parse(url));
       return;
@@ -321,9 +423,11 @@ class CastBridgeService {
     request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
     if (!isHead) {
       await response.stream.pipe(request.response);
+      _logInfo('Cast resource delivered (type: $resourceKind, status: ${request.response.statusCode}, elapsed: ${stopwatch.elapsedMilliseconds}ms).');
     } else {
       await response.stream.listen((_) {}).cancel();
       await request.response.close();
+      _logInfo('Cast HEAD probe completed (type: $resourceKind, status: ${request.response.statusCode}).');
     }
   }
 
@@ -350,12 +454,13 @@ class CastBridgeService {
     final manifestBytes = utf8.encode(rewritten);
     request.response
       ..statusCode = HttpStatus.ok
-      ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+      ..headers.set(HttpHeaders.contentTypeHeader, 'application/x-mpegURL')
       ..headers.set(HttpHeaders.contentLengthHeader, '${manifestBytes.length}')
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
       ..headers.set('access-control-allow-origin', '*');
     if (!isHead) request.response.add(manifestBytes);
     await request.response.close();
+    _logInfo('Cast HLS playlist served (bytes: ${manifestBytes.length}, head: $isHead).');
   }
 
   Uri? _resolveMediaUri(String raw, Uri base) {
@@ -393,6 +498,7 @@ class CastBridgeService {
     }
     final file = File(normalized);
     if (!await file.exists()) {
+      _logWarn('Cast local media resource not found (type: ${_resourceKind(normalized)}).');
       request.response.statusCode = HttpStatus.notFound;
       await request.response.close();
       return;
@@ -401,7 +507,7 @@ class CastBridgeService {
       if (isHead) {
         request.response
           ..statusCode = HttpStatus.ok
-          ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+          ..headers.set(HttpHeaders.contentTypeHeader, 'application/x-mpegURL')
           ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
         await request.response.close();
         return;
@@ -422,7 +528,7 @@ class CastBridgeService {
       }).join('\n');
       request.response
         ..statusCode = HttpStatus.ok
-        ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+        ..headers.set(HttpHeaders.contentTypeHeader, 'application/x-mpegURL')
         ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
         ..write(rewritten);
       await request.response.close();
@@ -576,6 +682,22 @@ class CastBridgeService {
     if (value != null) target.response.headers.set(name, value);
   }
 
+  @visibleForTesting
+  static bool isManifestResource({
+    required String url,
+    String? contentType,
+  }) {
+    final mime = (contentType ?? '').split(';').first.trim().toLowerCase();
+    if (mime == 'application/vnd.apple.mpegurl' ||
+        mime == 'application/x-mpegurl' ||
+        mime == 'audio/mpegurl' ||
+        mime == 'audio/x-mpegurl') {
+      return true;
+    }
+    final path = (Uri.tryParse(url)?.path ?? url.split('?').first).toLowerCase();
+    return path.endsWith('.m3u8') || path.endsWith('.m3u');
+  }
+
   bool _isHls(String url, String? manifest) {
     if (manifest != null) return true;
     final lower = url.toLowerCase();
@@ -583,6 +705,7 @@ class CastBridgeService {
     if (path.endsWith('.mpd')) return false;
     const progressive = [
       '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.ts',
+      '.m4s', '.m4a', '.aac', '.key', '.bin', '.vtt', '.srt',
     ];
     if (progressive.any(lower.contains)) return false;
     // Cinesphere providers frequently expose HLS manifests at extensionless
@@ -593,7 +716,7 @@ class CastBridgeService {
 
   String _mimeFor(String path) {
     final lower = path.toLowerCase().split('?').first;
-    if (lower.endsWith('.m3u8')) return 'application/vnd.apple.mpegurl';
+    if (lower.endsWith('.m3u8')) return 'application/x-mpegURL';
     if (lower.endsWith('.mpd')) return 'application/dash+xml';
     if (lower.endsWith('.webm')) return 'video/webm';
     if (lower.endsWith('.mkv')) return 'video/x-matroska';
