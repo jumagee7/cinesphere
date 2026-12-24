@@ -64,28 +64,28 @@ class CastBridgeService {
   Future<void> connectToDevice(GoogleCastDevice device) async {
     final stopwatch = Stopwatch()..start();
     _logInfo('Connecting to Cast receiver.');
-    final manager = GoogleCastSessionManager.instance;
-    var current = manager.currentSession;
-    if (current?.device?.friendlyName != device.friendlyName) {
-      if (current != null) {
-        await manager.endSessionAndStopCasting();
-      }
-      final started = await manager.startSessionWithDevice(device);
-      if (!started && manager.currentSession == null) {
-        throw StateError('Could not start a Cast session with ${device.friendlyName}.');
-      }
-    }
-    if (manager.hasConnectedSession &&
-        manager.currentSession?.device?.friendlyName == device.friendlyName) {
-      return;
-    }
     try {
+      final manager = GoogleCastSessionManager.instance;
+      var current = manager.currentSession;
+      if (current?.device?.friendlyName != device.friendlyName) {
+        if (current != null) {
+          await manager.endSessionAndStopCasting();
+        }
+        final started = await manager.startSessionWithDevice(device);
+        if (!started && manager.currentSession == null) {
+          throw StateError('Could not start the requested Cast session.');
+        }
+      }
+      if (manager.hasConnectedSession &&
+          manager.currentSession?.device?.friendlyName == device.friendlyName) {
+        _logInfo('Cast receiver was already connected.');
+        return;
+      }
       await manager.currentSessionStream
-        .firstWhere((session) =>
-            session?.connectionState ==
-                GoogleCastConnectState.connected &&
-            session?.device?.friendlyName == device.friendlyName)
-        .timeout(const Duration(seconds: 25));
+          .firstWhere((session) =>
+              session?.connectionState == GoogleCastConnectState.connected &&
+              session?.device?.friendlyName == device.friendlyName)
+          .timeout(const Duration(seconds: 25));
       _logInfo('Cast receiver connected in ${stopwatch.elapsedMilliseconds}ms.');
     } catch (error, stack) {
       _logError('Cast receiver connection failed after ${stopwatch.elapsedMilliseconds}ms.', error, stack);
@@ -102,7 +102,9 @@ class CastBridgeService {
     final parsed = Uri.tryParse(url);
     if (parsed == null ||
         (parsed.scheme != 'http' && parsed.scheme != 'https')) {
-      throw ArgumentError('The stream URL is not an HTTP or HTTPS address.');
+      final error = ArgumentError('The stream URL is not an HTTP or HTTPS address.');
+      _logError('Cast rejected an unsupported media URL scheme.', error, StackTrace.current);
+      throw error;
     }
     _logInfo('Preparing network media for Cast (resource type: ${_resourceKind(url)}).');
     try {
@@ -123,6 +125,15 @@ class CastBridgeService {
   }
 
   Future<Uri> startLocalMedia(String path) async {
+    try {
+      return await _startLocalMedia(path);
+    } catch (error, stack) {
+      _logError('Local media Cast setup failed.', error, stack);
+      rethrow;
+    }
+  }
+
+  Future<Uri> _startLocalMedia(String path) async {
     _logInfo('Preparing local media for Cast (type: ${_resourceKind(path)}).');
     final resolved = path.startsWith('file://')
         ? Uri.parse(path).toFilePath()
