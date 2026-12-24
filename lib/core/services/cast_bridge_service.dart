@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 
@@ -81,7 +82,7 @@ class CastBridgeService {
     _localPath = null;
     _localRoot = null;
     return _entryUri(_isHls(url, initialManifest)
-        ? 'application/vnd.apple.mpegurl'
+        ? 'application/x-mpegURL'
         : _mimeFor(url));
   }
 
@@ -111,7 +112,7 @@ class CastBridgeService {
     _headers = const {};
     _initialManifest = null;
     return _entryUri(file.path.toLowerCase().endsWith('.m3u8')
-        ? 'application/vnd.apple.mpegurl'
+        ? 'application/x-mpegURL'
         : _mimeFor(file.path));
   }
 
@@ -219,7 +220,7 @@ class CastBridgeService {
               isHead: isHead);
           return;
         }
-        await _serveUpstream(request, url, isHead: isHead);
+        await _serveUpstream(request, url, isHead: isHead, isRootStream: true);
         return;
       }
 
@@ -257,6 +258,7 @@ class CastBridgeService {
     HttpRequest request,
     String url, {
     required bool isHead,
+    bool isRootStream = false,
   }) async {
     final client = _client;
     if (client == null) throw StateError('Cast bridge is not running.');
@@ -281,8 +283,14 @@ class CastBridgeService {
           const Duration(seconds: 20),
         );
     final contentType = response.headers['content-type'] ?? _mimeFor(url);
-    final isManifest = _isHls(url, null) ||
-        contentType.toLowerCase().contains('mpegurl');
+    // Only the entry URL may use the player's extensionless-HLS fallback.
+    // Child resources must be identified by their own playlist URL or MIME;
+    // otherwise extensionless keys and fMP4 (.m4s) segments get mistaken for
+    // playlists and rejected because their bytes do not begin with #EXTM3U.
+    final finalUrl = response.request?.url.toString() ?? url;
+    final isManifest = isManifestResource(url: url, contentType: contentType) ||
+        isManifestResource(url: finalUrl, contentType: contentType) ||
+        (isRootStream && _isHls(url, null));
     if (isManifest && !isHead && response.statusCode >= 200 &&
         response.statusCode < 300) {
       final bytes = await response.stream.toBytes();
@@ -350,7 +358,7 @@ class CastBridgeService {
     final manifestBytes = utf8.encode(rewritten);
     request.response
       ..statusCode = HttpStatus.ok
-      ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+      ..headers.set(HttpHeaders.contentTypeHeader, 'application/x-mpegURL')
       ..headers.set(HttpHeaders.contentLengthHeader, '${manifestBytes.length}')
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
       ..headers.set('access-control-allow-origin', '*');
@@ -401,7 +409,7 @@ class CastBridgeService {
       if (isHead) {
         request.response
           ..statusCode = HttpStatus.ok
-          ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+          ..headers.set(HttpHeaders.contentTypeHeader, 'application/x-mpegURL')
           ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
         await request.response.close();
         return;
@@ -422,7 +430,7 @@ class CastBridgeService {
       }).join('\n');
       request.response
         ..statusCode = HttpStatus.ok
-        ..headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+        ..headers.set(HttpHeaders.contentTypeHeader, 'application/x-mpegURL')
         ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
         ..write(rewritten);
       await request.response.close();
@@ -576,6 +584,21 @@ class CastBridgeService {
     if (value != null) target.response.headers.set(name, value);
   }
 
+  @visibleForTesting
+  static bool isManifestResource({
+    required String url,
+    String? contentType,
+  }) {
+    final mime = (contentType ?? '').split(';').first.trim().toLowerCase();
+    if (mime == 'application/vnd.apple.mpegurl' ||
+        mime == 'application/x-mpegurl' ||
+        mime == 'audio/mpegurl') {
+      return true;
+    }
+    final path = (Uri.tryParse(url)?.path ?? url.split('?').first).toLowerCase();
+    return path.endsWith('.m3u8') || path.endsWith('.m3u');
+  }
+
   bool _isHls(String url, String? manifest) {
     if (manifest != null) return true;
     final lower = url.toLowerCase();
@@ -583,6 +606,7 @@ class CastBridgeService {
     if (path.endsWith('.mpd')) return false;
     const progressive = [
       '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.ts',
+      '.m4s', '.m4a', '.aac', '.key', '.bin', '.vtt', '.srt',
     ];
     if (progressive.any(lower.contains)) return false;
     // Cinesphere providers frequently expose HLS manifests at extensionless
@@ -593,7 +617,7 @@ class CastBridgeService {
 
   String _mimeFor(String path) {
     final lower = path.toLowerCase().split('?').first;
-    if (lower.endsWith('.m3u8')) return 'application/vnd.apple.mpegurl';
+    if (lower.endsWith('.m3u8')) return 'application/x-mpegURL';
     if (lower.endsWith('.mpd')) return 'application/dash+xml';
     if (lower.endsWith('.webm')) return 'video/webm';
     if (lower.endsWith('.mkv')) return 'video/x-matroska';
