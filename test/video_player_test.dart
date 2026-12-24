@@ -351,7 +351,9 @@ void main() {
       expect(platform.selectedVideoTracks.last?.id, '0_1');
       expect(platform.createdOptions, hasLength(1));
 
-      await tester.tap(find.text('720p'));
+      // The player indicator reports the fake decoder's actual 1080p output,
+      // not the requested 720p quality preset.
+      await tester.tap(find.text('1080p'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       final fullHdOption = find.text('1080p Full HD');
