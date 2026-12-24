@@ -53,6 +53,24 @@ https://a.example.com/2.m3u8
       expect(r.guideUrl, isNull);
     });
 
+    test('preserves per-channel VLC and Kodi request headers', () {
+      const body = '''#EXTM3U
+#EXTINF:-1 tvg-id="secure",Secure channel
+#EXTVLCOPT:http-user-agent=Custom Player
+#EXTVLCOPT:http-referrer=https://provider.example/
+#EXTVLCOPT:http-cookie=session=abc
+#EXTINF:-1,Second channel
+#KODIPROP:inputstream.adaptive.stream_headers=User-Agent=Kodi Player|Referer=https://other.example/
+https://stream.example.com/secure.m3u8
+''';
+      final parsed = LiveTvService.parseM3u(body, source);
+      expect(parsed.channels, hasLength(1));
+      expect(parsed.channels.single.headers, {
+        'User-Agent': 'Kodi Player',
+        'Referer': 'https://other.example/',
+      });
+    });
+
     test('skips EXTINF without a following URL and VLC opts', () {
       const body = '''#EXTM3U
 #EXTINF:-1 tvg-id="a",No URL
@@ -63,6 +81,15 @@ https://b.example.com/x.m3u8
       final r = LiveTvService.parseM3u(body, source);
       expect(r.channels, hasLength(1));
       expect(r.channels.single.name, 'Has URL');
+    });
+  });
+
+  group('isHlsUrl', () {
+    test('recognizes case-insensitive HLS paths with query parameters', () {
+      expect(LiveTvService.isHlsUrl('https://cdn.example/Live.M3U8?token=x'), isTrue);
+      expect(LiveTvService.isHlsUrl('https://cdn.example/live?format=hls',
+          contentType: 'application/vnd.apple.mpegurl'), isTrue);
+      expect(LiveTvService.isHlsUrl('https://cdn.example/movie.mp4'), isFalse);
     });
   });
 
