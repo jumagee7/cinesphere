@@ -1,0 +1,41 @@
+name: Windows playback window smoke
+
+on:
+  push:
+    branches:
+      - test/windows-playback-window-harness
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  playback:
+    name: Visible Windows playback (\${{ matrix.target }})
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [mp4, hls]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Provide a build-only TMDB config
+        shell: pwsh
+        run: |
+          $configDir = Join-Path $PWD 'lib/core/config'
+          New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+          Set-Content -Path (Join-Path $configDir 'tmdb_key.local.dart') -Value "const String tmdbApiKey = '';"
+      - name: Run playback in a real Windows app window
+        timeout-minutes: 7
+        shell: pwsh
+        run: |
+          flutter run -d windows -t tool/windows_playback_smoke.dart --dart-define=PLAYBACK_TARGET=\${{ matrix.target }} --verbose
