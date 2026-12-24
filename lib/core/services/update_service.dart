@@ -177,6 +177,35 @@ class UpdateService {
     }
   }
 
+  /// Finds the newest installable release for another device's ABI list.
+  /// Used by the phone-to-TV updater so the phone never sends its own ABI split.
+  static Future<AppUpdate?> latestForAbis(
+    List<String> targetAbis, {
+    required String currentVersion,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    if (targetAbis.isEmpty) {
+      throw StateError('The TV did not report a supported APK architecture.');
+    }
+    final release = await _latestRelease(timeout, targetAbis);
+    if (release == null) {
+      throw StateError('No compatible TV APK was found in the latest GitHub releases.');
+    }
+    if (!isNewer(release.$1, currentVersion)) return null;
+    return AppUpdate(
+      version: release.$1,
+      currentVersion: currentVersion,
+      notes: release.$2,
+      url: release.$3,
+    );
+  }
+
+  static Future<String> currentVersion() async {
+    final value = await _currentVersion();
+    if (value == null) throw StateError('Could not read the installed app version.');
+    return value;
+  }
+
   static Future<String?> _currentVersion() async {
     try {
       final info = await PackageInfo.fromPlatform();
