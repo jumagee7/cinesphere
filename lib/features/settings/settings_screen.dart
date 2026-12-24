@@ -507,62 +507,188 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // ─── Same-Wi-Fi playback handoff ──────────────────────────────────────────
 
+  Future<void> _connectPhoneToTv(BuildContext context) async {
+    final address = TextEditingController();
+    final pin = TextEditingController();
+    var connecting = false;
+    String? error;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (ctx, refresh) => AlertDialog(
+          backgroundColor: AppColors.surfaceContainerHigh,
+          title: const Text('Connect to your TV'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('On your TV, open Settings → Play on TV → Pair this TV with a phone. Enter the TV IP and the six-digit PIN shown there.'),
+              const SizedBox(height: 14),
+              TextField(
+                controller: address,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'TV IP address', hintText: '192.168.1.20'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: pin,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                decoration: const InputDecoration(labelText: 'Pairing PIN'),
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 8),
+                Text(error!, style: const TextStyle(color: AppColors.error)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: connecting ? null : () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: connecting ? null : () async {
+                refresh(() { connecting = true; error = null; });
+                try {
+                  final paired = await LanPlaybackService.instance.pairWithReceiver(
+                    address: address.text,
+                    pin: pin.text,
+                    deviceName: Platform.localHostname,
+                  );
+                  if (!paired) throw StateError('Pairing failed. Check the TV IP and that the PIN has not expired.');
+                  if (dialogContext.mounted) Navigator.pop(dialogContext);
+                  if (mounted) setState(() {});
+                } catch (e) {
+                  refresh(() { connecting = false; error = e.toString(); });
+                }
+              },
+              child: connecting
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Connect'),
+            ),
+          ],
+        ),
+      ),
+    );
+    address.dispose();
+    pin.dispose();
+  }
+
+  Future<void> _sendApkUpdateToTv(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    String? path;
+    try {
+      path = await UpdateService.pickApk();
+      if (path == null || !context.mounted) return;
+      messenger.showSnackBar(const SnackBar(content: Text('Sending APK to TV over Wi-Fi…')));
+      final sent = await LanPlaybackService.instance.sendApkUpdate(path);
+      if (!context.mounted) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(
+        content: Text(sent
+            ? 'APK sent. Confirm installation on your TV.'
+            : 'The TV did not accept the APK. Check that Cinesphere is open on the TV.'),
+      ));
+    } catch (e) {
+      if (!context.mounted) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(content: Text('Could not send update: $e')));
+    } finally {
+      if (path != null) {
+        try { await File(path).delete(); } catch (_) {}
+      }
+    }
+  }
+
   Widget _buildLanPlaybackSection(BuildContext context) {
     final lan = LanPlaybackService.instance;
+    final isTvLayout = nativeTvDetected || context.watch<SettingsService>().useTvLayout;
     return _Section(
       title: 'Play on TV',
       icon: Icons.cast_rounded,
       children: [
-        _SettingsTile(
-          icon: Icons.cast_connected_rounded,
-          title: 'Pair this TV with a phone',
-          subtitle: lan.isPaired
-              ? 'Paired with ${lan.pairedDeviceName ?? 'a phone'} · pairing is saved'
-              : 'Show a one-time PIN for your phone on the same Wi-Fi',
-          trailing: const Icon(Icons.chevron_right_rounded,
-              color: AppColors.onSurfaceVariant),
-          onTap: () async {
-            final pin = lan.createPairingPin();
-            final interfaces = await NetworkInterface.list(
-              type: InternetAddressType.IPv4,
-              includeLoopback: false,
-            );
-            final addresses = interfaces.expand((i) => i.addresses)
-                .where((a) => !a.isLoopback).map((a) => a.address).toSet().toList();
-            if (!context.mounted) return;
-            showDialog<void>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                backgroundColor: AppColors.surfaceContainerHigh,
-                title: const Text('Pair phone with this TV'),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Connect both devices to the same Wi-Fi network.'),
-                    const SizedBox(height: 14),
-                    const Text('TV IP address'),
-                    const SizedBox(height: 4),
-                    SelectableText(
-                      addresses.isEmpty ? 'No Wi-Fi IP found' : addresses.join('\n'),
-                      style: const TextStyle(color: AppColors.secondary, fontSize: 18, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text('One-time pairing PIN'),
-                    const SizedBox(height: 4),
-                    SelectableText(pin, style: const TextStyle(color: Colors.white, fontSize: 32, letterSpacing: 8, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    const Text('PIN expires in 5 minutes. Pairing is saved on the phone until it is unpaired.'),
+        if (isTvLayout)
+          _SettingsTile(
+            icon: Icons.cast_connected_rounded,
+            title: 'Pair this TV with a phone',
+            subtitle: lan.isPaired
+                ? 'Paired with ${lan.pairedDeviceName ?? 'a phone'} · pairing is saved'
+                : 'Show a one-time PIN for your phone on the same Wi-Fi',
+            trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.onSurfaceVariant),
+            onTap: () async {
+              final pin = lan.createPairingPin();
+              final interfaces = await NetworkInterface.list(
+                type: InternetAddressType.IPv4,
+                includeLoopback: false,
+              );
+              final addresses = interfaces.expand((i) => i.addresses)
+                  .where((a) => !a.isLoopback).map((a) => a.address).toSet().toList();
+              if (!context.mounted) return;
+              showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  backgroundColor: AppColors.surfaceContainerHigh,
+                  title: const Text('Pair phone with this TV'),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Connect both devices to the same Wi-Fi network.'),
+                      const SizedBox(height: 14),
+                      const Text('TV IP address'),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        addresses.isEmpty ? 'No Wi-Fi IP found' : addresses.join('\n'),
+                        style: const TextStyle(color: AppColors.secondary, fontSize: 18, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text('One-time pairing PIN'),
+                      const SizedBox(height: 4),
+                      SelectableText(pin, style: const TextStyle(color: Colors.white, fontSize: 32, letterSpacing: 8, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 8),
+                      const Text('PIN expires in 5 minutes. Pairing is saved on the phone until it is unpaired.'),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
                   ],
                 ),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
-                ],
-              ),
-            );
-          },
-        ),
-        if (lan.lastError != null)
+              );
+            },
+          )
+        else if (!lan.isPaired)
+          _SettingsTile(
+            icon: Icons.devices_rounded,
+            title: 'Connect to your TV',
+            subtitle: 'Pair with a TV on the same Wi-Fi to send updates and play to it',
+            trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.onSurfaceVariant),
+            onTap: () => _connectPhoneToTv(context),
+          )
+        else ...[
+          _SettingsTile(
+            icon: Icons.cast_connected_rounded,
+            title: 'Connected to ${lan.pairedDeviceName ?? 'TV'}',
+            subtitle: 'Same-Wi-Fi connection is saved',
+            trailing: const Icon(Icons.check_circle_rounded, color: Colors.green),
+          ),
+          _SettingsTile(
+            icon: Icons.system_update_alt_rounded,
+            title: 'Send app update to TV',
+            subtitle: 'Choose the armeabi-v7a APK for this 32-bit TV and transfer it over Wi-Fi',
+            trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.onSurfaceVariant),
+            onTap: () => _sendApkUpdateToTv(context),
+          ),
+          _SettingsTile(
+            icon: Icons.link_off_rounded,
+            title: 'Disconnect from TV',
+            subtitle: 'Remove the saved pairing on this phone',
+            onTap: () async {
+              await lan.unpair();
+              if (mounted) setState(() {});
+            },
+          ),
+        ],
+        if (isTvLayout && lan.lastError != null)
           _SettingsTile(
             icon: Icons.warning_amber_rounded,
             title: 'TV receiver unavailable',

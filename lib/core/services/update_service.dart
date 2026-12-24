@@ -165,6 +165,15 @@ class UpdateService {
     } catch (_) {}
   }
 
+  /// Opens Android's document picker and returns a temporary local APK path.
+  /// Returns null when the user cancels.
+  static Future<String?> pickApk() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      throw UnsupportedError('Selecting an APK is only supported on Android.');
+    }
+    return _installChannel.invokeMethod<String>('pickApk');
+  }
+
   /// Launches the system APK installer for the file at [apkPath].
   /// Requires the install-unknown-sources permission on Android 8+;
   /// check [hasInstallPermission] first.

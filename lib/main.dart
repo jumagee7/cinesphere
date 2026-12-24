@@ -23,6 +23,7 @@ import 'core/services/stream_resolver_service.dart';
 import 'core/services/live_tv_service.dart';
 import 'core/services/diagnostic_service.dart';
 import 'core/providers/movie_provider.dart';
+import 'shared/widgets/update_dialog.dart';
 
 /// Root navigator key — required by [StreamResolverService] to insert
 /// the hidden InAppWebView overlay without a BuildContext.
@@ -140,6 +141,16 @@ void main() async {
   // its own provider configuration and stream credentials.
   final lanPlayback = LanPlaybackService.instance;
   await lanPlayback.initialize();
+  lanPlayback.onUpdateReceived = (apkPath, fileName) async {
+    final navContext = _navigatorKey.currentContext;
+    if (navContext == null) return;
+    await showLanUpdateInstallDialog(
+      navContext,
+      apkPath: apkPath,
+      fileName: fileName,
+    );
+  };
+
   lanPlayback.onPlayCommand = (payload) async {
     final rawMovie = payload['movie'];
     if (rawMovie is! Map) return false;

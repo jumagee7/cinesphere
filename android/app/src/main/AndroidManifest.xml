@@ -140,6 +140,15 @@
                 tools:node="remove" />
         </provider>
 
+        <!-- Delete the temporary updater APK only after Android confirms replacement. -->
+        <receiver
+            android:name=".UpdateInstalledReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+
         <!-- ── APK update installer ──────────────────────────────────────────
              FileProvider exposes the downloaded APK to the system package
              installer without needing WRITE_EXTERNAL_STORAGE on API 29+.

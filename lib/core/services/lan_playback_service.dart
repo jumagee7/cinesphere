@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:path_provider/path_provider.dart';
 
 /// Same-Wi-Fi playback handoff transport.
 ///
@@ -35,6 +36,9 @@ class LanPlaybackService extends ChangeNotifier {
   /// Set by the app shell. The callback must validate the payload and route
   /// the supplied title/episode to the normal stream resolver.
   Future<bool> Function(Map<String, dynamic> command)? onPlayCommand;
+
+  /// Called on the TV after a complete, validated APK has arrived over Wi-Fi.
+  Future<void> Function(String apkPath, String fileName)? onUpdateReceived;
 
   bool get isReceiverRunning => _server != null;
   bool get isPaired => _token != null && _pairedDeviceAddress != null;
@@ -175,6 +179,46 @@ class LanPlaybackService extends ChangeNotifier {
     }
   }
 
+  /// Sends an APK from this paired phone to the TV over the existing LAN link.
+  /// The TV stores it in the same app-private external directory used by the
+  /// normal updater, then hands it to the existing Android package installer.
+  Future<bool> sendApkUpdate(String apkPath) async {
+    final host = _pairedDeviceAddress;
+    final token = _token;
+    if (host == null || token == null) {
+      throw StateError('Pair this phone with your TV first.');
+    }
+    final file = File(apkPath);
+    if (!await file.exists() || !apkPath.toLowerCase().endsWith('.apk')) {
+      throw ArgumentError('Select a valid APK file.');
+    }
+    final length = await file.length();
+    if (length < 4 || length > 1024 * 1024 * 1024) {
+      throw ArgumentError('The APK file is empty or exceeds the 1 GB transfer limit.');
+    }
+
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8)
+      ..idleTimeout = const Duration(minutes: 3);
+    try {
+      final request = await client.postUrl(Uri(
+        scheme: 'http', host: host, port: _port, path: '/update',
+      ));
+      request.headers
+        ..contentType = ContentType('application', 'vnd.android.package-archive')
+        ..contentLength = length
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set('X-File-Name', Uri.encodeComponent(file.uri.pathSegments.last));
+      await request.addStream(file.openRead());
+      final response = await request.close().timeout(const Duration(minutes: 12));
+      final body = jsonDecode(await response.transform(utf8.decoder).join())
+          as Map<String, dynamic>;
+      return response.statusCode == HttpStatus.accepted && body['accepted'] == true;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<void> unpair() async {
     _token = null;
     _pairedDeviceAddress = null;
@@ -206,6 +250,69 @@ class LanPlaybackService extends ChangeNotifier {
       if (request.method != 'POST') {
         request.response.statusCode = HttpStatus.methodNotAllowed;
         request.response.write(jsonEncode({'error': 'method_not_allowed'}));
+        return;
+      }
+      if (request.uri.path == '/update') {
+        final supplied = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
+        if (_token == null || supplied != 'Bearer $_token') {
+          request.response.statusCode = HttpStatus.unauthorized;
+          request.response.write(jsonEncode({'error': 'unauthorized'}));
+          return;
+        }
+        final callback = onUpdateReceived;
+        if (callback == null) {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          request.response.write(jsonEncode({'error': 'tv_update_handler_not_ready'}));
+          return;
+        }
+        const maxBytes = 1024 * 1024 * 1024;
+        if (request.contentLength <= 0 || request.contentLength > maxBytes) {
+          request.response.statusCode = HttpStatus.badRequest;
+          request.response.write(jsonEncode({'error': 'invalid_apk_size'}));
+          return;
+        }
+        final directory = await getExternalStorageDirectory() ??
+            await getApplicationCacheDirectory();
+        await directory.create(recursive: true);
+        final file = File('${directory.path}/vyro_update.apk');
+        if (await file.exists()) await file.delete();
+        final sink = file.openWrite();
+        var received = 0;
+        final header = <int>[];
+        try {
+          await for (final chunk in request) {
+            received += chunk.length;
+            if (received > maxBytes || received > request.contentLength) {
+              throw const FormatException('APK transfer exceeded the declared size.');
+            }
+            if (header.length < 4) {
+              header.addAll(chunk.take(4 - header.length));
+            }
+            sink.add(chunk);
+          }
+          await sink.flush();
+          await sink.close();
+          if (received != request.contentLength ||
+              header.length < 4 ||
+              header[0] != 0x50 || header[1] != 0x4b ||
+              header[2] != 0x03 || header[3] != 0x04) {
+            throw const FormatException('The received file is not a complete APK archive.');
+          }
+          final rawName = request.headers.value('X-File-Name') ?? 'update.apk';
+          final fileName = Uri.decodeComponent(rawName)
+              .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')
+              .trim();
+          unawaited(callback(
+            file.path,
+            fileName.toLowerCase().endsWith('.apk') ? fileName : 'update.apk',
+          ).catchError((Object _) {}));
+          request.response.statusCode = HttpStatus.accepted;
+          request.response.write(jsonEncode({'accepted': true, 'bytes': received}));
+        } catch (_) {
+          await sink.close();
+          if (await file.exists()) await file.delete();
+          rethrow;
+        }
         return;
       }
       final payload = jsonDecode(await utf8.decoder.bind(request).join())

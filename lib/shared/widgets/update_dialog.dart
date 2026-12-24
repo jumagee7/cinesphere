@@ -20,6 +20,118 @@ Future<void> showAppUpdateDialog(BuildContext context, AppUpdate update) {
   );
 }
 
+/// Prompts the TV to install an APK delivered by its paired phone.
+/// Installation still goes through the same UpdateService/Android installer
+/// used by the normal GitHub updater.
+Future<void> showLanUpdateInstallDialog(
+  BuildContext context, {
+  required String apkPath,
+  required String fileName,
+}) {
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _LanUpdateInstallDialog(
+      apkPath: apkPath,
+      fileName: fileName,
+    ),
+  );
+}
+
+class _LanUpdateInstallDialog extends StatefulWidget {
+  const _LanUpdateInstallDialog({required this.apkPath, required this.fileName});
+  final String apkPath;
+  final String fileName;
+
+  @override
+  State<_LanUpdateInstallDialog> createState() => _LanUpdateInstallDialogState();
+}
+
+class _LanUpdateInstallDialogState extends State<_LanUpdateInstallDialog> {
+  bool _permissionNeeded = false;
+  bool _installing = false;
+  String? _error;
+
+  Future<void> _install() async {
+    setState(() {
+      _installing = true;
+      _error = null;
+    });
+    try {
+      if (!await UpdateService.hasInstallPermission()) {
+        if (!mounted) return;
+        setState(() {
+          _installing = false;
+          _permissionNeeded = true;
+        });
+        await UpdateService.openInstallPermissionSettings();
+        _waitForPermission();
+        return;
+      }
+      await UpdateService.installApk(widget.apkPath);
+      if (mounted) Navigator.of(context).pop();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _error = error.toString();
+      });
+    }
+  }
+
+  void _waitForPermission() {
+    Future<void>.delayed(const Duration(milliseconds: 800), () async {
+      if (!mounted || !_permissionNeeded) return;
+      if (await UpdateService.hasInstallPermission()) {
+        setState(() => _permissionNeeded = false);
+        await _install();
+      } else {
+        _waitForPermission();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surfaceContainerHigh,
+      title: const Text('Update received from phone'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.fileName),
+          const SizedBox(height: 10),
+          Text(_permissionNeeded
+              ? 'Allow Vyro to install unknown apps. Installation will continue when you return.'
+              : 'The APK was transferred over your Wi-Fi network and is ready to install.'),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(_error!, style: const TextStyle(color: AppColors.error)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _installing ? null : () => Navigator.of(context).pop(),
+          child: const Text('Later'),
+        ),
+        FilledButton.icon(
+          onPressed: _installing ? null : _install,
+          icon: _installing
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.install_mobile_rounded),
+          label: Text(_permissionNeeded ? 'Open Settings' : 'Install update'),
+          style: FilledButton.styleFrom(
+            backgroundColor: AppColors.secondary,
+            foregroundColor: Colors.white,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 // ─── States ───────────────────────────────────────────────────────────────────
 
 enum _UpdateState {
