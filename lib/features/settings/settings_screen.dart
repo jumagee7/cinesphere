@@ -957,7 +957,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildTvAppUpdateTile() {
     final lan = LanPlaybackService.instance;
-    final isTv = context.select((SettingsService s) => s.useTvLayout);
+    final isTv = deviceFormOf(context).isTv;
     return AnimatedBuilder(
       animation: lan,
       builder: (context, _) {
