@@ -2,6 +2,27 @@ import 'package:cinesphere/core/services/cast_bridge_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  group('Cast bridge route decoding', () {
+    test('decodes unpadded Base64URL resource paths', () {
+      const original = 'https://cdn.example/live/segment.ts?token=secret';
+      final encoded = base64Url.encode(utf8.encode(original)).replaceAll('=', '');
+      expect(CastBridgeService.decodeRouteSegment(encoded), original);
+    });
+
+    test('decodes padded Base64URL resource paths', () {
+      const original = '/storage/emulated/0/Movies/video.mp4';
+      final encoded = base64Url.encode(utf8.encode(original));
+      expect(CastBridgeService.decodeRouteSegment(encoded), original);
+    });
+
+    test('rejects malformed Base64URL resource paths', () {
+      expect(
+        () => CastBridgeService.decodeRouteSegment('not valid***'),
+        throwsFormatException,
+      );
+    });
+  });
+
   group('Cast media response validation', () {
     test('rejects HTML pages returned in place of media', () {
       expect(CastBridgeService.isHtmlMediaResponse('text/html'), isTrue);
