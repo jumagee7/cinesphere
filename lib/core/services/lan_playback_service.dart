@@ -296,8 +296,13 @@ class LanPlaybackService extends ChangeNotifier {
           final fileName = Uri.decodeComponent(rawName)
               .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')
               .trim();
-          await onUpdateReceived?.call(file.path,
-              fileName.toLowerCase().endsWith('.apk') ? fileName : 'update.apk');
+          final callback = onUpdateReceived;
+          if (callback != null) {
+            unawaited(callback(
+              file.path,
+              fileName.toLowerCase().endsWith('.apk') ? fileName : 'update.apk',
+            ).catchError((Object _) {}));
+          }
           request.response.statusCode = HttpStatus.accepted;
           request.response.write(jsonEncode({'accepted': true, 'bytes': received}));
         } catch (_) {
