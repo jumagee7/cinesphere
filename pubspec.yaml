@@ -42,7 +42,7 @@ dependencies:
   chewie: ^1.8.5
   # CinMax engine: libmpv / FFmpeg for custom HTTP headers and advanced decoding
   media_kit: ^1.1.10+1
-  media_kit_video: ^1.2.4
+  media_kit_video: ^2.0.1
   media_kit_libs_video: ^1.0.4
 
   # Subtitle parsing & rendering (SRT / VTT / ASS) — CinMax technique
