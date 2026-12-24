@@ -638,7 +638,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const Text('TV IP address'),
                       const SizedBox(height: 4),
                       SelectableText(
-                        addresses.isEmpty ? 'No Wi-Fi IP found' : addresses.join('\\n'),
+                        addresses.isEmpty ? 'No Wi-Fi IP found' : addresses.join('\n'),
                         style: const TextStyle(color: AppColors.secondary, fontSize: 18, fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 16),
