@@ -253,7 +253,7 @@ class LanPlaybackService extends ChangeNotifier {
       await request.addStream(() async* {
         await for (final chunk in file.openRead()) {
           sent += chunk.length;
-          onProgress?.call(sent.clamp(0, length), length);
+          onProgress?.call(sent.clamp(0, length).toInt(), length);
           yield chunk;
         }
       }());
