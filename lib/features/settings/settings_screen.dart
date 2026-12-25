@@ -302,7 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _DropdownTile<VideoQuality>(
           icon: Icons.hd_rounded,
           title: 'Streaming Quality',
-          subtitle: 'Affects data usage',
+          subtitle: 'Preferred resolution; player reports actual playback',
           value: s.streamQuality,
           items: videoQualityChoices
               .map((q) => DropdownMenuItem(value: q, child: Text(q.label)))
