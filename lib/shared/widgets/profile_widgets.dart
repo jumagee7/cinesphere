@@ -266,6 +266,7 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
                 height: keyboardOpen
                     ? (MediaQuery.sizeOf(ctx).height * 0.64)
                         .clamp(250.0, 360.0)
+                        .toDouble()
                     : null,
                 child: keyboardOpen
                     ? Stack(
