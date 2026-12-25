@@ -7257,48 +7257,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     FocusNode currentNode,
     KeyEvent event,
   ) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-      return KeyEventResult.ignored;
-    }
-
-    if (!identical(FocusManager.instance.primaryFocus, currentNode)) {
-      return KeyEventResult.ignored;
-    }
-
-    final direction = event.logicalKey;
-    if (direction != LogicalKeyboardKey.arrowUp &&
-        direction != LogicalKeyboardKey.arrowDown) {
-      return KeyEventResult.ignored;
-    }
-
     final episodes = _visibleEpisodes();
     final currentIndex =
         episodes?.indexWhere((item) => item.episodeNumber == episode.episodeNumber) ?? -1;
-    if (episodes == null || currentIndex < 0) return KeyEventResult.ignored;
+    if (episodes == null) return KeyEventResult.ignored;
 
-    if (direction == LogicalKeyboardKey.arrowUp && currentIndex == 0) {
-      // The list's first row exits upward to its own header, never to an
-      // unrelated control behind the panel.
-      _episodesCloseFocusNode.requestFocus();
-      return KeyEventResult.handled;
-    }
-
-    final nextIndex = direction == LogicalKeyboardKey.arrowUp
-        ? currentIndex - 1
-        : currentIndex + 1;
-    if (nextIndex >= episodes.length) {
-      // At the final row, let the list scope hand focus back to its parent.
-      return KeyEventResult.ignored;
-    }
-
-    final targetEpisode = episodes[nextIndex];
-    final targetNode = _episodeCardFocusNodes[targetEpisode.episodeNumber];
-    if (targetNode?.context != null) {
-      targetNode!.requestFocus();
-    } else {
-      unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
-    }
-    return KeyEventResult.handled;
+    return TvVerticalFocusTraversal.handle(
+      currentNode: currentNode,
+      event: event,
+      itemIndex: currentIndex,
+      itemCount: episodes.length,
+      onTopBoundary: _episodesCloseFocusNode.requestFocus,
+      onMove: (nextIndex) {
+        final targetEpisode = episodes[nextIndex];
+        final targetNode = _episodeCardFocusNodes[targetEpisode.episodeNumber];
+        if (targetNode?.context != null) {
+          targetNode!.requestFocus();
+        } else {
+          unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
+        }
+      },
+    );
   }
 
   Future<void> _focusEpisodeAtIndex(
