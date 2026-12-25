@@ -91,6 +91,7 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^4.0.0
   video_player_platform_interface: ^6.9.0  # fake player host in widget tests
+  wakelock_plus_platform_interface: ^1.7.0  # fake wakelock host in widget tests
 
 flutter:
   uses-material-design: true
