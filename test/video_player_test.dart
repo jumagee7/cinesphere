@@ -359,6 +359,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       final fullHdOption = find.text('1080p Full HD');
       await tester.tap(fullHdOption);
+      // The quality sheet's async callback disposes the old controller before
+      // creating its replacement. Give that platform lifecycle a real async
+      // turn, then pump the replacement initialization frames.
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
       await settle(tester);
 
       expect(platform.selectedVideoTracks, isEmpty);
@@ -382,11 +388,13 @@ void main() {
     await settle(tester);
 
     await tester.tap(find.text('1080p'));
-    await tester.pumpAndSettle();
+    // The player has periodic UI updates, so pump a bounded interval rather
+    // than waiting for the entire widget tree to become idle.
+    await settle(tester);
     expect(find.text('Video Quality'), findsOneWidget);
 
     await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await settle(tester);
 
     expect(find.byType(VideoPlayerScreen), findsOneWidget);
     expect(find.text('Video Quality'), findsNothing);
