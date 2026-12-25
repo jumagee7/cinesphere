@@ -488,7 +488,14 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
   void _onFocusManagerChanged() {
     final focus = FocusManager.instance.primaryFocus;
     if (_focusNeedsRecovery(focus)) {
-      final scope = focus is FocusScopeNode ? focus : _lastFocusedScope;
+      // The root scope is the framework's fallback when a focused widget is
+      // detached. It is not the page scope we want to restore into: prefer
+      // the last live page scope remembered before the focused child vanished.
+      final rootScope = FocusManager.instance.rootScope;
+      final scope = focus is FocusScopeNode &&
+              !identical(focus, rootScope)
+          ? focus
+          : _lastFocusedScope;
       _scheduleFocusRestore(scope);
       return;
     }
