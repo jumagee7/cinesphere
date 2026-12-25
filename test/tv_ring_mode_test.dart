@@ -19,7 +19,7 @@ void main() {
   });
 
   Future<FocusNode> pumpCard(WidgetTester tester,
-      {double width = 300, double height = 90, double scale = 1.05}) async {
+      {double width = 300, double height = 90, double scale = 1.05, bool showFocusRing = true}) async {
     final node = FocusNode();
     addTearDown(node.dispose);
     await tester.pumpWidget(MaterialApp(
@@ -28,6 +28,7 @@ void main() {
           child: TvFocusable(
             focusNode: node,
             scale: scale,
+            showFocusRing: showFocusRing,
             onSelect: () {},
             child: SizedBox(width: width, height: height),
           ),
@@ -71,7 +72,7 @@ void main() {
       (tester) async {
     FocusManager.instance.highlightStrategy =
         FocusHighlightStrategy.alwaysTraditional;
-    final node = await pumpCard(tester, scale: 1.04);
+    final node = await pumpCard(tester, scale: 1.04, showFocusRing: false);
 
     node.requestFocus();
     await tester.pumpAndSettle();
