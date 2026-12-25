@@ -190,7 +190,6 @@ void main() {
   });
 
   testWidgets(
-      'focus returns to a remaining item when the focused row is removed',  testWidgets(
       'focus returns to a remaining item when the focused row is removed',
       (tester) async {
     await pumpHome(tester);
