@@ -57,10 +57,13 @@ void main() {
   }
 
 
-  testWidgets('pinned chrome can remain traversable after page scroll', (tester) async {
+  testWidgets('pinned chrome can remain traversable after page scroll',
+      (tester) async {
     final controller = ScrollController();
+    final beforeNode = FocusNode(debugLabel: 'Before search');
     final searchNode = FocusNode(debugLabel: 'Explore search');
     addTearDown(controller.dispose);
+    addTearDown(beforeNode.dispose);
     addTearDown(searchNode.dispose);
 
     await tester.pumpWidget(MaterialApp(
@@ -69,6 +72,11 @@ void main() {
           controller: controller,
           child: Column(
             children: [
+              TvFocusable(
+                focusNode: beforeNode,
+                semanticLabel: 'Before search',
+                child: const SizedBox(width: 240, height: 44),
+              ),
               SizedBox(
                 height: 76,
                 child: TvChrome(
@@ -91,7 +99,12 @@ void main() {
     controller.jumpTo(20);
     await tester.pumpAndSettle();
 
-    expect(searchNode.skipTraversal, isFalse,
+    beforeNode.requestFocus();
+    await tester.pumpAndSettle();
+    await beforeNode.nextFocus();
+    await tester.pumpAndSettle();
+
+    expect(searchNode.hasPrimaryFocus, isTrue,
         reason: 'a pinned search field must remain reachable after scrolling');
   });
 
