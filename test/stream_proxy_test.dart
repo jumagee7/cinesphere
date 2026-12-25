@@ -24,6 +24,12 @@ const _masterWithTargetTie = '#EXTM3U\n'
     '#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720\n'
     '720p.m3u8\n';
 
+const _masterAboveTarget = '#EXTM3U\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=2560x1440\n'
+    '1440p.m3u8\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n'
+    '1080p.m3u8\n';
+
 void main() {
   setUp(() {
     StreamProxyService.instance.setQualityTarget(VideoQuality.auto);
@@ -157,6 +163,33 @@ void main() {
       );
       final body = await http.read(Uri.parse(proxyUrl));
       expect(body, contains('RESOLUTION=1280x720'));
+      expect(body, isNot(contains('RESOLUTION=2560x1440')));
+    } finally {
+      proxy.setQualityTarget(VideoQuality.auto);
+      await proxy.stop();
+      await upstream.close(force: true);
+    }
+  });
+
+  test('fixed quality chooses the closest available rendition above target',
+      () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    upstream.listen((req) async {
+      req.response.headers.contentType =
+          ContentType.parse('application/vnd.apple.mpegurl');
+      req.response.write(_masterAboveTarget);
+      await req.response.close();
+    });
+
+    final proxy = StreamProxyService.instance;
+    try {
+      proxy.setQualityTarget(VideoQuality.hd720);
+      final proxyUrl = await proxy.start(
+        'http://127.0.0.1:${upstream.port}/master.m3u8',
+        const {},
+      );
+      final body = await http.read(Uri.parse(proxyUrl));
+      expect(body, contains('RESOLUTION=1920x1080'));
       expect(body, isNot(contains('RESOLUTION=2560x1440')));
     } finally {
       proxy.setQualityTarget(VideoQuality.auto);

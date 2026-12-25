@@ -1395,14 +1395,18 @@ class StreamProxyService {
 
       int heightOf(_VariantEntry variant) =>
           variant.height > 0 ? variant.height : 720;
-      final underTarget = variants
-          .where((variant) => heightOf(variant) <= targetHeight)
-          .toList();
-      final candidates =
-          (underTarget.isNotEmpty ? underTarget : variants).toList();
-      candidates.sort((a, b) {
-        final byHeight = heightOf(b).compareTo(heightOf(a));
-        if (byHeight != 0) return byHeight;
+      // A fixed preference is a target, not a minimum or a promise. Choose
+      // the available rendition with the smallest resolution distance so a
+      // missing 720p rung can fall back either up or down (e.g. 1080p when it
+      // is closer than the next lower option). On an exact tie prefer the
+      // lower resolution to reduce bandwidth and startup risk.
+      variants.sort((a, b) {
+        final distanceA = (heightOf(a) - targetHeight).abs();
+        final distanceB = (heightOf(b) - targetHeight).abs();
+        final byDistance = distanceA.compareTo(distanceB);
+        if (byDistance != 0) return byDistance;
+        final byLowerHeight = heightOf(a).compareTo(heightOf(b));
+        if (byLowerHeight != 0) return byLowerHeight;
         return b.bandwidth.compareTo(a.bandwidth);
       });
       variants
