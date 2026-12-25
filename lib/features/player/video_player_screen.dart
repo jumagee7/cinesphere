@@ -410,6 +410,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   final ScrollController _episodesScrollController = ScrollController();
   final FocusNode _episodesCloseFocusNode =
       FocusNode(debugLabel: 'CinePlayerEpisodesClose');
+  final FocusScopeNode _episodesListFocusScope = FocusScopeNode(
+    debugLabel: 'CinePlayerEpisodesList',
+    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+  );
   final Map<int, FocusNode> _episodeCardFocusNodes = {};
   List<EpisodeItem>? _seasonEpisodes;
   Future<List<EpisodeItem>>? _seasonEpisodesFuture;
@@ -5092,11 +5096,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
-                    if (_activeSubtitles.length > 1) {
-                      _showSubtitleSheet();
-                    } else {
-                      _toggleSubtitles();
-                    }
+                    _showSubtitleSheet();
                   },
                 ),
                 ListTile(
@@ -5826,6 +5826,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _nextUpFocusNode.dispose();
     _skipIntroFocusNode.dispose();
     _episodesCloseFocusNode.dispose();
+    _episodesListFocusScope.dispose();
     _episodesScrollController.dispose();
     for (final node in _episodeCardFocusNodes.values) {
       node.dispose();
@@ -6943,25 +6944,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 const SizedBox(width: 6),
               ],
               if (_theme.showSubtitleButton && !tiny)
-                GestureDetector(
-                  onLongPress:
-                      _activeSubtitles.length > 1 ? _showSubtitleSheet : null,
-                  child: _CircleIconButton(
-                    icon: _subtitlesOn
-                        ? Icons.closed_caption_rounded
-                        : Icons.closed_caption_off_rounded,
-                    size: _theme.iconSize - 6,
-                    color: _subtitlesOn ? _theme.accent : _theme.iconColor,
-                    semanticLabel:
-                        _subtitlesOn ? 'Subtitles on' : 'Subtitles off',
-                    onTap: () {
-                      if (_activeSubtitles.length > 1 && !_subtitlesOn) {
-                        _showSubtitleSheet();
-                      } else {
-                        _toggleSubtitles();
-                      }
-                    },
-                  ),
+                _CircleIconButton(
+                  icon: _subtitlesOn
+                      ? Icons.closed_caption_rounded
+                      : Icons.closed_caption_off_rounded,
+                  size: _theme.iconSize - 6,
+                  color: _subtitlesOn ? _theme.accent : _theme.iconColor,
+                  semanticLabel: _subtitlesOn ? 'Subtitles on' : 'Subtitles off',
+                  onTap: _toggleSubtitles,
                 ),
               if (_theme.showFitButton && !compact) ...[
                 const SizedBox(width: 6),
@@ -7127,8 +7117,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                     color: Colors.white.withValues(alpha: 0.08),
                                   ),
                                   Expanded(
-                                    child: _buildEpisodesPanelBody(
-                                        _visibleEpisodes()),
+                                    child: FocusScope(
+                      node: _episodesListFocusScope,
+                      child: _buildEpisodesPanelBody(_visibleEpisodes()),
+                    ),
                                   ),
                                 ],
                               ),
@@ -7260,6 +7252,67 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
+  KeyEventResult _handleEpisodeCardKey(
+    EpisodeItem episode,
+    FocusNode currentNode,
+    KeyEvent event,
+  ) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+
+    final direction = event.logicalKey;
+    if (direction != LogicalKeyboardKey.arrowUp &&
+        direction != LogicalKeyboardKey.arrowDown) {
+      return KeyEventResult.ignored;
+    }
+
+    final episodes = _visibleEpisodes();
+    final currentIndex =
+        episodes?.indexWhere((item) => item.episodeNumber == episode.episodeNumber) ?? -1;
+    if (episodes == null || currentIndex < 0) return KeyEventResult.ignored;
+
+    if (direction == LogicalKeyboardKey.arrowUp && currentIndex == 0) {
+      // The list's first row exits upward to its own header, never to an
+      // unrelated control behind the panel.
+      _episodesCloseFocusNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+
+    final nextIndex = direction == LogicalKeyboardKey.arrowUp
+        ? currentIndex - 1
+        : currentIndex + 1;
+    if (nextIndex >= episodes.length) {
+      // At the final row, let the list scope hand focus back to its parent.
+      return KeyEventResult.ignored;
+    }
+
+    unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _focusEpisodeAtIndex(
+    List<EpisodeItem> episodes,
+    int index,
+  ) async {
+    if (!_showEpisodesPanel || !_episodesScrollController.hasClients) return;
+    final position = _episodesScrollController.position;
+    final targetOffset = (index * _episodeItemExtent)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    await _episodesScrollController.animateTo(
+      targetOffset,
+      duration: const Duration(milliseconds: 150),
+      curve: Curves.easeOutCubic,
+    );
+    if (!mounted || !_showEpisodesPanel || index >= episodes.length) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showEpisodesPanel) return;
+      _episodeCardFocusNodes[episodes[index].episodeNumber]?.requestFocus();
+    });
+  }
+
   Widget _buildEpisodeCard(EpisodeItem ep) {
     final isCurrent = ep.episodeNumber == _episodeNumber;
     final isCam = _episodeCamFlags[ep.episodeNumber] == true;
@@ -7277,6 +7330,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       semanticLabel: 'Episode ${ep.episodeNumber}'
           '${isCam ? ', camera recording' : ''}: $title',
       onSelect: () => _selectEpisodeFromPanel(ep),
+      onKeyEvent: (focusNode, event) => _handleEpisodeCardKey(ep, focusNode, event),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _selectEpisodeFromPanel(ep),
