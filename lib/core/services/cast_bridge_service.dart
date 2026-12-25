@@ -35,6 +35,10 @@ class CastBridgeService {
   Map<String, String> _headers = const {};
   String? _initialManifest;
   List<String> _obfHosts = const [];
+  // Hosts explicitly referenced by media URIs in the active HLS playlists.
+  // Some providers serve manifests and segments from different CDN hosts and
+  // require the same authorization/cookie headers on both.
+  final Set<String> _manifestResourceHosts = <String>{};
 
   bool get isRunning => _server != null;
 
@@ -304,6 +308,7 @@ class CastBridgeService {
     _headers = const {};
     _initialManifest = null;
     _obfHosts = const [];
+    _manifestResourceHosts.clear();
   }
 
   /// Decode URL-safe route segments generated without Base64 padding.
@@ -400,10 +405,11 @@ class CastBridgeService {
   /// referenced by an HLS playlist.
   Map<String, String> _headersForResource(Uri target) {
     final source = Uri.tryParse(_sourceUrl ?? '');
-    if (source == null ||
-        (source.scheme == target.scheme &&
-            source.host == target.host &&
-            source.port == target.port)) {
+    if (source == null || shouldForwardSensitiveHeaders(
+      source: source,
+      target: target,
+      manifestHosts: _manifestResourceHosts,
+    )) {
       return Map<String, String>.from(_headers);
     }
     const sensitive = {
@@ -566,12 +572,14 @@ class CastBridgeService {
           final value = match.group(1)!;
           final resolved = _resolveMediaUri(value, base);
           if (resolved == null) return match.group(0)!;
+          _manifestResourceHosts.add(resolved.host.toLowerCase());
           _logInfo('Rewriting HLS media URI (${_safeUriSummary(resolved.toString())}).');
           return 'URI="${_urlRoute(resolved)}"';
         });
       }
       final resolved = _resolveMediaUri(line, base);
       if (resolved == null) return raw;
+      _manifestResourceHosts.add(resolved.host.toLowerCase());
       _logInfo('Rewriting HLS playlist entry (${_safeUriSummary(resolved.toString())}).');
       return _urlRoute(resolved);
     }).join('\n');
@@ -810,6 +818,21 @@ class CastBridgeService {
   /// True only when an HLS URI attribute points to a resource the media
   /// pipeline must fetch. Session-data URIs are metadata and may be ordinary
   /// web pages; proxying them as media caused Cast to request HTML documents.
+  /// Sensitive provider headers may cross origins only when the HLS playlist
+  /// explicitly references that host as a media resource. This supports
+  /// multi-CDN HLS while avoiding leaking credentials to arbitrary hosts.
+  @visibleForTesting
+  static bool shouldForwardSensitiveHeaders({
+    required Uri source,
+    required Uri target,
+    required Set<String> manifestHosts,
+  }) {
+    final sameOrigin = source.scheme == target.scheme &&
+        source.host.toLowerCase() == target.host.toLowerCase() &&
+        source.port == target.port;
+    return sameOrigin || manifestHosts.contains(target.host.toLowerCase());
+  }
+
   @visibleForTesting
   static bool shouldRewriteHlsUriAttribute(String line) {
     const mediaUriTags = {
