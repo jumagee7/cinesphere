@@ -1475,21 +1475,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
   }
 
-  /// Actual decoded output size when the platform reports it. Before the
-  /// decoder publishes dimensions, a manually chosen in-player resolution is
-  /// only a target; Settings preferences are never reported as actual output.
+  /// Actual decoded output size only. A requested/manual resolution is a
+  /// target, not proof of the rendition currently being decoded.
   int get _reportedVideoHeight {
     final controller = _controller;
-    final actual = controller != null && controller.value.isInitialized
-        ? controller.value.size.height.round()
-        : 0;
-    if (actual > 0) return actual;
-    return _manualResolutionHeight ?? 0;
+    if (controller == null || !controller.value.isInitialized) return 0;
+    final actual = controller.value.size.height.round();
+    return actual > 0 ? actual : 0;
   }
 
   String get _qualityPillLabel {
     final height = _reportedVideoHeight;
     if (height > 0) return '${height}p';
+    // Never present a requested target as the actual decoded resolution.
+    if (_manualResolutionHeight case final target?) return '${target}p target';
     // Native HLS Auto may change renditions without the proxy's served rung
     // tracking those changes. Do not present that rung as the actual output.
     if (_quality == VideoQuality.auto) return 'Auto';
