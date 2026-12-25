@@ -340,8 +340,14 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
                               },
                               onSubmit: () =>
                                   Navigator.pop(ctx, controller.text),
-                              onDismiss: () =>
-                                  setDialogState(() => keyboardOpen = false),
+                              onDismiss: () {
+                                setDialogState(() => keyboardOpen = false);
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  if (fieldFocusNode.context != null) {
+                                    fieldFocusNode.requestFocus();
+                                  }
+                                });
+                              },
                             ),
                           ),
                         ],
