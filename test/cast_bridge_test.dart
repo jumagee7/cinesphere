@@ -53,6 +53,42 @@ void main() {
     });
   });
 
+
+  group('Cast provider header routing', () {
+    test('keeps credentials on the manifest origin', () {
+      expect(
+        CastBridgeService.shouldForwardSensitiveHeaders(
+          source: Uri.parse('https://origin.example/master.m3u8'),
+          target: Uri.parse('https://origin.example/segment.ts'),
+          manifestHosts: <String>{},
+        ),
+        isTrue,
+      );
+    });
+
+    test('forwards credentials to hosts explicitly referenced by HLS', () {
+      expect(
+        CastBridgeService.shouldForwardSensitiveHeaders(
+          source: Uri.parse('https://origin.example/master.m3u8'),
+          target: Uri.parse('https://cdn.example/segment.ts'),
+          manifestHosts: <String>{'cdn.example'},
+        ),
+        isTrue,
+      );
+    });
+
+    test('does not forward credentials to unreferenced third-party hosts', () {
+      expect(
+        CastBridgeService.shouldForwardSensitiveHeaders(
+          source: Uri.parse('https://origin.example/master.m3u8'),
+          target: Uri.parse('https://tracker.example/pixel'),
+          manifestHosts: <String>{'cdn.example'},
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('Cast media response validation', () {
     test('rejects HTML pages returned in place of media', () {
       expect(CastBridgeService.isHtmlMediaResponse('text/html'), isTrue);
