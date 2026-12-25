@@ -1185,6 +1185,8 @@ class _SearchResultCard extends StatelessWidget {
       onSelect: open,
       semanticLabel: movie.title,
       focusNode: focusNode,
+      scale: 1.04,
+      showFocusRing: false,
       child: Container(
         decoration: BoxDecoration(
           color: AppColors.surfaceContainerLow,
