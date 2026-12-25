@@ -576,27 +576,119 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _sendApkUpdateToTv(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
-    String? path;
-    try {
-      path = await UpdateService.pickApk();
-      if (path == null || !context.mounted) return;
-      messenger.showSnackBar(const SnackBar(content: Text('Sending APK to TV over Wi-Fi…')));
-      final sent = await LanPlaybackService.instance.sendApkUpdate(path);
-      if (!context.mounted) return;
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(SnackBar(
-        content: Text(sent
-            ? 'APK sent. Confirm installation on your TV.'
-            : 'The TV did not accept the APK. Check that Cinesphere is open on the TV.'),
+    final path = await UpdateService.pickApk();
+    if (path == null || !context.mounted) return;
+
+    var sentBytes = 0;
+    var totalBytes = 0;
+    var completed = false;
+    bool? accepted;
+    String? failure;
+    StateSetter? updateDialog;
+
+    final result = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          updateDialog = setDialogState;
+          if (!completed && totalBytes == 0) {
+            Future.microtask(() async {
+              try {
+                final result = await LanPlaybackService.instance.sendApkUpdate(
+                  path,
+                  onProgress: (sent, total) {
+                    updateDialog?.call(() {
+                      sentBytes = sent;
+                      totalBytes = total;
+                    });
+                  },
+                );
+                updateDialog?.call(() {
+                  accepted = result;
+                  completed = true;
+                });
+              } catch (error) {
+                updateDialog?.call(() {
+                  failure = error.toString();
+                  completed = true;
+                });
+              }
+            });
+          }
+
+          final progress = totalBytes > 0
+              ? (sentBytes / totalBytes).clamp(0.0, 1.0)
+              : null;
+          String formatBytes(int bytes) {
+            if (bytes >= 1024 * 1024 * 1024) {
+              return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+            }
+            if (bytes >= 1024 * 1024) {
+              return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+            }
+            return '${(bytes / 1024).toStringAsFixed(0)} KB';
+          }
+
+          return AlertDialog(
+            backgroundColor: AppColors.surfaceContainerHigh,
+            title: Text(completed
+                ? (failure != null
+                    ? 'Transfer failed'
+                    : accepted == true
+                        ? 'APK sent'
+                        : 'TV did not accept APK')
+                : 'Sending update to TV'),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  LinearProgressIndicator(value: completed ? (accepted == true ? 1 : 0) : progress),
+                  const SizedBox(height: 12),
+                  if (totalBytes > 0)
+                    Text('${(progress! * 100).toStringAsFixed(0)}% · ${formatBytes(sentBytes)} of ${formatBytes(totalBytes)}'),
+                  if (totalBytes == 0 && !completed)
+                    const Text('Checking the TV connection…'),
+                  if (failure != null) ...[
+                    const SizedBox(height: 8),
+                    Text(failure!, style: const TextStyle(color: AppColors.error)),
+                    const SizedBox(height: 6),
+                    const Text('The selected APK has been kept on this phone.'),
+                  ],
+                  if (completed && accepted == true)
+                    const Text('The TV has received the APK. Confirm installation on the TV.'),
+                  if (completed && failure == null && accepted != true)
+                    const Text('The TV did not accept the APK. The selected file has been kept.'),
+                ],
+              ),
+            ),
+            actions: [
+              if (completed)
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Close'),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+
+    await result;
+    if (!context.mounted) return;
+    if (accepted == true) {
+      try {
+        await File(path).delete();
+      } catch (_) {}
+      messenger.showSnackBar(const SnackBar(
+        content: Text('APK sent. Confirm installation on your TV.'),
       ));
-    } catch (e) {
-      if (!context.mounted) return;
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(SnackBar(content: Text('Could not send update: $e')));
-    } finally {
-      if (path != null) {
-        try { await File(path).delete(); } catch (_) {}
-      }
+    } else {
+      messenger.showSnackBar(SnackBar(
+        content: Text(failure ?? 'The TV did not accept the APK. The selected file was kept; select it again to retry.'),
+      ));
     }
   }
 
