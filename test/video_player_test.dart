@@ -313,7 +313,8 @@ void main() {
     });
   });
 
-  testWidgets('HLS resolution changes reload the proxy at the selected rendition',
+  testWidgets(
+      'HLS resolution changes reload the proxy at the selected rendition',
       (tester) async {
     await asAndroid(() async {
       platform.videoTrackSupportAvailable = true;
@@ -394,7 +395,9 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   });
 
-  testWidgets('Auto HLS through proxy uses the proxy quality ladder', (tester) async {
+  testWidgets(
+      'Auto HLS through proxy uses the proxy quality ladder',
+      (tester) async {
     await asAndroid(() async {
       platform.videoTrackSupportAvailable = true;
       platform.videoTracks = const [
