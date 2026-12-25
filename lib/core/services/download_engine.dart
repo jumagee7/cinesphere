@@ -621,17 +621,26 @@ class DownloadEngine {
 
         final pct = (completedSegments / totalSegments).clamp(0.0, 1.0);
         final pctInt = (pct * 100).round();
-        final estimatedTotalBytes =
-            pct > 0 ? (downloadedBytes / pct).round() : downloadedBytes;
+        // Segment count is not a reliable proxy for bytes: HLS segments can
+        // vary substantially in size. Only report a total when every segment
+        // supplied an exact byte-range length; otherwise show bytes received
+        // so far and let the completed file size become authoritative.
+        final hasExactSegmentSizes =
+            jobs.every((job) => job.expectedBytes != null);
+        final exactTotalBytes = hasExactSegmentSizes
+            ? jobs.fold<int>(0, (sum, job) => sum + job.expectedBytes!)
+            : 0;
+        final reportedTotalBytes =
+            exactTotalBytes > 0 ? exactTotalBytes : 0;
         final speedStr = _formatSpeed(speedBytesPerSec);
         final sizeStr =
-            _formatTransferSize(downloadedBytes, estimatedTotalBytes);
+            _formatTransferSize(downloadedBytes, reportedTotalBytes);
 
         onProgress(DownloadProgressUpdate(
           id: id,
           progress: pct,
           receivedBytes: downloadedBytes,
-          totalBytes: estimatedTotalBytes,
+          totalBytes: reportedTotalBytes,
           speedBytesPerSec: speedBytesPerSec,
           speedFormatted: speedStr,
           sizeFormatted: sizeStr,
