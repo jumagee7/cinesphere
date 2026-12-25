@@ -180,6 +180,19 @@ void main() {
       const MethodChannel('github.com/aaassseee/screen_brightness'),
       (call) async => 0.5,
     );
+    // The player enables wakelock while playback is active. Widget tests do
+    // not register native plugins, so provide the Pigeon reply explicitly.
+    messenger.setMockDecodedMessageHandler<Object?>(
+      const BasicMessageChannel<Object?>(
+        'dev.flutter.pigeon.wakelock_plus_platform_interface.WakelockPlusApi.toggle',
+        StandardMessageCodec(),
+      ),
+      (message) async => <Object?>[null],
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+      (call) async => null,
+    );
   });
 
   /// Initialization resolves across several microtasks/frames.
