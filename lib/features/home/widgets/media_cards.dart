@@ -54,6 +54,9 @@ class PosterCard extends StatelessWidget {
 
     final select = onTap ?? open;
     return TvFocusable(
+      // Poster and continue-watching cards already have a clear focus ring.
+      // Keep their layout bounds stable; only the ring changes on focus.
+      scale: 1.0,
       onSelect: select,
       semanticLabel: movie.title,
       borderRadius: radius,
@@ -242,6 +245,9 @@ class LandscapeCard extends StatelessWidget {
               episode: show.episode,
             );
     return TvFocusable(
+      // Poster and continue-watching cards already have a clear focus ring.
+      // Keep their layout bounds stable; only the ring changes on focus.
+      scale: 1.0,
       onSelect: select,
       semanticLabel: show.title,
       borderRadius: radius,
@@ -421,6 +427,9 @@ class LandscapeCardFromMovie extends StatelessWidget {
           }
         };
     return TvFocusable(
+      // Poster and continue-watching cards already have a clear focus ring.
+      // Keep their layout bounds stable; only the ring changes on focus.
+      scale: 1.0,
       onSelect: select,
       semanticLabel: movie.title,
       borderRadius: radius,
