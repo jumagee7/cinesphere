@@ -56,6 +56,45 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+
+  testWidgets('pinned chrome can remain traversable after page scroll', (tester) async {
+    final controller = ScrollController();
+    final searchNode = FocusNode(debugLabel: 'Explore search');
+    addTearDown(controller.dispose);
+    addTearDown(searchNode.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          controller: controller,
+          child: Column(
+            children: [
+              SizedBox(
+                height: 76,
+                child: TvChrome(
+                  excludeWhenScrolled: false,
+                  child: TvFocusable(
+                    focusNode: searchNode,
+                    semanticLabel: 'Search',
+                    child: const SizedBox(width: 240, height: 44),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 900),
+            ],
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    controller.jumpTo(20);
+    await tester.pumpAndSettle();
+
+    expect(searchNode.skipTraversal, isFalse,
+        reason: 'a pinned search field must remain reachable after scrolling');
+  });
+
   testWidgets(
       'focus returns to a remaining item when the focused row is removed',
       (tester) async {
