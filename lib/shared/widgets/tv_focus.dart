@@ -234,8 +234,12 @@ class _TvFocusableState extends State<TvFocusable>
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     final custom = widget.onKeyEvent?.call(node, event);
     if (custom != null && custom != KeyEventResult.ignored) return custom;
-    // Custom directional controls still receive repeats above. Activation
-    // itself is edge-triggered so holding OK cannot trigger an action repeatedly.
+    // Custom directional controls still receive repeats above. Consume
+    // repeated activation keys without firing again, so neither this wrapper
+    // nor an ancestor ActivateIntent can repeat an action while OK is held.
+    if (event is KeyRepeatEvent && _activateKeys.contains(event.logicalKey)) {
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (!_activateKeys.contains(event.logicalKey)) {
       return KeyEventResult.ignored;
