@@ -786,7 +786,7 @@ class MediaDeliveryService extends ChangeNotifier {
     // export requests remain supported when the preference is off.
     exportAfterDownload = exportAfterDownload || _settings.autoExportDownloads;
     final isTv = season != null || episode != null;
-    final sizeMb = _estimatedSizeMb(
+    final sizeMb = estimateSizeMb(
       effectiveQuality,
       isTv: isTv,
       duration: duration,
