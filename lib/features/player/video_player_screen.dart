@@ -1480,7 +1480,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   int get _reportedVideoHeight {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return 0;
-    final actual = controller.value.size.height.round();
+    final size = controller.value.size;
+    final width = size.width.round();
+    final height = size.height.round();
+    // Portrait video is commonly encoded as 1080x1920 but is still a
+    // 1080-class rendition. Use the shorter dimension for the p-label.
+    final actual = width > 0 && height > 0
+        ? (width < height ? width : height)
+        : 0;
     return actual > 0 ? actual : 0;
   }
 
@@ -4492,10 +4499,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
       } catch (_) {}
     }
-    final actualCurrentHeight =
+    final actualSize =
         activeController != null && activeController.value.isInitialized
-            ? activeController.value.size.height.round()
-            : 0;
+            ? activeController.value.size
+            : Size.zero;
+    final actualCurrentHeight = actualSize.width > 0 && actualSize.height > 0
+        ? (actualSize.width < actualSize.height
+            ? actualSize.width.round()
+            : actualSize.height.round())
+        : 0;
     // Keep the list restricted to renditions actually advertised by the
     // manifest/player. Only use the decoder's observed output as a last-resort
     // option when neither source exposes a rendition list.
