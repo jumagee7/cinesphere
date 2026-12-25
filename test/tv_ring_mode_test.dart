@@ -67,17 +67,17 @@ void main() {
         greaterThan(1.0));
   });
 
-  testWidgets('ring-only media focus does not scale the card',
+  testWidgets('media focus scales subtly without drawing a ring',
       (tester) async {
     FocusManager.instance.highlightStrategy =
         FocusHighlightStrategy.alwaysTraditional;
-    final node = await pumpCard(tester, scale: 1.0);
+    final node = await pumpCard(tester, scale: 1.04);
 
     node.requestFocus();
     await tester.pumpAndSettle();
 
-    expect(_ring, findsOneWidget);
-    expect(tester.widget<AnimatedScale>(find.byType(AnimatedScale)).scale, 1.0);
+    expect(_ring, findsNothing);
+    expect(tester.widget<AnimatedScale>(find.byType(AnimatedScale)).scale, 1.04);
   });
 
   testWidgets('the ring covers the whole card, not just its content',
