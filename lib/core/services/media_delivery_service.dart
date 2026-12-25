@@ -1448,7 +1448,36 @@ class MediaDeliveryService extends ChangeNotifier {
   static int? _durationSeconds(String? raw) {
     if (raw == null || raw.trim().isEmpty) return null;
     final value = raw.trim().toLowerCase();
-    final clock = RegExp(r'^(?:(\\d+):)?(\\d{1,2}):(\\d{2})
+    final clock = RegExp(r'^(?:(\d+):)?(\d{1,2}):(\d{2})$')
+        .firstMatch(value);
+    if (clock != null) {
+      final first = int.tryParse(clock.group(1) ?? '0') ?? 0;
+      final middle = int.tryParse(clock.group(2) ?? '0') ?? 0;
+      final last = int.tryParse(clock.group(3) ?? '0') ?? 0;
+      final seconds = clock.group(1) == null
+          ? middle * 60 + last
+          : first * 3600 + middle * 60 + last;
+      return seconds > 0 ? seconds : null;
+    }
+
+    var seconds = 0.0;
+    final hours = RegExp(r'(\d+(?:\.\d+)?)\s*h').firstMatch(value);
+    final minutes = RegExp(r'(\d+(?:\.\d+)?)\s*(?:m|min)').firstMatch(value);
+    if (hours != null) {
+      seconds += (double.tryParse(hours.group(1)!) ?? 0) * 3600;
+    }
+    if (minutes != null) {
+      seconds += (double.tryParse(minutes.group(1)!) ?? 0) * 60;
+    }
+    if (hours == null && minutes == null) {
+      final numeric =
+          RegExp(r'^(\d+(?:\.\d+)?)\s*(?:minutes?|mins?)$').firstMatch(value);
+      if (numeric != null) {
+        seconds = (double.tryParse(numeric.group(1)!) ?? 0) * 60;
+      }
+    }
+    return seconds > 0 ? seconds.round() : null;
+  }
 
   String _formatMb(int mb) {
     if (mb >= 1024) return '${(mb / 1024).toStringAsFixed(1)} GB';
