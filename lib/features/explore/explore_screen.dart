@@ -337,13 +337,32 @@ class _ExploreScreenState extends State<ExploreScreen>
     // gone — doesn't follow through and clear the query the user was typing.
     _keyboardDismissedAt = DateTime.now();
     _cancelResultFocus();
+    // The keyboard owns a nested FocusScope. Removing it and requesting
+    // focus on the TextField in the same frame can race scope teardown: the
+    // request is accepted before the old scope has finished handing focus
+    // back, leaving the page with no visible focus target.
+    final keyboardFocus = FocusManager.instance.primaryFocus;
     setState(() => _isEditing = false);
-    // The page is still wrapped in ExcludeFocusTraversal(excluding: true)
-    // until this frame's rebuild lands — a synchronous requestFocus here is
-    // refused, which strands the ring and makes the field unreachable. Wait
-    // one frame so the exclusion lifts first.
+
+    // First let the page rebuild and lift ExcludeFocusTraversal; then wait
+    // another frame for the keyboard FocusScope and its focused key to detach.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _searchFocusNode.requestFocus();
+      if (!mounted || _isEditing || _searchFocusNode.context == null) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _isEditing || _searchFocusNode.context == null) return;
+
+        final current = FocusManager.instance.primaryFocus;
+        final focusWasLostWithKeyboard = current == null ||
+            identical(current, FocusManager.instance.rootScope) ||
+            current.context == null ||
+            identical(current, keyboardFocus);
+
+        // Do not steal focus if the user has already moved to another live
+        // control while the keyboard was closing.
+        if (focusWasLostWithKeyboard) {
+          _searchFocusNode.requestFocus();
+        }
+      });
     });
   }
 
