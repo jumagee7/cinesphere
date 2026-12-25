@@ -1442,7 +1442,7 @@ class MediaDeliveryService extends ChangeNotifier {
     };
     // Add 8% for audio, container and transport overhead.
     final bytes = bitrateMbps * 1000000 * seconds / 8 * 1.08;
-    return (bytes / (1024 * 1024)).ceil().clamp(1, 100000);
+    return (bytes / (1024 * 1024)).ceil().clamp(1, 100000).toInt();
   }
 
   static int? _durationSeconds(String? raw) {
