@@ -1446,6 +1446,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       kind: _activeGestureKind,
       value: isLeft ? _brightness : _volume,
     );
+    // PopScope reads this transient GUI state, so rebuild it when the HUD
+    // appears even if the controls themselves are hidden.
+    if (mounted) setState(() {});
   }
 
   void _onVerticalDragUpdate(DragUpdateDetails details, double screenHeight) {
@@ -1484,6 +1487,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         final cur = _gestureHudNotifier.value;
         _gestureHudNotifier.value =
             (visible: false, kind: cur.kind, value: cur.value);
+        setState(() {});
       }
     });
   }
@@ -3177,6 +3181,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final current = _gestureHudNotifier.value;
       _gestureHudNotifier.value =
           (visible: false, kind: current.kind, value: current.value);
+      setState(() {});
       return true;
     }
     if (_boostActive) {
