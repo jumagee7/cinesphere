@@ -607,9 +607,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _supportsQualitySelection &&
       !_nativeVideoTrackSelectionUnavailable;
 
-  // Keep native HLS adaptive selection only for Auto/Highest. A concrete
-  // Settings preference must reach the proxy as a fixed target too, otherwise
-  // ExoPlayer can start on an unrelated rendition and ignore the preference.
+  // The proxy always receives a concrete rendition for adaptive playback;
+  // direct streams may still use ExoPlayer's native Auto/Highest selection.
   VideoQuality get _proxyQualityTarget {
     if (_quality == VideoQuality.auto || _quality == VideoQuality.highest) {
       // The proxy measures upstream throughput itself. Give it one concrete
@@ -703,8 +702,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       ..setQualityPinned(_qualityLocked);
   }
 
-  /// Selects the requested HLS quality in place when native track selection
-  /// is available; other platforms update the proxy and reload at the position.
+  /// Applies a quality rung. Direct streams use native track selection;
+  /// proxy-backed streams rewrite the master manifest and reload at the playhead.
   void _setServedQuality(VideoQuality next, {String? note}) {
     if (!_supportsQualitySelection) return;
     // `auto` is only meaningful where native ABR can honour it. Through the
@@ -2663,7 +2662,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // play() only *requests* playback, so the hide timer armed at init found
       // isPlaying == false and bailed. Arm it on the real transition instead,
       // otherwise TV users (who never tap) keep the chrome forever.
-      final playingHeight = c.value.size.height.round();
+      final playingHeight = _reportedVideoHeight;
       if (playingHeight > 0 && playingHeight != _lastReportedVideoHeight) {
         final previousHeight = _lastReportedVideoHeight;
         _lastReportedVideoHeight = playingHeight;
