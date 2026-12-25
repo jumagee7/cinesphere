@@ -687,7 +687,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ));
     } else {
       messenger.showSnackBar(SnackBar(
-        content: Text(failure ?? 'The TV did not accept the APK. You can retry without selecting it again.'),
+        content: Text(failure ?? 'The TV did not accept the APK. The selected file was kept; select it again to retry.'),
       ));
     }
   }
