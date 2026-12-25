@@ -410,6 +410,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   final ScrollController _episodesScrollController = ScrollController();
   final FocusNode _episodesCloseFocusNode =
       FocusNode(debugLabel: 'CinePlayerEpisodesClose');
+  final FocusScopeNode _episodesListFocusScope = FocusScopeNode(
+    debugLabel: 'CinePlayerEpisodesList',
+    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+  );
   final Map<int, FocusNode> _episodeCardFocusNodes = {};
   List<EpisodeItem>? _seasonEpisodes;
   Future<List<EpisodeItem>>? _seasonEpisodesFuture;
@@ -591,20 +595,29 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             _pendingManifest != null);
   }
 
+  // Native track selection is only reliable when ExoPlayer receives the
+  // provider's original multi-variant manifest. The proxy deliberately
+  // publishes one selected rendition, so proxy-backed Auto must switch by
+  // rewriting the manifest and reloading at the current playhead.
   bool get _usesNativeVideoTrackSelection =>
       !kIsWeb &&
+      !_currentControllerUsesProxy &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) &&
       _supportsQualitySelection &&
       !_nativeVideoTrackSelectionUnavailable;
 
-  // Keep native HLS adaptive selection only for Auto/Highest. A concrete
-  // Settings preference must reach the proxy as a fixed target too, otherwise
-  // ExoPlayer can start on an unrelated rendition and ignore the preference.
-  VideoQuality get _proxyQualityTarget =>
-      _quality == VideoQuality.auto || _quality == VideoQuality.highest
-          ? VideoQuality.auto
-          : _servedQuality;
+  // The proxy always receives a concrete rendition for adaptive playback;
+  // direct streams may still use ExoPlayer's native Auto/Highest selection.
+  VideoQuality get _proxyQualityTarget {
+    if (_quality == VideoQuality.auto || _quality == VideoQuality.highest) {
+      // The proxy measures upstream throughput itself. Give it one concrete
+      // rendition at a time; leaving all variants in the manifest lets
+      // ExoPlayer's loopback bandwidth meter choose a misleading quality.
+      return _currentControllerUsesProxy ? _servedQuality : VideoQuality.auto;
+    }
+    return _servedQuality;
+  }
 
   /// Proxied Auto starts at 720p, then promotes only after sustained upstream
   /// throughput and buffer headroom prove that 1080p is safe. Starting at the
@@ -689,8 +702,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       ..setQualityPinned(_qualityLocked);
   }
 
-  /// Selects the requested HLS quality in place when native track selection
-  /// is available; other platforms update the proxy and reload at the position.
+  /// Applies a quality rung. Direct streams use native track selection;
+  /// proxy-backed streams rewrite the master manifest and reload at the playhead.
   void _setServedQuality(VideoQuality next, {String? note}) {
     if (!_supportsQualitySelection) return;
     // `auto` is only meaningful where native ABR can honour it. Through the
@@ -718,9 +731,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (controller != null && controller.value.isInitialized) {
         unawaited(_selectNativeVideoQuality(controller, next));
       }
-      if (note != null) {
-        _showQualityNote('$note — ${_qualityShortName(next)}');
-      }
+      // The requested rung is not the decoded output yet. The quality pill
+      // remains tied to controller.value.size and will update only after the
+      // decoder confirms the new rendition; do not announce a downgrade early.
       return;
     }
 
@@ -1433,6 +1446,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       kind: _activeGestureKind,
       value: isLeft ? _brightness : _volume,
     );
+    // PopScope reads this transient GUI state, so rebuild it when the HUD
+    // appears even if the controls themselves are hidden.
+    if (mounted) setState(() {});
   }
 
   void _onVerticalDragUpdate(DragUpdateDetails details, double screenHeight) {
@@ -1471,6 +1487,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         final cur = _gestureHudNotifier.value;
         _gestureHudNotifier.value =
             (visible: false, kind: cur.kind, value: cur.value);
+        setState(() {});
       }
     });
   }
@@ -2084,6 +2101,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           );
           _controller = proxyController;
           _currentControllerUsesProxy = true;
+          _applyProxyQuality();
           _attachController(proxyController, null);
         }).catchError((Object e) {
           if (!mounted || requestId != _controllerInitRequestId) return;
@@ -2173,6 +2191,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           );
           _controller = proxyController;
           _currentControllerUsesProxy = true;
+          // _applyProxyQuality ran before the proxy flag was known and may
+          // have left Auto's all-variants manifest enabled. Re-apply now,
+          // before the controller makes its first manifest request.
+          _applyProxyQuality();
           _attachController(proxyController, networkUrl);
         }).catchError((Object e) {
           if (!mounted || requestId != _controllerInitRequestId) return;
@@ -2644,7 +2666,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // play() only *requests* playback, so the hide timer armed at init found
       // isPlaying == false and bailed. Arm it on the real transition instead,
       // otherwise TV users (who never tap) keep the chrome forever.
-      final playingHeight = c.value.size.height.round();
+      final playingHeight = _reportedVideoHeight;
       if (playingHeight > 0 && playingHeight != _lastReportedVideoHeight) {
         final previousHeight = _lastReportedVideoHeight;
         _lastReportedVideoHeight = playingHeight;
@@ -3142,13 +3164,38 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       (_showEpisodesPanel ||
           _showNextEpisode ||
           _showSkipIntro ||
-          _controlsVisible);
+          _controlsVisible ||
+          _boostActive ||
+          _isScrubbing ||
+          _gestureHudNotifier.value.visible ||
+          _swappingSource ||
+          _isSwitchingStream);
 
   /// Peels the top-most visible overlay, in the order a viewer expects them to
   /// stack: episodes panel, next-episode HUD, skip-intro pill, then the chrome.
   /// Returns true when the press was consumed, so the caller can stop it from
   /// popping the route.
   bool _dismissTopOverlay() {
+    if (_gestureHudNotifier.value.visible) {
+      _gestureHudTimer?.cancel();
+      final current = _gestureHudNotifier.value;
+      _gestureHudNotifier.value =
+          (visible: false, kind: current.kind, value: current.value);
+      setState(() {});
+      return true;
+    }
+    if (_boostActive) {
+      _onLongPressEnd();
+      return true;
+    }
+    if (_isScrubbing) {
+      _suppressQualityForSeek();
+      setState(() => _isScrubbing = false);
+      return true;
+    }
+    // A source/stream transition is transient UI. Consume Back rather than
+    // allowing it to pop the player while the transition is still visible.
+    if (_swappingSource || _isSwitchingStream) return true;
     if (_showEpisodesPanel) {
       _closeEpisodesPanel();
       return true;
@@ -4447,7 +4494,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _showQualityNote('Already playing at ${height}p');
       return;
     }
-    if (controller.isVideoTrackSupportAvailable()) {
+    if (_usesNativeVideoTrackSelection &&
+        controller.isVideoTrackSupportAvailable()) {
       try {
         final tracks = await controller.getVideoTracks();
         VideoTrack? match;
@@ -5092,11 +5140,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
-                    if (_activeSubtitles.length > 1) {
-                      _showSubtitleSheet();
-                    } else {
-                      _toggleSubtitles();
-                    }
+                    _showSubtitleSheet();
                   },
                 ),
                 ListTile(
@@ -5826,6 +5870,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _nextUpFocusNode.dispose();
     _skipIntroFocusNode.dispose();
     _episodesCloseFocusNode.dispose();
+    _episodesListFocusScope.dispose();
     _episodesScrollController.dispose();
     for (final node in _episodeCardFocusNodes.values) {
       node.dispose();
@@ -6943,25 +6988,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 const SizedBox(width: 6),
               ],
               if (_theme.showSubtitleButton && !tiny)
-                GestureDetector(
-                  onLongPress:
-                      _activeSubtitles.length > 1 ? _showSubtitleSheet : null,
-                  child: _CircleIconButton(
-                    icon: _subtitlesOn
-                        ? Icons.closed_caption_rounded
-                        : Icons.closed_caption_off_rounded,
-                    size: _theme.iconSize - 6,
-                    color: _subtitlesOn ? _theme.accent : _theme.iconColor,
-                    semanticLabel:
-                        _subtitlesOn ? 'Subtitles on' : 'Subtitles off',
-                    onTap: () {
-                      if (_activeSubtitles.length > 1 && !_subtitlesOn) {
-                        _showSubtitleSheet();
-                      } else {
-                        _toggleSubtitles();
-                      }
-                    },
-                  ),
+                _CircleIconButton(
+                  icon: _subtitlesOn
+                      ? Icons.closed_caption_rounded
+                      : Icons.closed_caption_off_rounded,
+                  size: _theme.iconSize - 6,
+                  color: _subtitlesOn ? _theme.accent : _theme.iconColor,
+                  semanticLabel: _subtitlesOn
+                      ? 'Subtitles on; long press for languages'
+                      : 'Subtitles off; long press for languages',
+                  onTap: _toggleSubtitles,
+                  onLongPress: _showSubtitleSheet,
                 ),
               if (_theme.showFitButton && !compact) ...[
                 const SizedBox(width: 6),
@@ -7127,8 +7164,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                     color: Colors.white.withValues(alpha: 0.08),
                                   ),
                                   Expanded(
-                                    child: _buildEpisodesPanelBody(
-                                        _visibleEpisodes()),
+                                    child: FocusScope(
+                      node: _episodesListFocusScope,
+                      child: _buildEpisodesPanelBody(_visibleEpisodes()),
+                    ),
                                   ),
                                 ],
                               ),
@@ -7260,6 +7299,61 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
+  KeyEventResult _handleEpisodeCardKey(
+    EpisodeItem episode,
+    FocusNode currentNode,
+    KeyEvent event,
+  ) {
+    final episodes = _visibleEpisodes();
+    final currentIndex =
+        episodes?.indexWhere((item) => item.episodeNumber == episode.episodeNumber) ?? -1;
+    if (episodes == null) return KeyEventResult.ignored;
+
+    return TvVerticalFocusTraversal.handle(
+      currentNode: currentNode,
+      event: event,
+      itemIndex: currentIndex,
+      itemCount: episodes.length,
+      onTopBoundary: _episodesCloseFocusNode.requestFocus,
+      onMove: (nextIndex) {
+        final targetEpisode = episodes[nextIndex];
+        final targetNode = _episodeCardFocusNodes[targetEpisode.episodeNumber];
+        if (targetNode?.context != null) {
+          targetNode!.requestFocus();
+        } else {
+          unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
+        }
+      },
+    );
+  }
+
+  Future<void> _focusEpisodeAtIndex(
+    List<EpisodeItem> episodes,
+    int index,
+  ) async {
+    if (!_showEpisodesPanel ||
+        !_episodesScrollController.hasClients ||
+        index < 0 ||
+        index >= episodes.length) {
+      return;
+    }
+    final position = _episodesScrollController.position;
+    final targetOffset = (index * _episodeItemExtent)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    await _episodesScrollController.animateTo(
+      targetOffset,
+      duration: const Duration(milliseconds: 150),
+      curve: Curves.easeOutCubic,
+    );
+    if (!mounted || !_showEpisodesPanel || index >= episodes.length) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showEpisodesPanel) return;
+      _episodeCardFocusNodes[episodes[index].episodeNumber]?.requestFocus();
+    });
+  }
+
   Widget _buildEpisodeCard(EpisodeItem ep) {
     final isCurrent = ep.episodeNumber == _episodeNumber;
     final isCam = _episodeCamFlags[ep.episodeNumber] == true;
@@ -7277,6 +7371,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       semanticLabel: 'Episode ${ep.episodeNumber}'
           '${isCam ? ', camera recording' : ''}: $title',
       onSelect: () => _selectEpisodeFromPanel(ep),
+      onKeyEvent: (focusNode, event) =>
+          _handleEpisodeCardKey(ep, focusNode, event),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _selectEpisodeFromPanel(ep),
@@ -7921,6 +8017,7 @@ class _CircleIconButton extends StatelessWidget {
   final double size;
   final Color color;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final String? semanticLabel;
 
   const _CircleIconButton({
@@ -7928,6 +8025,7 @@ class _CircleIconButton extends StatelessWidget {
     required this.size,
     required this.color,
     required this.onTap,
+    this.onLongPress,
     this.semanticLabel,
   });
 
@@ -7943,6 +8041,7 @@ class _CircleIconButton extends StatelessWidget {
       focusOverlayColor: Colors.black.withValues(alpha: 0.30),
       child: GestureDetector(
         onTap: onTap,
+        onLongPress: onLongPress,
         behavior: HitTestBehavior.opaque,
         child: Container(
           width: size + 16,

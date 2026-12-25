@@ -109,6 +109,87 @@ void main() {
   });
 
   testWidgets(
+      'vertical scroll collections exhaust rows before leaving their scope',
+      (tester) async {
+    final listScope = FocusScopeNode(
+      debugLabel: 'Ordered vertical list',
+      directionalTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+    );
+    final headerNode = FocusNode(debugLabel: 'List header');
+    final outsideNode = FocusNode(debugLabel: 'Outside list');
+    final rowNodes = List.generate(
+      3,
+      (index) => FocusNode(debugLabel: 'List row $index'),
+    );
+    addTearDown(listScope.dispose);
+    addTearDown(headerNode.dispose);
+    addTearDown(outsideNode.dispose);
+    addTearDown(() {
+      for (final node in rowNodes) {
+        node.dispose();
+      }
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      shortcuts: tvShortcuts,
+      home: Scaffold(
+        body: Column(
+          children: [
+            TvFocusable(
+              focusNode: headerNode,
+              semanticLabel: 'List header',
+              child: const SizedBox(width: 180, height: 44),
+            ),
+            FocusScope(
+              node: listScope,
+              child: Column(
+                children: [
+                  for (var index = 0; index < rowNodes.length; index++)
+                    TvFocusable(
+                      focusNode: rowNodes[index],
+                      semanticLabel: 'List row $index',
+                      onKeyEvent: (node, event) =>
+                          TvVerticalFocusTraversal.handle(
+                        currentNode: node,
+                        event: event,
+                        itemIndex: index,
+                        itemCount: rowNodes.length,
+                        onMove: (next) => rowNodes[next].requestFocus(),
+                        onTopBoundary: headerNode.requestFocus,
+                      ),
+                      child: const SizedBox(width: 180, height: 44),
+                    ),
+                ],
+              ),
+            ),
+            TvFocusable(
+              focusNode: outsideNode,
+              semanticLabel: 'Outside list',
+              child: const SizedBox(width: 180, height: 44),
+            ),
+          ],
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    rowNodes[1].requestFocus();
+    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    expect(rowNodes[0].hasPrimaryFocus, isTrue,
+        reason: 'Up moves to the previous row inside the list');
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    expect(headerNode.hasPrimaryFocus, isTrue,
+        reason: 'Up leaves the list only after its first row');
+
+    rowNodes[2].requestFocus();
+    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    expect(outsideNode.hasPrimaryFocus, isTrue,
+        reason: 'Down leaves the list only after its final row');
+  });
+
+  testWidgets(
       'focus returns to a remaining item when the focused row is removed',
       (tester) async {
     await pumpHome(tester);
