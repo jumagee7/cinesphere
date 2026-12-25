@@ -786,7 +786,11 @@ class MediaDeliveryService extends ChangeNotifier {
     // export requests remain supported when the preference is off.
     exportAfterDownload = exportAfterDownload || _settings.autoExportDownloads;
     final isTv = season != null || episode != null;
-    final sizeMb = _estimatedSizeMb(effectiveQuality, isTv: isTv);
+    final sizeMb = _estimatedSizeMb(
+      effectiveQuality,
+      isTv: isTv,
+      duration: duration,
+    );
     if (_storageFull(sizeMb)) {
       return const DownloadRequest.rejected(DownloadRejectReason.storageFull);
     }
@@ -801,7 +805,7 @@ class MediaDeliveryService extends ChangeNotifier {
       badge: badge,
       status: DownloadStatus.pending,
       progress: 0.0,
-      size: _formatMb(sizeMb),
+      size: '~${_formatMb(sizeMb)}',
       sizeMb: sizeMb,
       season: season,
       episode: episode,
@@ -1416,25 +1420,184 @@ class MediaDeliveryService extends ChangeNotifier {
     await p.setString(_keyDownloads, raw);
   }
 
-  static int estimateSizeMb(VideoQuality quality, {bool isTv = false}) {
-    final factor = isTv ? 0.42 : 1.0;
-    switch (quality) {
-      case VideoQuality.uhd4k:
-        return (4200 * factor).round();
-      case VideoQuality.fullHd1080:
-      case VideoQuality.highest:
-        return (1800 * factor).round();
-      case VideoQuality.hd720:
-        return (920 * factor).round();
-      case VideoQuality.sd480:
-        return (460 * factor).round();
-      case VideoQuality.auto:
-        return (1400 * factor).round();
-    }
+  /// Pre-download estimate based on the item's runtime and a typical
+  /// average video bitrate for the selected quality. This is deliberately
+  /// labelled approximate; the final displayed size is replaced by the
+  /// measured bytes of the completed file.
+  static int estimateSizeMb(
+    VideoQuality quality, {
+    bool isTv = false,
+    String? duration,
+  }) {
+    final seconds = _durationSeconds(duration) ??
+        (isTv ? const Duration(minutes: 45).inSeconds
+              : const Duration(hours: 2).inSeconds);
+    final bitrateMbps = switch (quality) {
+      VideoQuality.sd480 => 1.2,
+      VideoQuality.hd720 => 2.5,
+      VideoQuality.fullHd1080 => 5.0,
+      VideoQuality.uhd4k => 15.0,
+      VideoQuality.highest => 5.0,
+      VideoQuality.auto => 4.0,
+    };
+    // Add 8% for audio, container and transport overhead.
+    final bytes = bitrateMbps * 1000000 * seconds / 8 * 1.08;
+    return (bytes / (1024 * 1024)).ceil().clamp(1, 100000);
   }
 
-  int _estimatedSizeMb(VideoQuality quality, {bool isTv = false}) {
-    return estimateSizeMb(quality, isTv: isTv);
+  static int? _durationSeconds(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final value = raw.trim().toLowerCase();
+    final clock = RegExp(r'^(?:(\\d+):)?(\\d{1,2}):(\\d{2})
+
+  String _formatMb(int mb) {
+    if (mb >= 1024) return '${(mb / 1024).toStringAsFixed(1)} GB';
+    return '$mb MB';
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
+    }
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+
+  static void _dlog(String msg, {LogLevel level = LogLevel.info}) {
+    DiagnosticService.instance.log('MediaDelivery', msg, level: level);
+  }
+
+  // ── 3. Platform Capabilities (Delegated to PlatformMediaChannel) ───────────
+
+  Future<Uint8List?> getVideoThumbnail({
+    required String videoPath,
+    required int timeMs,
+    int width = 180,
+    int height = 100,
+    Map<String, String>? headers,
+  }) =>
+      PlatformMediaChannel.getVideoThumbnail(
+        videoPath: videoPath,
+        timeMs: timeMs,
+        width: width,
+        height: height,
+        headers: headers,
+      );
+
+  Future<int> getNetworkSpeed() => PlatformMediaChannel.getNetworkSpeed();
+
+  Future<bool> enterPip({bool isPlaying = true}) =>
+      PlatformMediaChannel.enterPip(
+        isPlaying: isPlaying,
+        enablePip: _settings.enablePip,
+      );
+
+  Future<bool> isPipSupported() => PlatformMediaChannel.isPipSupported();
+
+  Future<void> updatePipPlayState({required bool isPlaying}) =>
+      PlatformMediaChannel.updatePipPlayState(isPlaying: isPlaying);
+
+  Future<void> setAutoPip({required bool enable}) =>
+      PlatformMediaChannel.setAutoPip(
+        enable: enable,
+        enablePip: _settings.enablePip,
+      );
+}
+)
+        .firstMatch(value);
+    if (clock != null) {
+      final first = int.tryParse(clock.group(1) ?? '0') ?? 0;
+      final middle = int.tryParse(clock.group(2) ?? '0') ?? 0;
+      final last = int.tryParse(clock.group(3) ?? '0') ?? 0;
+      final seconds = clock.group(1) == null
+          ? middle * 60 + last
+          : first * 3600 + middle * 60 + last;
+      return seconds > 0 ? seconds : null;
+    }
+    var seconds = 0.0;
+    final hours = RegExp(r'(\\d+(?:\\.\\d+)?)\\s*h').firstMatch(value);
+    final minutes = RegExp(r'(\\d+(?:\\.\\d+)?)\\s*(?:m|min)').firstMatch(value);
+    if (hours != null) {
+      seconds += (double.tryParse(hours.group(1)!) ?? 0) * 3600;
+    }
+    if (minutes != null) {
+      seconds += (double.tryParse(minutes.group(1)!) ?? 0) * 60;
+    }
+    if (hours == null && minutes == null) {
+      final numeric = RegExp(r'^(\\d+(?:\\.\\d+)?)\\s*(?:minutes?|mins?)
+
+  String _formatMb(int mb) {
+    if (mb >= 1024) return '${(mb / 1024).toStringAsFixed(1)} GB';
+    return '$mb MB';
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
+    }
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+
+  static void _dlog(String msg, {LogLevel level = LogLevel.info}) {
+    DiagnosticService.instance.log('MediaDelivery', msg, level: level);
+  }
+
+  // ── 3. Platform Capabilities (Delegated to PlatformMediaChannel) ───────────
+
+  Future<Uint8List?> getVideoThumbnail({
+    required String videoPath,
+    required int timeMs,
+    int width = 180,
+    int height = 100,
+    Map<String, String>? headers,
+  }) =>
+      PlatformMediaChannel.getVideoThumbnail(
+        videoPath: videoPath,
+        timeMs: timeMs,
+        width: width,
+        height: height,
+        headers: headers,
+      );
+
+  Future<int> getNetworkSpeed() => PlatformMediaChannel.getNetworkSpeed();
+
+  Future<bool> enterPip({bool isPlaying = true}) =>
+      PlatformMediaChannel.enterPip(
+        isPlaying: isPlaying,
+        enablePip: _settings.enablePip,
+      );
+
+  Future<bool> isPipSupported() => PlatformMediaChannel.isPipSupported();
+
+  Future<void> updatePipPlayState({required bool isPlaying}) =>
+      PlatformMediaChannel.updatePipPlayState(isPlaying: isPlaying);
+
+  Future<void> setAutoPip({required bool enable}) =>
+      PlatformMediaChannel.setAutoPip(
+        enable: enable,
+        enablePip: _settings.enablePip,
+      );
+}
+)
+          .firstMatch(value);
+      if (numeric != null) {
+        seconds = (double.tryParse(numeric.group(1)!) ?? 0) * 60;
+      }
+    }
+    return seconds > 0 ? seconds.round() : null;
+  }
+
+  int _estimatedSizeMb(
+    VideoQuality quality, {
+    bool isTv = false,
+    String? duration,
+  }) {
+    return estimateSizeMb(quality, isTv: isTv, duration: duration);
   }
 
   String _formatMb(int mb) {
