@@ -40,6 +40,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   String? _group;
   String? _quickView;
   SoccerMatch? _matchFilter;
+  String? _watchCacheKey;
+  final Map<String, List<String>> _watchCache = {};
 
   @override
   void initState() {
@@ -708,12 +710,35 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
     );
   }
 
+  List<String> _watchOnForMatch(SoccerMatch match, LiveTvService svc) {
+    final key = '${match.homeTeam}|${match.awayTeam}|${match.startTime?.millisecondsSinceEpoch ?? 0}|${match.leagueName}|${match.broadcasters.join(',')}';
+    final cached = _watchCache[key];
+    if (cached != null) return cached;
+    var found = _channelsForBroadcasters(match, svc);
+    if (found.isEmpty) {
+      final hint = _suggestChannel(match, svc);
+      if (hint != null) found = [hint];
+    }
+    final result = List<String>.unmodifiable(found);
+    _watchCache[key] = result;
+    return result;
+  }
+
+  void _syncWatchCache(LiveTvService svc) {
+    final key = '${svc.loadedAt?.millisecondsSinceEpoch ?? 0}:${svc.epgRevision}:${svc.channels.length}';
+    if (_watchCacheKey != key) {
+      _watchCacheKey = key;
+      _watchCache.clear();
+    }
+  }
+
   /// Horizontal strip of today's football fixtures — answers "which games
   /// are on" without opening every sports channel's EPG line.
   Widget _buildMatchesStrip(LiveTvService svc) {
     return ListenableBuilder(
       listenable: _scores,
       builder: (context, _) {
+        _syncWatchCache(svc);
         final matches = _scores.ordered;
         if (matches.isEmpty) {
           if (_scores.isLoading) {
@@ -741,13 +766,9 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (_, i) {
                 final match = matches[i];
-                // Where to watch, best source first: broadcaster names
-                // resolved to channels we carry → EPG fixture match.
-                var watchOn = _channelsForBroadcasters(match, svc);
-                if (watchOn.isEmpty) {
-                  final hint = _suggestChannel(match, svc);
-                  if (hint != null) watchOn = [hint];
-                }
+                // Resolve broadcaster/EPG matching once per fixture and
+                // reuse it until the channel list or guide data changes.
+                final watchOn = _watchOnForMatch(match, svc);
                 return _MatchCard(
                   match: match,
                   watchOn: watchOn,
@@ -830,6 +851,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
         itemBuilder: (_, i) => Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: _ChannelCard(
+            probeHealth: i < 8,
             channel: visible[i],
             epg: svc.nowNext(visible[i]),
             isFavorite: svc.isFavorite(visible[i]),
@@ -888,6 +910,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
 }
 
 class _ChannelCard extends StatefulWidget {
+  final bool probeHealth;
   final LiveChannel channel;
   final ({EpgProgramme? now, EpgProgramme? next}) epg;
   final bool isFavorite;
@@ -895,6 +918,7 @@ class _ChannelCard extends StatefulWidget {
   final VoidCallback onTap;
 
   const _ChannelCard({
+    this.probeHealth = false,
     required this.channel,
     required this.epg,
     required this.isFavorite,
@@ -910,13 +934,15 @@ class _ChannelCardState extends State<_ChannelCard> {
   @override
   void initState() {
     super.initState();
-    // Lazy probe: fires as the card scrolls into view — no hover needed,
-    // which matters on TV remotes.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        context.read<LiveTvService>().probeChannel(widget.channel);
-      }
-    });
+    // Limit health checks to the first small batch. Scrolling through a
+    // large playlist must not enqueue hundreds of background requests.
+    if (widget.probeHealth) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          context.read<LiveTvService>().probeChannel(widget.channel);
+        }
+      });
+    }
   }
 
   @override
