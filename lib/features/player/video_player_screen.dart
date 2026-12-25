@@ -598,8 +598,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _supportsQualitySelection &&
       !_nativeVideoTrackSelectionUnavailable;
 
+  // Keep native HLS adaptive selection only for Auto/Highest. A concrete
+  // Settings preference must reach the proxy as a fixed target too, otherwise
+  // ExoPlayer can start on an unrelated rendition and ignore the preference.
   VideoQuality get _proxyQualityTarget =>
-      _usesNativeVideoTrackSelection ? VideoQuality.auto : _servedQuality;
+      _quality == VideoQuality.auto || _quality == VideoQuality.highest
+          ? VideoQuality.auto
+          : _servedQuality;
 
   /// Proxied Auto starts at 720p, then promotes only after sustained upstream
   /// throughput and buffer headroom prove that 1080p is safe. Starting at the
@@ -1470,9 +1475,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
   }
 
-  /// Actual decoded output size when the platform reports it. For a
-  /// manually pinned stream, retain the requested exact height as a labelled
-  /// fallback until the decoder publishes its first video dimensions.
+  /// Actual decoded output size when the platform reports it. Before the
+  /// decoder publishes dimensions, a manually chosen in-player resolution is
+  /// only a target; Settings preferences are never reported as actual output.
   int get _reportedVideoHeight {
     final controller = _controller;
     final actual = controller != null && controller.value.isInitialized
