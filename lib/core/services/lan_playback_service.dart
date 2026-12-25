@@ -182,7 +182,45 @@ class LanPlaybackService extends ChangeNotifier {
   /// Sends an APK from this paired phone to the TV over the existing LAN link.
   /// The TV stores it in the same app-private external directory used by the
   /// normal updater, then hands it to the existing Android package installer.
-  Future<bool> sendApkUpdate(String apkPath) async {
+  /// Checks the saved TV address before starting a potentially large upload.
+  /// A failed check usually means the TV received a new DHCP address or its
+  /// receiver is not running; pairing again refreshes the saved address.
+  Future<void> _verifyPairedReceiver(HttpClient client, String host) async {
+    try {
+      final request = await client.getUrl(Uri(
+        scheme: 'http', host: host, port: _port, path: '/health',
+      ));
+      final response = await request.close().timeout(const Duration(seconds: 5));
+      final body = jsonDecode(await response.transform(utf8.decoder).join())
+          as Map<String, dynamic>;
+      if (response.statusCode != HttpStatus.ok || body['ready'] != true) {
+        throw StateError(
+          'The saved TV address responded, but its update receiver is not ready. '
+          'Open VYRO on the TV and try again.',
+        );
+      }
+    } on StateError {
+      rethrow;
+    } on SocketException {
+      throw StateError(
+        'The saved TV address ($host) is unreachable. The TV may have received '
+        'a new Wi-Fi IP address. Open Play on TV on both devices and pair again.',
+      );
+    } on TimeoutException {
+      throw StateError(
+        'The TV did not respond at $host. Its IP may have changed, or VYRO may '
+        'not be running. Reopen VYRO on the TV and pair again.',
+      );
+    } on HttpException catch (error) {
+      throw StateError('Could not contact the TV at $host: ${error.message}');
+    }
+  }
+
+  /// Sends an APK and reports bytes streamed to the HTTP client.
+  Future<bool> sendApkUpdate(
+    String apkPath, {
+    void Function(int sentBytes, int totalBytes)? onProgress,
+  }) async {
     final host = _pairedDeviceAddress;
     final token = _token;
     if (host == null || token == null) {
@@ -198,9 +236,10 @@ class LanPlaybackService extends ChangeNotifier {
     }
 
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8)
+      ..connectionTimeout = const Duration(seconds: 5)
       ..idleTimeout = const Duration(minutes: 3);
     try {
+      await _verifyPairedReceiver(client, host);
       final request = await client.postUrl(Uri(
         scheme: 'http', host: host, port: _port, path: '/update',
       ));
@@ -209,11 +248,34 @@ class LanPlaybackService extends ChangeNotifier {
         ..contentLength = length
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set('X-File-Name', Uri.encodeComponent(file.uri.pathSegments.last));
-      await request.addStream(file.openRead());
+      var sent = 0;
+      onProgress?.call(0, length);
+      await request.addStream(() async* {
+        await for (final chunk in file.openRead()) {
+          sent += chunk.length;
+          onProgress?.call(sent.clamp(0, length), length);
+          yield chunk;
+        }
+      }());
       final response = await request.close().timeout(const Duration(minutes: 12));
       final body = jsonDecode(await response.transform(utf8.decoder).join())
           as Map<String, dynamic>;
-      return response.statusCode == HttpStatus.accepted && body['accepted'] == true;
+      final accepted =
+          response.statusCode == HttpStatus.accepted && body['accepted'] == true;
+      if (accepted) onProgress?.call(length, length);
+      if (response.statusCode == HttpStatus.unauthorized) {
+        throw StateError('TV pairing is no longer valid. Pair the devices again.');
+      }
+      return accepted;
+    } on SocketException {
+      throw StateError(
+        'The connection to the TV was lost during transfer. The APK was kept '
+        'on this phone; check Wi-Fi and retry.',
+      );
+    } on TimeoutException {
+      throw StateError(
+        'The transfer timed out. The APK was kept on this phone; check Wi-Fi and retry.',
+      );
     } finally {
       client.close(force: true);
     }
@@ -235,13 +297,23 @@ class LanPlaybackService extends ChangeNotifier {
       ..set(HttpHeaders.cacheControlHeader, 'no-store')
       ..set('Access-Control-Allow-Origin', '*')
       ..set('Access-Control-Allow-Headers', 'Authorization, Content-Type')
-      ..set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      ..set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     if (request.method == 'OPTIONS') {
       request.response.statusCode = HttpStatus.noContent;
       await request.response.close();
       return;
     }
     try {
+      if (request.method == 'GET' && request.uri.path == '/health') {
+        final ready = onUpdateReceived != null;
+        request.response.statusCode =
+            ready ? HttpStatus.ok : HttpStatus.serviceUnavailable;
+        request.response.write(jsonEncode({
+          'ready': ready,
+          'deviceName': Platform.localHostname,
+        }));
+        return;
+      }
       if (request.method == 'OPTIONS') {
         request.response.statusCode = HttpStatus.noContent;
         await request.response.close();
