@@ -7261,6 +7261,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return KeyEventResult.ignored;
     }
 
+    if (!identical(FocusManager.instance.primaryFocus, currentNode)) {
+      return KeyEventResult.ignored;
+    }
+
     final direction = event.logicalKey;
     if (direction != LogicalKeyboardKey.arrowUp &&
         direction != LogicalKeyboardKey.arrowDown) {
@@ -7287,7 +7291,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return KeyEventResult.ignored;
     }
 
-    unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
+    final targetEpisode = episodes[nextIndex];
+    final targetNode = _episodeCardFocusNodes[targetEpisode.episodeNumber];
+    if (targetNode?.context != null) {
+      targetNode!.requestFocus();
+    } else {
+      unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
+    }
     return KeyEventResult.handled;
   }
 
@@ -7295,7 +7305,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     List<EpisodeItem> episodes,
     int index,
   ) async {
-    if (!_showEpisodesPanel || !_episodesScrollController.hasClients) return;
+    if (!_showEpisodesPanel ||
+        !_episodesScrollController.hasClients ||
+        index < 0 ||
+        index >= episodes.length) {
+      return;
+    }
     final position = _episodesScrollController.position;
     final targetOffset = (index * _episodeItemExtent)
         .clamp(position.minScrollExtent, position.maxScrollExtent)
@@ -7330,7 +7345,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       semanticLabel: 'Episode ${ep.episodeNumber}'
           '${isCam ? ', camera recording' : ''}: $title',
       onSelect: () => _selectEpisodeFromPanel(ep),
-      onKeyEvent: (focusNode, event) => _handleEpisodeCardKey(ep, focusNode, event),
+      onKeyEvent: (focusNode, event) =>
+          _handleEpisodeCardKey(ep, focusNode, event),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _selectEpisodeFromPanel(ep),
