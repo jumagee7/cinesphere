@@ -2,7 +2,7 @@ name: cinesphere
 description: A premium movie & TV streaming app with Trakt integration.
 publish_to: 'none'
 # Retry release build after profile sheet syntax correction — Vyro 1.0.36
-version: 1.0.37+39
+version: 1.0.38+40
 environment:
   sdk: '>=3.0.0 <4.0.0'
 
