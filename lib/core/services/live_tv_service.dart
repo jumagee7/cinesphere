@@ -95,6 +95,8 @@ class LiveTvService extends ChangeNotifier {
   final Map<String, Map<String, List<EpgProgramme>>> _epgByGuide = {};
   final Set<String> _epgRequested = {};
   bool _epgLoading = false;
+  int _epgRevision = 0;
+  int get epgRevision => _epgRevision;
 
   /// sourceId -> xmltv guide URL declared by its `#EXTM3U` header.
   final Map<String, String> _guideUrls = {};
@@ -482,6 +484,7 @@ class LiveTvService extends ChangeNotifier {
       }));
     } finally {
       _epgLoading = false;
+      _epgRevision++;
       notifyListeners();
     }
   }
@@ -679,8 +682,8 @@ class LiveTvService extends ChangeNotifier {
   /// fail fast so the card can show an OFFLINE badge instead of letting the
   /// user tap into a long spinner. Results are session-scoped; dead entries
   /// are re-tried after 10 minutes since restreams come and go.
-  static const _maxConcurrentProbes = 3;
-  static const _probeQueueLimit = 200;
+  static const _maxConcurrentProbes = 1;
+  static const _probeQueueLimit = 8;
   static const _deadRetestAfter = Duration(minutes: 10);
 
   final Map<String, LiveChannelHealth> _health = {};
