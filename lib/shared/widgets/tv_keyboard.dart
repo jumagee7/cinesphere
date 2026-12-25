@@ -111,7 +111,8 @@ class _TvKeyboardState extends State<TvKeyboard> {
       return KeyEventResult.ignored;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape ||
-        event.logicalKey == LogicalKeyboardKey.goBack) {
+        event.logicalKey == LogicalKeyboardKey.goBack ||
+        event.logicalKey == LogicalKeyboardKey.browserBack) {
       widget.onDismiss();
       return KeyEventResult.handled;
     }
