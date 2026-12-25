@@ -597,6 +597,51 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
   }
 }
 
+/// Applies predictable Up/Down movement inside a vertically ordered,
+/// scrollable focus collection. The collection owns movement between its rows;
+/// only its first/last boundaries are allowed to hand traversal to a parent.
+class TvVerticalFocusTraversal {
+  const TvVerticalFocusTraversal._();
+
+  static KeyEventResult handle({
+    required FocusNode currentNode,
+    required KeyEvent event,
+    required int itemIndex,
+    required int itemCount,
+    required ValueChanged<int> onMove,
+    VoidCallback? onTopBoundary,
+  }) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (!identical(FocusManager.instance.primaryFocus, currentNode)) {
+      return KeyEventResult.ignored;
+    }
+
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowUp &&
+        key != LogicalKeyboardKey.arrowDown) {
+      return KeyEventResult.ignored;
+    }
+    if (itemIndex < 0 || itemIndex >= itemCount || itemCount == 0) {
+      return KeyEventResult.ignored;
+    }
+
+    if (key == LogicalKeyboardKey.arrowUp && itemIndex == 0) {
+      if (onTopBoundary == null) return KeyEventResult.ignored;
+      onTopBoundary();
+      return KeyEventResult.handled;
+    }
+
+    final nextIndex =
+        key == LogicalKeyboardKey.arrowUp ? itemIndex - 1 : itemIndex + 1;
+    if (nextIndex >= itemCount) return KeyEventResult.ignored;
+
+    onMove(nextIndex);
+    return KeyEventResult.handled;
+  }
+}
+
 /// Wraps a screen's AppBar content so it steps out of D-pad traversal while the
 /// page is scrolled.
 ///
