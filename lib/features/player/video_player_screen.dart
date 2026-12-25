@@ -595,8 +595,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             _pendingManifest != null);
   }
 
+  // Native track selection is only reliable when ExoPlayer receives the
+  // provider's original multi-variant manifest. The proxy deliberately
+  // publishes one selected rendition, so proxy-backed Auto must switch by
+  // rewriting the manifest and reloading at the current playhead.
   bool get _usesNativeVideoTrackSelection =>
       !kIsWeb &&
+      !_currentControllerUsesProxy &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) &&
       _supportsQualitySelection &&
@@ -605,10 +610,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   // Keep native HLS adaptive selection only for Auto/Highest. A concrete
   // Settings preference must reach the proxy as a fixed target too, otherwise
   // ExoPlayer can start on an unrelated rendition and ignore the preference.
-  VideoQuality get _proxyQualityTarget =>
-      _quality == VideoQuality.auto || _quality == VideoQuality.highest
-          ? VideoQuality.auto
-          : _servedQuality;
+  VideoQuality get _proxyQualityTarget {
+    if (_quality == VideoQuality.auto || _quality == VideoQuality.highest) {
+      // The proxy measures upstream throughput itself. Give it one concrete
+      // rendition at a time; leaving all variants in the manifest lets
+      // ExoPlayer's loopback bandwidth meter choose a misleading quality.
+      return _currentControllerUsesProxy ? _servedQuality : VideoQuality.auto;
+    }
+    return _servedQuality;
+  }
 
   /// Proxied Auto starts at 720p, then promotes only after sustained upstream
   /// throughput and buffer headroom prove that 1080p is safe. Starting at the
@@ -722,9 +732,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (controller != null && controller.value.isInitialized) {
         unawaited(_selectNativeVideoQuality(controller, next));
       }
-      if (note != null) {
-        _showQualityNote('$note — ${_qualityShortName(next)}');
-      }
+      // The requested rung is not the decoded output yet. The quality pill
+      // remains tied to controller.value.size and will update only after the
+      // decoder confirms the new rendition; do not announce a downgrade early.
       return;
     }
 
@@ -2088,6 +2098,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           );
           _controller = proxyController;
           _currentControllerUsesProxy = true;
+          _applyProxyQuality();
           _attachController(proxyController, null);
         }).catchError((Object e) {
           if (!mounted || requestId != _controllerInitRequestId) return;
@@ -2177,6 +2188,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           );
           _controller = proxyController;
           _currentControllerUsesProxy = true;
+          // _applyProxyQuality ran before the proxy flag was known and may
+          // have left Auto's all-variants manifest enabled. Re-apply now,
+          // before the controller makes its first manifest request.
+          _applyProxyQuality();
           _attachController(proxyController, networkUrl);
         }).catchError((Object e) {
           if (!mounted || requestId != _controllerInitRequestId) return;
@@ -3146,13 +3161,37 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       (_showEpisodesPanel ||
           _showNextEpisode ||
           _showSkipIntro ||
-          _controlsVisible);
+          _controlsVisible ||
+          _boostActive ||
+          _isScrubbing ||
+          _gestureHudNotifier.value.visible ||
+          _swappingSource ||
+          _isSwitchingStream);
 
   /// Peels the top-most visible overlay, in the order a viewer expects them to
   /// stack: episodes panel, next-episode HUD, skip-intro pill, then the chrome.
   /// Returns true when the press was consumed, so the caller can stop it from
   /// popping the route.
   bool _dismissTopOverlay() {
+    if (_gestureHudNotifier.value.visible) {
+      _gestureHudTimer?.cancel();
+      final current = _gestureHudNotifier.value;
+      _gestureHudNotifier.value =
+          (visible: false, kind: current.kind, value: current.value);
+      return true;
+    }
+    if (_boostActive) {
+      _onLongPressEnd();
+      return true;
+    }
+    if (_isScrubbing) {
+      _suppressQualityForSeek();
+      setState(() => _isScrubbing = false);
+      return true;
+    }
+    // A source/stream transition is transient UI. Consume Back rather than
+    // allowing it to pop the player while the transition is still visible.
+    if (_swappingSource || _isSwitchingStream) return true;
     if (_showEpisodesPanel) {
       _closeEpisodesPanel();
       return true;
@@ -6950,8 +6989,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       : Icons.closed_caption_off_rounded,
                   size: _theme.iconSize - 6,
                   color: _subtitlesOn ? _theme.accent : _theme.iconColor,
-                  semanticLabel: _subtitlesOn ? 'Subtitles on' : 'Subtitles off',
+                  semanticLabel: _subtitlesOn
+                      ? 'Subtitles on; long press for languages'
+                      : 'Subtitles off; long press for languages',
                   onTap: _toggleSubtitles,
+                  onLongPress: _showSubtitleSheet,
                 ),
               if (_theme.showFitButton && !compact) ...[
                 const SizedBox(width: 6),
@@ -7970,6 +8012,7 @@ class _CircleIconButton extends StatelessWidget {
   final double size;
   final Color color;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final String? semanticLabel;
 
   const _CircleIconButton({
@@ -7977,6 +8020,7 @@ class _CircleIconButton extends StatelessWidget {
     required this.size,
     required this.color,
     required this.onTap,
+    this.onLongPress,
     this.semanticLabel,
   });
 
@@ -7992,6 +8036,7 @@ class _CircleIconButton extends StatelessWidget {
       focusOverlayColor: Colors.black.withValues(alpha: 0.30),
       child: GestureDetector(
         onTap: onTap,
+        onLongPress: onLongPress,
         behavior: HitTestBehavior.opaque,
         child: Container(
           width: size + 16,
