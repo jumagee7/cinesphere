@@ -4490,7 +4490,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _showQualityNote('Already playing at ${height}p');
       return;
     }
-    if (controller.isVideoTrackSupportAvailable()) {
+    if (_usesNativeVideoTrackSelection &&
+        controller.isVideoTrackSupportAvailable()) {
       try {
         final tracks = await controller.getVideoTracks();
         VideoTrack? match;
