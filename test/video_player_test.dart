@@ -8,6 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+import 'package:wakelock_plus/wakelock_plus.dart'
+    show wakelockPlusPlatformInstance;
+import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
 import 'package:cinesphere/core/models/movie.dart';
 import 'package:cinesphere/core/services/auth_service.dart';
@@ -16,6 +19,18 @@ import 'package:cinesphere/core/services/media_delivery_service.dart';
 import 'package:cinesphere/core/services/settings_service.dart';
 import 'package:cinesphere/features/player/video_player_screen.dart';
 import 'package:cinesphere/shared/widgets/cine_spinner.dart';
+
+class _FakeWakelockPlusPlatform extends WakelockPlusPlatformInterface {
+  bool _enabled = false;
+
+  @override
+  Future<void> toggle({required bool enable}) async {
+    _enabled = enable;
+  }
+
+  @override
+  Future<bool> get enabled async => _enabled;
+}
 
 /// Minimal video platform: creation completes instantly with a 1920x1080,
 /// 42-minute asset, and buffering events can be pushed from the test.
@@ -180,15 +195,9 @@ void main() {
       const MethodChannel('github.com/aaassseee/screen_brightness'),
       (call) async => 0.5,
     );
-    // The player enables wakelock while playback is active. Widget tests do
-    // not register native plugins, so provide the Pigeon reply explicitly.
-    messenger.setMockDecodedMessageHandler<Object?>(
-      const BasicMessageChannel<Object?>(
-        'dev.flutter.pigeon.wakelock_plus_platform_interface.WakelockPlusApi.toggle',
-        StandardMessageCodec(),
-      ),
-      (message) async => <Object?>[null],
-    );
+    // Use the plugin's public platform override instead of mocking its
+    // generated Pigeon channel with an incompatible StandardMessageCodec.
+    wakelockPlusPlatformInstance = _FakeWakelockPlusPlatform();
     messenger.setMockMethodCallHandler(
       const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
       (call) async => null,
