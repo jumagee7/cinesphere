@@ -8,6 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+import 'package:wakelock_plus/wakelock_plus.dart'
+    show wakelockPlusPlatformInstance;
+import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
 import 'package:cinesphere/core/models/movie.dart';
 import 'package:cinesphere/core/services/auth_service.dart';
@@ -16,6 +19,18 @@ import 'package:cinesphere/core/services/media_delivery_service.dart';
 import 'package:cinesphere/core/services/settings_service.dart';
 import 'package:cinesphere/features/player/video_player_screen.dart';
 import 'package:cinesphere/shared/widgets/cine_spinner.dart';
+
+class _FakeWakelockPlusPlatform extends WakelockPlusPlatformInterface {
+  bool _enabled = false;
+
+  @override
+  Future<void> toggle({required bool enable}) async {
+    _enabled = enable;
+  }
+
+  @override
+  Future<bool> get enabled async => _enabled;
+}
 
 /// Minimal video platform: creation completes instantly with a 1920x1080,
 /// 42-minute asset, and buffering events can be pushed from the test.
@@ -179,6 +194,13 @@ void main() {
     messenger.setMockMethodCallHandler(
       const MethodChannel('github.com/aaassseee/screen_brightness'),
       (call) async => 0.5,
+    );
+    // Use the plugin's public platform override instead of mocking its
+    // generated Pigeon channel with an incompatible StandardMessageCodec.
+    wakelockPlusPlatformInstance = _FakeWakelockPlusPlatform();
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+      (call) async => null,
     );
   });
 
@@ -359,6 +381,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       final fullHdOption = find.text('1080p Full HD');
       await tester.tap(fullHdOption);
+      // The quality sheet's async callback disposes the old controller before
+      // creating its replacement. Give that platform lifecycle a real async
+      // turn, then pump the replacement initialization frames.
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
       await settle(tester);
 
       expect(platform.selectedVideoTracks, isEmpty);
@@ -382,11 +410,13 @@ void main() {
     await settle(tester);
 
     await tester.tap(find.text('1080p'));
-    await tester.pumpAndSettle();
+    // The player has periodic UI updates, so pump a bounded interval rather
+    // than waiting for the entire widget tree to become idle.
+    await settle(tester);
     expect(find.text('Video Quality'), findsOneWidget);
 
     await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await settle(tester);
 
     expect(find.byType(VideoPlayerScreen), findsOneWidget);
     expect(find.text('Video Quality'), findsNothing);
