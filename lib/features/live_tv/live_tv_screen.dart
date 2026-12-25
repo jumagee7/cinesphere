@@ -711,7 +711,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   }
 
   List<String> _watchOnForMatch(SoccerMatch match, LiveTvService svc) {
-    final key = '${match.homeTeam}|${match.awayTeam}|${match.startTime?.millisecondsSinceEpoch ?? 0}';
+    final key = '${match.homeTeam}|${match.awayTeam}|${match.startTime?.millisecondsSinceEpoch ?? 0}|${match.leagueName}|${match.broadcasters.join(',')}';
     final cached = _watchCache[key];
     if (cached != null) return cached;
     var found = _channelsForBroadcasters(match, svc);
