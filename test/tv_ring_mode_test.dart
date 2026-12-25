@@ -19,7 +19,7 @@ void main() {
   });
 
   Future<FocusNode> pumpCard(WidgetTester tester,
-      {double width = 300, double height = 90}) async {
+      {double width = 300, double height = 90, double scale = 1.05, bool showFocusRing = true}) async {
     final node = FocusNode();
     addTearDown(node.dispose);
     await tester.pumpWidget(MaterialApp(
@@ -27,6 +27,8 @@ void main() {
         body: Center(
           child: TvFocusable(
             focusNode: node,
+            scale: scale,
+            showFocusRing: showFocusRing,
             onSelect: () {},
             child: SizedBox(width: width, height: height),
           ),
@@ -64,6 +66,19 @@ void main() {
     expect(_ring, findsOneWidget);
     expect(tester.widget<AnimatedScale>(find.byType(AnimatedScale)).scale,
         greaterThan(1.0));
+  });
+
+  testWidgets('media focus scales subtly without drawing a ring',
+      (tester) async {
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTraditional;
+    final node = await pumpCard(tester, scale: 1.04, showFocusRing: false);
+
+    node.requestFocus();
+    await tester.pumpAndSettle();
+
+    expect(_ring, findsNothing);
+    expect(tester.widget<AnimatedScale>(find.byType(AnimatedScale)).scale, 1.04);
   });
 
   testWidgets('the ring covers the whole card, not just its content',

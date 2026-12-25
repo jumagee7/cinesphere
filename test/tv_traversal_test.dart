@@ -56,6 +56,81 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+
+  testWidgets('pinned chrome can remain traversable after page scroll',
+      (tester) async {
+    final controller = ScrollController();
+    final beforeNode = FocusNode(debugLabel: 'Before search');
+    final searchNode = FocusNode(debugLabel: 'Explore search');
+    addTearDown(controller.dispose);
+    addTearDown(beforeNode.dispose);
+    addTearDown(searchNode.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          controller: controller,
+          child: Column(
+            children: [
+              TvFocusable(
+                focusNode: beforeNode,
+                semanticLabel: 'Before search',
+                child: const SizedBox(width: 240, height: 44),
+              ),
+              SizedBox(
+                height: 76,
+                child: TvChrome(
+                  excludeWhenScrolled: false,
+                  child: TvFocusable(
+                    focusNode: searchNode,
+                    semanticLabel: 'Search',
+                    child: const SizedBox(width: 240, height: 44),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 900),
+            ],
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    controller.jumpTo(20);
+    await tester.pumpAndSettle();
+
+    beforeNode.requestFocus();
+    await tester.pumpAndSettle();
+    await beforeNode.nextFocus();
+    await tester.pumpAndSettle();
+
+    expect(searchNode.hasPrimaryFocus, isTrue,
+        reason: 'a pinned search field must remain reachable after scrolling');
+  });
+
+  testWidgets(
+      'focus returns to a remaining item when the focused row is removed',
+      (tester) async {
+    await pumpHome(tester);
+
+    nodes['poster2']!.requestFocus();
+    await tester.pumpAndSettle();
+    expect(nodes['poster2']!.hasPrimaryFocus, isTrue);
+
+    // Simulate a feed refresh removing the card currently holding focus.
+    homeKey.currentState!.setShowRow(false);
+    await tester.pumpAndSettle();
+
+    expect(
+      nodes.values.any(
+        (node) => node.context != null && node.hasPrimaryFocus,
+      ),
+      isTrue,
+      reason: 'removing the focused card must return the ring to a live item '
+          'in the same page scope',
+    );
+  });
+
   testWidgets('up from the premiere banner climbs to the poster row',
       (tester) async {
     await pumpHome(tester);

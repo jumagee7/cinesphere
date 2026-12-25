@@ -99,6 +99,7 @@ class TvFocusable extends StatefulWidget {
     this.enabled = true,
     this.onKeyEvent,
     this.ringOnlyWhenPrimary = false,
+    this.showFocusRing = true,
     this.focusOverlayColor,
   });
 
@@ -142,6 +143,10 @@ class TvFocusable extends StatefulWidget {
   /// its nested controls is. Rows that carry their own action buttons need
   /// this so the card outline doesn't stack with the button's ring.
   final bool ringOnlyWhenPrimary;
+
+  /// Whether this focusable paints the standard focus ring. Media artwork can
+  /// use restrained scaling as its focus affordance without an extra outline.
+  final bool showFocusRing;
 
   /// Optional overlay color painted over the child while focused.
   ///
@@ -203,22 +208,28 @@ class _TvFocusableState extends State<TvFocusable>
     if (keyboard != _keyboardFocus) setState(() => _keyboardFocus = keyboard);
   }
 
+  int _scrollRequestId = 0;
+
   void _onFocusChanged() {
     if (!mounted) return;
+    // Invalidate pending scrolls when focus moves again. Otherwise stale
+    // ensureVisible animations can compete to move toward old cards.
+    final requestId = ++_scrollRequestId;
     final focused =
         widget.ringOnlyWhenPrimary ? _node.hasPrimaryFocus : _node.hasFocus;
     if (focused != _focused) setState(() => _focused = focused);
     if (!focused) return;
-    // Scroll focused card into view on BOTH axes — horizontal rows need
-    // horizontal scrolling; the main page scroller needs vertical scrolling.
-    // Using addPostFrameCallback ensures the render object is positioned.
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      // Vertical scroll first (the page scroller)
+      if (!mounted || requestId != _scrollRequestId || !_node.hasFocus) {
+        return;
+      }
+      // ensureVisible still handles nested horizontal and vertical scrollables.
+      // A shorter transition keeps movement responsive to a TV remote.
       Scrollable.ensureVisible(
         context,
         alignment: 0.35,
-        duration: const Duration(milliseconds: 200),
+        duration: const Duration(milliseconds: 120),
         curve: Curves.easeOutCubic,
         alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
       );
@@ -228,9 +239,13 @@ class _TvFocusableState extends State<TvFocusable>
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     final custom = widget.onKeyEvent?.call(node, event);
     if (custom != null && custom != KeyEventResult.ignored) return custom;
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-      return KeyEventResult.ignored;
+    // Custom directional controls still receive repeats above. Consume
+    // repeated activation keys without firing again, so neither this wrapper
+    // nor an ancestor ActivateIntent can repeat an action while OK is held.
+    if (event is KeyRepeatEvent && _activateKeys.contains(event.logicalKey)) {
+      return KeyEventResult.handled;
     }
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (!_activateKeys.contains(event.logicalKey)) {
       return KeyEventResult.ignored;
     }
@@ -315,7 +330,7 @@ class _TvFocusableState extends State<TvFocusable>
                       ),
                     ),
                   ),
-                if (_showFocus && showRing) _buildRing(),
+                if (_showFocus && showRing && widget.showFocusRing) _buildRing(),
               ],
             ),
           ),
@@ -431,7 +446,21 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
   };
 
   FocusScopeNode? _seenScope;
+  FocusScopeNode? _lastFocusedScope;
   int _seenDescendants = -1;
+  bool _restoreScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_onFocusManagerChanged);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_onFocusManagerChanged);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -440,6 +469,72 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
       onKeyEvent: _onDirectionKey,
       child: widget.child,
     );
+  }
+
+  bool _focusNeedsRecovery(FocusNode? focus) {
+    if (focus == null || identical(focus, FocusManager.instance.rootScope)) {
+      return true;
+    }
+    if (focus.context == null) return true;
+    if (focus is FocusScopeNode) {
+      final child = focus.focusedChild;
+      return child == null || child.context == null;
+    }
+    return false;
+  }
+
+  /// Remember the last live scope so removing its focused card does not strand
+  /// the user at the root scope with no visible focus ring.
+  void _onFocusManagerChanged() {
+    final focus = FocusManager.instance.primaryFocus;
+    if (_focusNeedsRecovery(focus)) {
+      final scope = focus is FocusScopeNode ? focus : _lastFocusedScope;
+      _scheduleFocusRestore(scope);
+      return;
+    }
+
+    if (focus is FocusScopeNode) {
+      _lastFocusedScope = focus;
+    } else if (focus?.context != null) {
+      _lastFocusedScope = focus!.nearestScope;
+    }
+  }
+
+  void _scheduleFocusRestore(FocusScopeNode? requestedScope) {
+    if (_restoreScheduled || requestedScope == null) return;
+    _restoreScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _restoreScheduled = false;
+      if (!mounted || !_focusNeedsRecovery(FocusManager.instance.primaryFocus)) {
+        return;
+      }
+
+      final scope =
+          requestedScope.context != null ? requestedScope : _lastFocusedScope;
+      if (scope == null || scope.context == null || !scope.canRequestFocus) {
+        return;
+      }
+      final candidates = scope.traversalDescendants
+          .where((candidate) =>
+              candidate.context != null &&
+              candidate.canRequestFocus &&
+              !candidate.skipTraversal)
+          .toList(growable: false);
+      if (candidates.isEmpty) return;
+
+      // Re-enter the same page/screen scope first. If its former child was
+      // removed, advance to the first remaining eligible control.
+      scope.requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            scope.context == null ||
+            !identical(FocusManager.instance.primaryFocus, scope) ||
+            scope.focusedChild != null) {
+          return;
+        }
+        scope.nextFocus();
+      });
+    });
   }
 
   /// Drops stale hop memory when the focus tree changes so new rows are
@@ -521,9 +616,17 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
 /// `SliverAppBar` title lives inside the same viewport as the cards, which is
 /// exactly the scroll position the exclusion has to track.
 class TvChrome extends StatefulWidget {
-  const TvChrome({super.key, required this.child});
+  const TvChrome({
+    super.key,
+    required this.child,
+    this.excludeWhenScrolled = true,
+  });
 
   final Widget child;
+
+  /// Whether scrolling hides the chrome's children from D-pad traversal.
+  /// Pinned search fields must remain reachable even after the page scrolls.
+  final bool excludeWhenScrolled;
 
   @override
   State<TvChrome> createState() => _TvChromeState();
@@ -565,7 +668,10 @@ class _TvChromeState extends State<TvChrome> {
 
   @override
   Widget build(BuildContext context) {
-    return ExcludeFocusTraversal(excluding: _scrolled, child: widget.child);
+    return ExcludeFocusTraversal(
+      excluding: widget.excludeWhenScrolled && _scrolled,
+      child: widget.child,
+    );
   }
 }
 

@@ -235,111 +235,160 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
 
   Future<void> _promptAdd(BuildContext context, ProfileService service) async {
     final controller = TextEditingController();
+    final fieldFocusNode = FocusNode(debugLabel: 'New profile name');
     final useTvKeyboard = context.read<SettingsService>().useTvLayout;
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) {
         var keyboardOpen = useTvKeyboard;
         return StatefulBuilder(
-          builder: (ctx, setDialogState) => AlertDialog(
-            backgroundColor: AppColors.surfaceContainerHigh,
-            title: const Text('New profile',
-                style: TextStyle(color: Colors.white)),
-            content: SizedBox(
-              width: 480,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: controller,
-                    autofocus: !useTvKeyboard,
-                    readOnly: useTvKeyboard,
-                    onTap: useTvKeyboard
-                        ? () => setDialogState(() => keyboardOpen = true)
-                        : null,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      hintText: 'Profile name',
-                      hintStyle:
-                          TextStyle(color: AppColors.onSurfaceVariant),
-                    ),
-                  ),
-                  if (useTvKeyboard && keyboardOpen) ...[
-                    const SizedBox(height: 12),
-                    TvKeyboard(
-                      text: controller.text,
-                      submitLabel: 'Done',
-                      onCharacter: (character) {
-                        final selection = controller.selection;
-                        final start = selection.isValid
-                            ? selection.start
-                            : controller.text.length;
-                        final end = selection.isValid
-                            ? selection.end
-                            : controller.text.length;
-                        final value = controller.text.replaceRange(
-                            start, end, character);
-                        controller.value = TextEditingValue(
-                          text: value,
-                          selection: TextSelection.collapsed(
-                              offset: start + character.length),
-                        );
-                        setDialogState(() {});
-                      },
-                      onBackspace: () {
-                        final selection = controller.selection;
-                        final start = selection.isValid
-                            ? selection.start
-                            : controller.text.length;
-                        final end = selection.isValid
-                            ? selection.end
-                            : controller.text.length;
-                        if (start == end && start > 0) {
-                          controller.value = TextEditingValue(
-                            text: controller.text.replaceRange(
-                                start - 1, start, ''),
-                            selection:
-                                TextSelection.collapsed(offset: start - 1),
-                          );
-                        } else if (start != end) {
-                          controller.value = TextEditingValue(
-                            text: controller.text.replaceRange(start, end, ''),
-                            selection: TextSelection.collapsed(offset: start),
-                          );
-                        }
-                        setDialogState(() {});
-                      },
-                      onClear: () {
-                        controller.clear();
-                        setDialogState(() {});
-                      },
-                      onSubmit: () =>
-                          Navigator.pop(ctx, controller.text),
-                      onDismiss: () =>
-                          setDialogState(() => keyboardOpen = false),
-                    ),
-                  ],
-                ],
+          builder: (ctx, setDialogState) => PopScope<Object?>(
+            // The first Back press belongs to the keyboard, not the dialog
+            // route. This also covers remotes that send Android system Back
+            // instead of a Flutter key event.
+            canPop: !keyboardOpen,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop && keyboardOpen) {
+                setDialogState(() => keyboardOpen = false);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (fieldFocusNode.context != null) {
+                    fieldFocusNode.requestFocus();
+                  }
+                });
+              }
+            },
+            child: AlertDialog(
+              backgroundColor: AppColors.surfaceContainerHigh,
+              title: const Text('New profile',
+                  style: TextStyle(color: Colors.white)),
+              content: SizedBox(
+                width: 480,
+                height: keyboardOpen
+                    ? (MediaQuery.sizeOf(ctx).height * 0.64)
+                        .clamp(250.0, 360.0)
+                        .toDouble()
+                    : null,
+                child: keyboardOpen
+                    ? Stack(
+                        children: [
+                          Align(
+                            alignment: Alignment.topCenter,
+                            child: TextField(
+                              controller: controller,
+                              focusNode: fieldFocusNode,
+                              autofocus: false,
+                              readOnly: true,
+                              onTap: () =>
+                                  setDialogState(() => keyboardOpen = true),
+                              style: const TextStyle(color: Colors.white),
+                              decoration: const InputDecoration(
+                                hintText: 'Profile name',
+                                hintStyle: TextStyle(
+                                    color: AppColors.onSurfaceVariant),
+                              ),
+                            ),
+                          ),
+                          Align(
+                            alignment: Alignment.bottomCenter,
+                            child: TvKeyboard(
+                              text: controller.text,
+                              submitLabel: 'Done',
+                              onCharacter: (character) {
+                                final selection = controller.selection;
+                                final start = selection.isValid
+                                    ? selection.start
+                                    : controller.text.length;
+                                final end = selection.isValid
+                                    ? selection.end
+                                    : controller.text.length;
+                                final value = controller.text.replaceRange(
+                                    start, end, character);
+                                controller.value = TextEditingValue(
+                                  text: value,
+                                  selection: TextSelection.collapsed(
+                                      offset: start + character.length),
+                                );
+                                setDialogState(() {});
+                              },
+                              onBackspace: () {
+                                final selection = controller.selection;
+                                final start = selection.isValid
+                                    ? selection.start
+                                    : controller.text.length;
+                                final end = selection.isValid
+                                    ? selection.end
+                                    : controller.text.length;
+                                if (start == end && start > 0) {
+                                  controller.value = TextEditingValue(
+                                    text: controller.text.replaceRange(
+                                        start - 1, start, ''),
+                                    selection: TextSelection.collapsed(
+                                        offset: start - 1),
+                                  );
+                                } else if (start != end) {
+                                  controller.value = TextEditingValue(
+                                    text: controller.text.replaceRange(
+                                        start, end, ''),
+                                    selection:
+                                        TextSelection.collapsed(offset: start),
+                                  );
+                                }
+                                setDialogState(() {});
+                              },
+                              onClear: () {
+                                controller.clear();
+                                setDialogState(() {});
+                              },
+                              onSubmit: () =>
+                                  Navigator.pop(ctx, controller.text),
+                              onDismiss: () {
+                                setDialogState(() => keyboardOpen = false);
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  if (fieldFocusNode.context != null) {
+                                    fieldFocusNode.requestFocus();
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                        ],
+                      )
+                    : TextField(
+                        controller: controller,
+                        focusNode: fieldFocusNode,
+                        autofocus: !useTvKeyboard,
+                        readOnly: useTvKeyboard,
+                        onTap: useTvKeyboard
+                            ? () => setDialogState(() => keyboardOpen = true)
+                            : null,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: const InputDecoration(
+                          hintText: 'Profile name',
+                          hintStyle:
+                              TextStyle(color: AppColors.onSurfaceVariant),
+                        ),
+                      ),
               ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  style: TextButton.styleFrom(
+                      foregroundColor: AppColors.onSurfaceVariant),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, controller.text),
+                  style: TextButton.styleFrom(
+                      foregroundColor: AppColors.primaryLight),
+                  child: const Text('Create'),
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                style: TextButton.styleFrom(
-                    foregroundColor: AppColors.onSurfaceVariant),
-                child: const Text('Cancel'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, controller.text),
-                style: TextButton.styleFrom(
-                    foregroundColor: AppColors.primaryLight),
-                child: const Text('Create'),
-              ),
-            ],
           ),
         );
       },
     );
+    fieldFocusNode.dispose();
     controller.dispose();
     if (name != null && name.trim().isNotEmpty) {
       await service.addProfile(name: name);
