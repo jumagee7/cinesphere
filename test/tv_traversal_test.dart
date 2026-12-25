@@ -56,6 +56,29 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets(
+      'focus returns to a remaining item when the focused row is removed',
+      (tester) async {
+    await pumpHome(tester);
+
+    nodes['poster2']!.requestFocus();
+    await tester.pumpAndSettle();
+    expect(nodes['poster2']!.hasPrimaryFocus, isTrue);
+
+    // Simulate a feed refresh removing the card currently holding focus.
+    homeKey.currentState!.setShowRow(false);
+    await tester.pumpAndSettle();
+
+    expect(
+      nodes.values.any(
+        (node) => node.context != null && node.hasPrimaryFocus,
+      ),
+      isTrue,
+      reason: 'removing the focused card must return the ring to a live item '
+          'in the same page scope',
+    );
+  });
+
   testWidgets('up from the premiere banner climbs to the poster row',
       (tester) async {
     await pumpHome(tester);
