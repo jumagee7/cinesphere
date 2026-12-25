@@ -1409,9 +1409,6 @@ class StreamProxyService {
         if (byLowerHeight != 0) return byLowerHeight;
         return b.bandwidth.compareTo(a.bandwidth);
       });
-      variants
-        ..clear()
-        ..addAll(candidates);
     }
 
     final sb = StringBuffer();
