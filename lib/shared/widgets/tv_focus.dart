@@ -529,18 +529,11 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
           .toList(growable: false);
       if (candidates.isEmpty) return;
 
-      // Re-enter the same page/screen scope first. If its former child was
-      // removed, advance to the first remaining eligible control.
-      scope.requestFocus();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            scope.context == null ||
-            !identical(FocusManager.instance.primaryFocus, scope) ||
-            scope.focusedChild != null) {
-          return;
-        }
-        scope.nextFocus();
-      });
+      // Request a live descendant directly. Re-focusing the scope can restore
+      // its remembered child, which may be the detached node that triggered
+      // recovery; in that case scope.nextFocus() is never reached. The
+      // traversalDescendants iterable is already in traversal order.
+      candidates.first.requestFocus();
     });
   }
 
