@@ -1360,7 +1360,10 @@ class StreamProxyService {
         return (b.height > 0 ? b.height : 0)
             .compareTo(a.height > 0 ? a.height : 0);
       });
-    _log('HLS variants discovered: ${_knownVariants.map((v) => '${v.height}p/${v.bandwidth}bps').join(', ')}');
+    final variantSummary = _knownVariants
+        .map((variant) => '${variant.height}p/${variant.bandwidth}bps')
+        .join(', ');
+    _log('HLS variants discovered: $variantSummary');
 
     if (keepAllForAuto) {
       // Put a balanced 720p variant first so frame 1 starts quickly without
@@ -1428,7 +1431,10 @@ class StreamProxyService {
       // Emit only the selected variant when a fixed quality target is requested
       // so ExoPlayer stays locked to the chosen resolution.
       final best = variants.first;
-      _log('HLS rendition selected: ${best.height}p/${best.bandwidth}bps (target=${_qualityTargetHeightOverride ?? _qualityTarget.name})');
+      _log(
+        'HLS rendition selected: ${best.height}p/${best.bandwidth}bps '
+        '(target=${_qualityTargetHeightOverride ?? _qualityTarget.name})',
+      );
       sb.writeln(best.tag);
       sb.writeln(best.url);
     }
