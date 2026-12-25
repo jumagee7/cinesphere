@@ -75,6 +75,11 @@ class LiveTvService extends ChangeNotifier {
 
   final http.Client _client;
 
+  /// Health probes update independently from channel/EPG data. Keeping this
+  /// notifier separate prevents probe completions from rebuilding the whole
+  /// Live TV route and its expensive match/category sections.
+  final ValueNotifier<int> healthRevision = ValueNotifier<int>(0);
+
   /// Exposed so the UI can prefetch manifests (e.g. audio track discovery).
   http.Client get client => _client;
 
@@ -731,7 +736,7 @@ class LiveTvService extends ChangeNotifier {
       _healthNotifyTimer = null;
       if (_healthDirty) {
         _healthDirty = false;
-        notifyListeners();
+        healthRevision.value++;
       }
     });
   }
@@ -780,6 +785,7 @@ class LiveTvService extends ChangeNotifier {
   @override
   void dispose() {
     _healthNotifyTimer?.cancel();
+    healthRevision.dispose();
     super.dispose();
   }
 }

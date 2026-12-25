@@ -832,7 +832,6 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
           child: _ChannelCard(
             channel: visible[i],
             epg: svc.nowNext(visible[i]),
-            health: svc.healthOf(visible[i]),
             isFavorite: svc.isFavorite(visible[i]),
             onFavorite: () => svc.toggleFavorite(visible[i]),
             onTap: () => _play(visible[i]),
@@ -891,7 +890,6 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
 class _ChannelCard extends StatefulWidget {
   final LiveChannel channel;
   final ({EpgProgramme? now, EpgProgramme? next}) epg;
-  final LiveChannelHealth health;
   final bool isFavorite;
   final VoidCallback onFavorite;
   final VoidCallback onTap;
@@ -899,7 +897,6 @@ class _ChannelCard extends StatefulWidget {
   const _ChannelCard({
     required this.channel,
     required this.epg,
-    required this.health,
     required this.isFavorite,
     required this.onFavorite,
     required this.onTap,
@@ -924,8 +921,17 @@ class _ChannelCardState extends State<_ChannelCard> {
 
   @override
   Widget build(BuildContext context) {
+    final service = context.read<LiveTvService>();
+    return ValueListenableBuilder<int>(
+      valueListenable: service.healthRevision,
+      builder: (context, _, __) =>
+          _buildCard(context, service.healthOf(widget.channel)),
+    );
+  }
+
+  Widget _buildCard(BuildContext context, LiveChannelHealth health) {
     final channel = widget.channel;
-    final dead = widget.health == LiveChannelHealth.dead;
+    final dead = health == LiveChannelHealth.dead;
     return TvFocusable(
       borderRadius: 14,
       semanticLabel:
