@@ -1475,21 +1475,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
   }
 
-  /// Actual decoded output size when the platform reports it. Before the
-  /// decoder publishes dimensions, a manually chosen in-player resolution is
-  /// only a target; Settings preferences are never reported as actual output.
+  /// Actual decoded output size only. A requested/manual resolution is a
+  /// target, not proof of the rendition currently being decoded.
   int get _reportedVideoHeight {
     final controller = _controller;
-    final actual = controller != null && controller.value.isInitialized
-        ? controller.value.size.height.round()
+    if (controller == null || !controller.value.isInitialized) return 0;
+    final size = controller.value.size;
+    final width = size.width.round();
+    final height = size.height.round();
+    // Portrait video is commonly encoded as 1080x1920 but is still a
+    // 1080-class rendition. Use the shorter dimension for the p-label.
+    final actual = width > 0 && height > 0
+        ? (width < height ? width : height)
         : 0;
-    if (actual > 0) return actual;
-    return _manualResolutionHeight ?? 0;
+    return actual > 0 ? actual : 0;
   }
 
   String get _qualityPillLabel {
     final height = _reportedVideoHeight;
     if (height > 0) return '${height}p';
+    // Never present a requested target as the actual decoded resolution.
+    if (_manualResolutionHeight case final target?) return '${target}p target';
     // Native HLS Auto may change renditions without the proxy's served rung
     // tracking those changes. Do not present that rung as the actual output.
     if (_quality == VideoQuality.auto) return 'Auto';
@@ -4493,10 +4499,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
       } catch (_) {}
     }
-    final actualCurrentHeight =
+    final actualSize =
         activeController != null && activeController.value.isInitialized
-            ? activeController.value.size.height.round()
-            : 0;
+            ? activeController.value.size
+            : Size.zero;
+    final actualCurrentHeight = actualSize.width > 0 && actualSize.height > 0
+        ? (actualSize.width < actualSize.height
+            ? actualSize.width.round()
+            : actualSize.height.round())
+        : 0;
     // Keep the list restricted to renditions actually advertised by the
     // manifest/player. Only use the decoder's observed output as a last-resort
     // option when neither source exposes a rendition list.
