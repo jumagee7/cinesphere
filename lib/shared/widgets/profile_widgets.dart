@@ -235,6 +235,7 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
 
   Future<void> _promptAdd(BuildContext context, ProfileService service) async {
     final controller = TextEditingController();
+    final fieldFocusNode = FocusNode(debugLabel: 'New profile name');
     final useTvKeyboard = context.read<SettingsService>().useTvLayout;
     final name = await showDialog<String>(
       context: context,
@@ -249,6 +250,11 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
             onPopInvokedWithResult: (didPop, _) {
               if (!didPop && keyboardOpen) {
                 setDialogState(() => keyboardOpen = false);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (fieldFocusNode.context != null) {
+                    fieldFocusNode.requestFocus();
+                  }
+                });
               }
             },
             child: AlertDialog(
@@ -268,6 +274,7 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
                             alignment: Alignment.topCenter,
                             child: TextField(
                               controller: controller,
+                              focusNode: fieldFocusNode,
                               autofocus: false,
                               readOnly: true,
                               onTap: () =>
@@ -341,7 +348,12 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
                       )
                     : TextField(
                         controller: controller,
+                        focusNode: fieldFocusNode,
                         autofocus: !useTvKeyboard,
+                        readOnly: useTvKeyboard,
+                        onTap: useTvKeyboard
+                            ? () => setDialogState(() => keyboardOpen = true)
+                            : null,
                         style: const TextStyle(color: Colors.white),
                         decoration: const InputDecoration(
                           hintText: 'Profile name',
@@ -369,6 +381,7 @@ class _ProfileSwitcherSheetState extends State<_ProfileSwitcherSheet> {
         );
       },
     );
+    fieldFocusNode.dispose();
     controller.dispose();
     if (name != null && name.trim().isNotEmpty) {
       await service.addProfile(name: name);
