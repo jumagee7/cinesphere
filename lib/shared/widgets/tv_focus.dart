@@ -99,6 +99,7 @@ class TvFocusable extends StatefulWidget {
     this.enabled = true,
     this.onKeyEvent,
     this.ringOnlyWhenPrimary = false,
+    this.showFocusRing = true,
     this.focusOverlayColor,
   });
 
@@ -142,6 +143,10 @@ class TvFocusable extends StatefulWidget {
   /// its nested controls is. Rows that carry their own action buttons need
   /// this so the card outline doesn't stack with the button's ring.
   final bool ringOnlyWhenPrimary;
+
+  /// Whether this focusable paints the standard focus ring. Media artwork can
+  /// use restrained scaling as its focus affordance without an extra outline.
+  final bool showFocusRing;
 
   /// Optional overlay color painted over the child while focused.
   ///
@@ -325,7 +330,7 @@ class _TvFocusableState extends State<TvFocusable>
                       ),
                     ),
                   ),
-                if (_showFocus && showRing) _buildRing(),
+                if (_showFocus && showRing && widget.showFocusRing) _buildRing(),
               ],
             ),
           ),
@@ -611,9 +616,17 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
 /// `SliverAppBar` title lives inside the same viewport as the cards, which is
 /// exactly the scroll position the exclusion has to track.
 class TvChrome extends StatefulWidget {
-  const TvChrome({super.key, required this.child});
+  const TvChrome({
+    super.key,
+    required this.child,
+    this.excludeWhenScrolled = true,
+  });
 
   final Widget child;
+
+  /// Whether scrolling hides the chrome's children from D-pad traversal.
+  /// Pinned search fields must remain reachable even after the page scrolls.
+  final bool excludeWhenScrolled;
 
   @override
   State<TvChrome> createState() => _TvChromeState();
@@ -655,7 +668,10 @@ class _TvChromeState extends State<TvChrome> {
 
   @override
   Widget build(BuildContext context) {
-    return ExcludeFocusTraversal(excluding: _scrolled, child: widget.child);
+    return ExcludeFocusTraversal(
+      excluding: widget.excludeWhenScrolled && _scrolled,
+      child: widget.child,
+    );
   }
 }
 
