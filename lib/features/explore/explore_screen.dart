@@ -906,6 +906,9 @@ class _ExploreScreenState extends State<ExploreScreen>
       toolbarHeight: 76,
       titleSpacing: 0,
       title: TvChrome(
+        // This app bar is pinned, so the search field must remain in the
+        // traversal tree even after the Explore list scrolls.
+        excludeWhenScrolled: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Row(
