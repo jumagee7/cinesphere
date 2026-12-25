@@ -313,7 +313,7 @@ void main() {
     });
   });
 
-  testWidgets('HLS resolution changes select native track without reloading',
+  testWidgets('HLS resolution changes reload the proxy at the selected rendition',
       (tester) async {
     await asAndroid(() async {
       platform.videoTrackSupportAvailable = true;
@@ -348,7 +348,7 @@ void main() {
         ),
       );
       await settle(tester);
-      expect(platform.selectedVideoTracks.last?.id, '0_1');
+      expect(platform.selectedVideoTracks, isEmpty);
       expect(platform.createdOptions, hasLength(1));
 
       // The player indicator reports the fake decoder's actual 1080p output,
@@ -360,15 +360,41 @@ void main() {
       await tester.tap(fullHdOption);
       await settle(tester);
 
-      expect(platform.selectedVideoTracks.last?.id, '0_2');
-      expect(platform.createdOptions, hasLength(1));
+      expect(platform.selectedVideoTracks, isEmpty);
+      expect(
+        platform.createdOptions.length,
+        greaterThan(1),
+        reason: 'Proxy-backed HLS must reload its single selected rendition.',
+      );
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 2));
     });
   });
 
-  testWidgets('Auto HLS through proxy starts at a safe adaptive rung', (tester) async {
+  testWidgets('Back closes a player quality sheet without leaving playback',
+      (tester) async {
+    await tester.pumpWidget(_playerApp(
+      _episode,
+      videoUrl: 'https://media.example/master.m3u8',
+    ));
+    await settle(tester);
+
+    await tester.tap(find.text('1080p'));
+    await tester.pumpAndSettle();
+    expect(find.text('Video Quality'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(VideoPlayerScreen), findsOneWidget);
+    expect(find.text('Video Quality'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('Auto HLS through proxy uses the proxy quality ladder', (tester) async {
     await asAndroid(() async {
       platform.videoTrackSupportAvailable = true;
       platform.videoTracks = const [
@@ -406,13 +432,8 @@ void main() {
 
       expect(
         platform.selectedVideoTracks,
-        isNotEmpty,
-        reason: 'Auto must explicitly enable native adaptive track selection.',
-      );
-      expect(
-        platform.selectedVideoTracks.last?.height,
-        720,
-        reason: 'Proxied Auto must start at 720p; loopback throughput is not a valid ABR signal.',
+        isEmpty,
+        reason: 'Proxy-backed Auto must not delegate rendition selection to loopback ABR.',
       );
       expect(platform.createdOptions, hasLength(1));
 
