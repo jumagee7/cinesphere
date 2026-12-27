@@ -743,8 +743,9 @@ class _ExploreScreenState extends State<ExploreScreen>
                     _buildRecentSearches(),
                   SliverPersistentHeader(
                     pinned: true,
-                    delegate:
-                        StickyFilterHeaderDelegate(child: _buildCategories()),
+                    delegate: StickyFilterHeaderDelegate(
+                      child: TvChrome(child: _buildCategories()),
+                    ),
                   ),
                   if (showGenreGrid && !metrics.couch) ..._genreGridSlivers(),
                   SliverToBoxAdapter(
