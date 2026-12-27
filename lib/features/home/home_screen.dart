@@ -49,6 +49,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _heroPageIndex = 0;
   final FocusNode _firstFilterFocusNode =
       FocusNode(debugLabel: 'Home first sticky filter');
+  final FocusNode _castFocusNode = FocusNode(debugLabel: 'Home Cast action');
   String? _kidsFeedProfileKey;
 
   /// Subtree handle for the hero carousel: its `hasFocus` is true whenever a
@@ -274,6 +275,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _heroController.dispose();
     _heroFocusNode.dispose();
     _firstFilterFocusNode.dispose();
+    _castFocusNode.dispose();
     for (final node in _heroWatchFocusNodes.values) {
       node.dispose();
     }
@@ -678,7 +680,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
               const Spacer(),
-              _appBarIcon(Icons.cast_rounded, onTap: _showHomeCastSheet),
+              _appBarIcon(Icons.cast_rounded, onTap: _showHomeCastSheet, focusNode: _castFocusNode),
               const SizedBox(width: 8),
               _appBarIcon(
                 Icons.search_rounded,
@@ -714,8 +716,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return KeyEventResult.ignored;
   }
 
-  Widget _appBarIcon(IconData icon, {VoidCallback? onTap}) {
+  Widget _appBarIcon(IconData icon, {VoidCallback? onTap, FocusNode? focusNode}) {
     return TvFocusable(
+      focusNode: focusNode,
       onSelect: onTap,
       semanticLabel: 'Vyro action',
       scale: 1.1,
@@ -736,7 +739,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildFilterChips() {
-    return SizedBox(
+    return Focus(
+      onKeyEvent: _handleFilterKey,
+      child: SizedBox(
       height: 40,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
@@ -756,7 +761,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
+      ),
     );
+  }
+
+  KeyEventResult _handleFilterKey(FocusNode node, KeyEvent event) {
+    if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+        event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      final ctx = node.context;
+      final scrollable = ctx == null
+          ? null
+          : Scrollable.maybeOf(ctx, axis: Axis.vertical);
+      if (scrollable != null && scrollable.position.pixels <= 4) {
+        _castFocusNode.requestFocus();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   Widget _buildHeroCarousel() {
