@@ -7907,6 +7907,7 @@ class _SeekBarState extends State<_SeekBar> {
   double _dragFraction = 0;
   bool _keyboardScrubbing = false;
   double _keyboardSeekSeconds = 0;
+  int _keyboardRepeatCount = 0;
 
   double get _progressFraction {
     final total = widget.duration.inMilliseconds;
@@ -7959,9 +7960,27 @@ class _SeekBarState extends State<_SeekBar> {
           if (!_keyboardScrubbing) {
             _keyboardSeekSeconds = widget.position.inMilliseconds / 1000.0;
             _keyboardScrubbing = true;
+            _keyboardRepeatCount = 0;
             widget.onScrubStart();
           }
-          final step = event is KeyRepeatEvent ? 1.0 : 3.0;
+
+          // A tap jumps by 10 seconds. Holding the remote accelerates through
+          // the timeline so long movies do not require hundreds of repeats.
+          // Repeat events ramp from fine control to larger jumps.
+          final double step;
+          if (event is KeyDownEvent) {
+            _keyboardRepeatCount = 0;
+            step = 10.0;
+          } else {
+            _keyboardRepeatCount++;
+            step = _keyboardRepeatCount <= 2
+                ? 5.0
+                : _keyboardRepeatCount <= 5
+                    ? 10.0
+                    : _keyboardRepeatCount <= 10
+                        ? 20.0
+                        : 30.0;
+          }
           final target = (_keyboardSeekSeconds + direction * step)
               .clamp(0.0, totalSeconds)
               .toDouble();
