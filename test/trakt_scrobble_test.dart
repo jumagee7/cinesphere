@@ -55,16 +55,35 @@ void main() {
         title: 'Heat',
         imdbId: 'tt0113277',
         tmdbId: 949,
+        year: 1995,
         progress: 40,
       );
 
       expect(body['movie'], {
         'title': 'Heat',
+        'year': 1995,
         'ids': {'imdb': 'tt0113277', 'tmdb': 949},
       });
       expect(body['show'], isNull);
       expect(body['episode'], isNull);
       expect(body['progress'], 40);
+    });
+
+    test('same-title 2026 movie carries its year and remains a movie', () {
+      final body = TraktService.scrobbleBody(
+        title: 'Supergirl',
+        tmdbId: 1234567,
+        year: 2026,
+        progress: 40,
+      );
+
+      expect(body['movie'], {
+        'title': 'Supergirl',
+        'year': 2026,
+        'ids': {'tmdb': 1234567},
+      });
+      expect(body['show'], isNull);
+      expect(body['episode'], isNull);
     });
 
     test('an episode is a show + episode, never a movie', () {
