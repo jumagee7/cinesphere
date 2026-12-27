@@ -664,7 +664,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       title: TvChrome(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
+          child: Focus(
+            onKeyEvent: _handleHomeAppBarKey,
+            child: Row(
             children: [
               const VyroLogo(size: 34),
               const SizedBox(width: 10),
@@ -697,9 +699,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const ProfileAvatarButton(),
             ],
           ),
+          ),
         ),
       ),
     );
+  }
+
+  KeyEventResult _handleHomeAppBarKey(FocusNode node, KeyEvent event) {
+    if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+        event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      _firstFilterFocusNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   Widget _appBarIcon(IconData icon, {VoidCallback? onTap}) {
