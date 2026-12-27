@@ -64,10 +64,10 @@ class PlaybackBufferConfig {
   /// the downloader.
   static const PlaybackBufferConfig vod = PlaybackBufferConfig(
     prefetchSegments: 4,
-    stallDowngradeThreshold: Duration(seconds: 5),
-    stallQualityCooldown: Duration(seconds: 25),
-    slowSamplesToDowngrade: 4,
-    throughputSampleInterval: Duration(seconds: 3),
+    stallDowngradeThreshold: Duration(milliseconds: 1800),
+    stallQualityCooldown: Duration(seconds: 6),
+    slowSamplesToDowngrade: 2,
+    throughputSampleInterval: Duration(seconds: 2),
     // No live edge racing the downloader, so a pinned quality can bank a
     // generous cushion ahead of the playhead.
     readAheadSeconds: 45,

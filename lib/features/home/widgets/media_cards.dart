@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:percent_indicator/linear_percent_indicator.dart';
 import 'package:provider/provider.dart';
@@ -25,12 +26,14 @@ class PosterCard extends StatelessWidget {
   final Movie movie;
   final VoidCallback? onTap;
   final double width;
+  final VoidCallback? onLeftBoundary;
 
   const PosterCard({
     super.key,
     required this.movie,
     this.onTap,
     this.width = 140,
+    this.onLeftBoundary,
   });
 
   @override
@@ -59,6 +62,16 @@ class PosterCard extends StatelessWidget {
       scale: 1.04,
       showFocusRing: false,
       onSelect: select,
+      onKeyEvent: (node, event) {
+        if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+            event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+            identical(FocusManager.instance.primaryFocus, node) &&
+            onLeftBoundary != null) {
+          onLeftBoundary!();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
       semanticLabel: movie.title,
       borderRadius: radius,
       ringBottomInset: _posterCaption,
@@ -400,12 +413,14 @@ class LandscapeCardFromMovie extends StatelessWidget {
   final Movie movie;
   final VoidCallback? onTap;
   final double width;
+  final VoidCallback? onLeftBoundary;
 
   const LandscapeCardFromMovie({
     super.key,
     required this.movie,
     this.onTap,
     this.width = 220,
+    this.onLeftBoundary,
   });
 
   @override
@@ -434,6 +449,16 @@ class LandscapeCardFromMovie extends StatelessWidget {
       scale: 1.04,
       showFocusRing: false,
       onSelect: select,
+      onKeyEvent: (node, event) {
+        if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+            event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+            identical(FocusManager.instance.primaryFocus, node) &&
+            onLeftBoundary != null) {
+          onLeftBoundary!();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
       semanticLabel: movie.title,
       borderRadius: radius,
       ringBottomInset: _landscapeCaption,

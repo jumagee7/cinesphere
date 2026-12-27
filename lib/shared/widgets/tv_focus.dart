@@ -413,6 +413,28 @@ class TvButton extends StatelessWidget {
       );
 }
 
+/// Opts a route or subtree out of the global scroll-to-boundary fallback.
+///
+/// Screens with their own directional interaction model (notably the video
+/// player) keep full ownership of their D-pad behavior.
+class TvScrollBoundaryScope extends InheritedWidget {
+  const TvScrollBoundaryScope({
+    super.key,
+    required this.enabled,
+    required super.child,
+  });
+
+  final bool enabled;
+
+  static bool isEnabled(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<TvScrollBoundaryScope>()?.enabled ??
+      true;
+
+  @override
+  bool updateShouldNotify(TvScrollBoundaryScope oldWidget) =>
+      enabled != oldWidget.enabled;
+}
+
 /// Keeps a D-pad page climbable when its chrome has stepped out of traversal.
 ///
 /// [TvChrome] hides the pinned bar while the page is scrolled, so up walks the
@@ -565,9 +587,11 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
 
     final source = FocusManager.instance.primaryFocus;
     final ctx = source?.context;
-    if (ctx == null) return KeyEventResult.ignored;
+    if (ctx == null || !TvScrollBoundaryScope.isEnabled(ctx)) {
+      return KeyEventResult.ignored;
+    }
 
-    // ── Up: scroll page back to top so chrome becomes reachable ──────────
+    // ── Up: finish scrolling this page to its top before leaving it ───────
     if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
       final scrollable = Scrollable.maybeOf(ctx, axis: Axis.vertical);
       if (scrollable == null || scrollable.position.pixels <= 4) {
@@ -585,6 +609,26 @@ class _TvFocusLadderState extends State<TvFocusLadder> {
         if (scrollable.position.pixels <= 4) return;
         scrollable.position.animateTo(
           0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+      return KeyEventResult.ignored;
+    }
+
+    // ── Down: finish scrolling this page to its bottom before leaving it ──
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      final scrollable = Scrollable.maybeOf(ctx, axis: Axis.vertical);
+      if (scrollable == null || scrollable.position.extentAfter <= 4) {
+        return KeyEventResult.ignored;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!scrollable.mounted) return;
+        if (!identical(FocusManager.instance.primaryFocus, source)) return;
+        if (scrollable.position.extentAfter <= 4) return;
+        scrollable.position.animateTo(
+          scrollable.position.maxScrollExtent,
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );

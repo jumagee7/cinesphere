@@ -253,7 +253,7 @@ class _MainNavigationState extends State<MainNavigation>
   /// Downloads browses folders and swallows system back while nested, so it is
   /// told whether its tab is showing — a hidden page must not intercept back.
   Widget _screenFor(int i) => switch (i) {
-        0 => const HomeScreen(),
+        0 => HomeScreen(onRequestHomeNavFocus: _railNodeFor(0).requestFocus),
         1 => const ExploreScreen(),
         2 => DownloadsScreen(active: _currentIndex == i),
         3 => const LibraryScreen(),

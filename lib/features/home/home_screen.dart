@@ -31,7 +31,9 @@ import '../explore/explore_screen.dart';
 import '../notifications/notifications_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.onRequestHomeNavFocus});
+
+  final VoidCallback? onRequestHomeNavFocus;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -43,7 +45,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _heroAutoScrollTimer;
   bool _traktSyncing = false;
   bool _heroNavigating = false;
+  bool _heroReturningToFilters = false;
   int _heroPageIndex = 0;
+  final FocusNode _firstFilterFocusNode =
+      FocusNode(debugLabel: 'Home first sticky filter');
+  final FocusNode _castFocusNode = FocusNode(debugLabel: 'Home Cast action');
   String? _kidsFeedProfileKey;
 
   /// Subtree handle for the hero carousel: its `hasFocus` is true whenever a
@@ -156,9 +162,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         () => FocusNode(debugLabel: 'Hero watch now $index'),
       );
 
-  KeyEventResult _handleHeroKey(FocusNode _, KeyEvent event) {
+  KeyEventResult _handleHeroKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      // The hero is the final content stop above the pinned filter strip.
+      // Consume Up here so geometric traversal cannot escape to the Home rail.
+      // If the page is still scrolled, finish returning it to offset zero
+      // before making the sticky filters focusable again.
+      unawaited(_returnHomeToTopAndFocusFilters(node));
+      return KeyEventResult.handled;
     }
     final delta = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowLeft => -1,
@@ -168,6 +182,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (delta == 0) return KeyEventResult.ignored;
     unawaited(_moveHeroPage(delta));
     return KeyEventResult.handled;
+  }
+
+  Future<void> _returnHomeToTopAndFocusFilters(FocusNode source) async {
+    if (_heroReturningToFilters) return;
+    _heroReturningToFilters = true;
+    try {
+      final sourceContext = source.context;
+      final scrollable = sourceContext == null
+          ? null
+          : Scrollable.maybeOf(sourceContext, axis: Axis.vertical);
+      if (scrollable != null && scrollable.position.pixels > 4) {
+        await scrollable.position.animateTo(
+          0,
+          duration: const Duration(milliseconds: 360),
+          curve: Curves.easeOutCubic,
+        );
+        if (!mounted || !scrollable.mounted) return;
+        // Do not leave the hero transition a few pixels short of the true
+        // top; TvChrome uses this same 4px boundary to re-enter traversal.
+        if (scrollable.position.pixels > 4) {
+          scrollable.position.jumpTo(0);
+        }
+      }
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      _firstFilterFocusNode.requestFocus();
+    } finally {
+      _heroReturningToFilters = false;
+    }
   }
 
   Future<void> _moveHeroPage(int delta) async {
@@ -231,6 +274,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _heroAutoScrollTimer?.cancel();
     _heroController.dispose();
     _heroFocusNode.dispose();
+    _firstFilterFocusNode.dispose();
+    _castFocusNode.dispose();
     for (final node in _heroWatchFocusNodes.values) {
       node.dispose();
     }
@@ -298,7 +343,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _buildAppBar(),
           SliverPersistentHeader(
             pinned: true,
-            delegate: StickyFilterHeaderDelegate(child: _buildFilterChips()),
+            delegate: StickyFilterHeaderDelegate(
+              // The filter strip is pinned, so without this gate it remains a
+              // geometrically closer Up target than the rows and hero while
+              // the page is scrolled. Keep it out of D-pad traversal until
+              // the Home scroll view has returned fully to the top.
+              child: TvChrome(child: _buildFilterChips()),
+            ),
           ),
           // Hero carousel
           SliverToBoxAdapter(child: _buildHeroCarousel()),
@@ -615,7 +666,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       title: TvChrome(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
+          child: Focus(
+            onKeyEvent: _handleHomeAppBarKey,
+            child: Row(
             children: [
               const VyroLogo(size: 34),
               const SizedBox(width: 10),
@@ -627,7 +680,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
               const Spacer(),
-              _appBarIcon(Icons.cast_rounded, onTap: _showHomeCastSheet),
+              _appBarIcon(Icons.cast_rounded, onTap: _showHomeCastSheet, focusNode: _castFocusNode),
               const SizedBox(width: 8),
               _appBarIcon(
                 Icons.search_rounded,
@@ -648,13 +701,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const ProfileAvatarButton(),
             ],
           ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _appBarIcon(IconData icon, {VoidCallback? onTap}) {
+  KeyEventResult _handleHomeAppBarKey(FocusNode node, KeyEvent event) {
+    if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+        event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      _firstFilterFocusNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _appBarIcon(IconData icon, {VoidCallback? onTap, FocusNode? focusNode}) {
     return TvFocusable(
+      focusNode: focusNode,
       onSelect: onTap,
       semanticLabel: 'Vyro action',
       scale: 1.1,
@@ -675,7 +739,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildFilterChips() {
-    return SizedBox(
+    return Focus(
+      onKeyEvent: _handleFilterKey,
+      child: SizedBox(
       height: 40,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
@@ -683,6 +749,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         itemCount: _filters.length,
         separatorBuilder: (_, __) => const SizedBox(width: 8),
         itemBuilder: (_, i) => TvFocusable(
+          focusNode: i == 0 ? _firstFilterFocusNode : null,
           onSelect: () => _selectFilter(_filters[i]),
           semanticLabel: _filters[i],
           scale: 1.06,
@@ -694,7 +761,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
+      ),
     );
+  }
+
+  KeyEventResult _handleFilterKey(FocusNode node, KeyEvent event) {
+    if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+        event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      final ctx = node.context;
+      final scrollable = ctx == null
+          ? null
+          : Scrollable.maybeOf(ctx, axis: Axis.vertical);
+      if (scrollable != null && scrollable.position.pixels <= 4) {
+        _castFocusNode.requestFocus();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   Widget _buildHeroCarousel() {
@@ -753,18 +836,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return const SizedBox.shrink();
     }
 
+    final cardWidth = w * 0.94;
     return SizedBox(
-      height: _landscapeRowHeight(w),
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: userItems.length,
-        // Built-but-offscreen children are what directional focus traversal
-        // can move to, so a TV row must keep its neighbours alive.
-        scrollCacheExtent: ScrollCacheExtent.pixels(m.scrollCacheExtent),
-        separatorBuilder: (_, __) => SizedBox(width: m.rowGap),
-        itemBuilder: (_, i) =>
-            LandscapeCardFromMovie(movie: userItems[i], width: w),
+      height: _landscapeRowHeight(cardWidth),
+      child: TvRowGroup(
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: userItems.length,
+          // Built-but-offscreen children are what directional focus traversal
+          // can move to, so a TV row must keep its neighbours alive.
+          scrollCacheExtent: ScrollCacheExtent.pixels(m.scrollCacheExtent),
+          separatorBuilder: (_, __) => SizedBox(width: m.rowGap),
+          itemBuilder: (_, i) => LandscapeCardFromMovie(
+            movie: userItems[i],
+            width: cardWidth,
+            onLeftBoundary: i == 0 ? widget.onRequestHomeNavFocus : null,
+          ),
+        ),
       ),
     );
   }
@@ -783,21 +872,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _posterRow(List<Movie> movies) {
     final m = ScreenMetrics.of(context);
-    final w = m.posterWidth;
+    final cardWidth = m.posterWidth * 0.94;
 
     return SizedBox(
-      height: _posterRowHeight(w),
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: movies.length,
-        // Built-but-offscreen children are what directional focus traversal
-        // can move to, so a TV row must keep its neighbours alive.
-        scrollCacheExtent: ScrollCacheExtent.pixels(m.scrollCacheExtent),
-        separatorBuilder: (_, __) => SizedBox(width: m.rowGap),
-        itemBuilder: (_, i) => PosterCard(
-          movie: movies[i],
-          width: w,
+      height: _posterRowHeight(cardWidth),
+      child: TvRowGroup(
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: movies.length,
+          // Built-but-offscreen children are what directional focus traversal
+          // can move to, so a TV row must keep its neighbours alive.
+          scrollCacheExtent: ScrollCacheExtent.pixels(m.scrollCacheExtent),
+          separatorBuilder: (_, __) => SizedBox(width: m.rowGap),
+          itemBuilder: (_, i) => PosterCard(
+            movie: movies[i],
+            width: cardWidth,
+            onLeftBoundary: i == 0 ? widget.onRequestHomeNavFocus : null,
+          ),
         ),
       ),
     );

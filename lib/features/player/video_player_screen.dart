@@ -360,6 +360,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _loadingExternalSubs = false;
   bool _externalSubsFetched = false;
   final ValueNotifier<int> _subtitleSheetVersion = ValueNotifier<int>(0);
+  final FocusNode _subtitleSheetInitialFocusNode =
+      FocusNode(debugLabel: 'Subtitle sheet initial option');
   bool _boostActive = false;
   double? _lastNonBoostSpeed;
   bool _tvLayout = false;
@@ -3048,6 +3050,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             title: targetMovie.title,
             imdbId: targetMovie.imdbId,
             tmdbId: targetMovie.tmdbId,
+            year: targetMovie.year,
             season: season,
             episode: episode,
             progress: (progress * 100).clamp(80.0, 100.0),
@@ -3074,6 +3077,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           title: targetMovie.title,
           imdbId: targetMovie.imdbId,
           tmdbId: targetMovie.tmdbId,
+          year: targetMovie.year,
           season: season,
           episode: episode,
           progress: (progress * 100).clamp(0.0, 99.9),
@@ -3860,13 +3864,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
-  void _showSubtitleSheet() {
+  Future<void> _showSubtitleSheet() async {
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
     if (!_externalSubsFetched && !_loadingExternalSubs) {
       unawaited(_fetchAndMergeExternalSubtitles());
     }
-    showModalBottomSheet<void>(
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: AppColors.surfaceContainerHigh,
@@ -3874,7 +3878,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: SizedBox(
+        child: FocusScope(
+          autofocus: true,
+          child: SizedBox(
           height: MediaQuery.of(ctx).size.height * 0.82,
           child: ValueListenableBuilder<int>(
             valueListenable: _subtitleSheetVersion,
@@ -3932,6 +3938,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 ),
                 const Divider(color: Colors.white10),
                 ListTile(
+                  focusNode: _subtitleSheetInitialFocusNode,
+                  autofocus: true,
                   leading: Icon(
                     !_subtitlesOn
                         ? Icons.check_circle_rounded
@@ -4029,9 +4037,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
             ),
           ),
+          ),
         ),
       ),
     );
+    if (!mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    if (_controlsVisible) {
+      _playFocusNode.requestFocus();
+    } else {
+      _playerFocusNode.requestFocus();
+    }
   }
 
   void _changeSubtitleDelay(int deltaMs) {
@@ -5412,11 +5429,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       widget.episode ??
       (widget.movie is TVShow ? (widget.movie as TVShow).episode : null);
 
-  /// True when the launched model is a series, whether it arrived as a
-  /// [TVShow] or as a plain `Movie(isTV: true)` from a home row.
-  bool get _looksLikeSeries =>
-      widget.movie.isTV ||
-      widget.movie.badges.any((b) => b.toLowerCase() == 'tv');
+  /// True when TMDB/model metadata explicitly identifies the launched item
+  /// as a series. A display badge is not media identity: title collisions or
+  /// generic "TV" labels must never turn a feature film into an episode.
+  bool get _looksLikeSeries => widget.movie.isTV;
 
   /// Name of the episode being played, when the model describes this exact
   /// season/episode. Placeholder labels ("S1 E2") are skipped because the
@@ -5879,6 +5895,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // Stop any in-flight camera-copy probe from writing into a dead state.
     _episodeProbeSeq++;
     _subtitleSheetVersion.dispose();
+    _subtitleSheetInitialFocusNode.dispose();
     _brightnessNotifier.dispose();
     _gestureHudNotifier.dispose();
     _playbackProgressNotifier.dispose();
@@ -5928,7 +5945,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
+    return TvScrollBoundaryScope(
+        enabled: false,
+        child: PopScope(
         // Back on a remote arrives as a platform pop, not a key event, so the
         // player has to keep the route alive while any GUI is on screen — the
         // panel, a HUD, or the chrome — and peel it instead of leaving.
@@ -6048,7 +6067,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
             );
           }),
-        ));
+        )));
   }
 
   Widget _buildBufferingIndicator() {
@@ -7315,14 +7334,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       itemIndex: currentIndex,
       itemCount: episodes.length,
       onTopBoundary: _episodesCloseFocusNode.requestFocus,
+      // Always reveal the destination episode before moving focus. A
+      // previously built card can still have a live FocusNode while it sits
+      // outside the viewport; requesting it directly moves the ring but leaves
+      // the episode list visually parked, especially when navigating upward.
       onMove: (nextIndex) {
-        final targetEpisode = episodes[nextIndex];
-        final targetNode = _episodeCardFocusNodes[targetEpisode.episodeNumber];
-        if (targetNode?.context != null) {
-          targetNode!.requestFocus();
-        } else {
-          unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
-        }
+        unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
       },
     );
   }

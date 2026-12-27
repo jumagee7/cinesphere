@@ -405,6 +405,7 @@ class TraktService {
     required String title,
     String? imdbId,
     int? tmdbId,
+    int? year,
     int? season,
     int? episode,
     required double progress,
@@ -415,14 +416,14 @@ class TraktService {
     };
     if (season != null && episode != null) {
       return {
-        'show': {'title': title, 'ids': ids},
+        'show': {'title': title, if (year != null && year > 0) 'year': year, 'ids': ids},
         'episode': {'season': season, 'number': episode},
         'progress': progress,
         'app_version': '1.0',
       };
     }
     return {
-      'movie': {'title': title, 'ids': ids},
+      'movie': {'title': title, if (year != null && year > 0) 'year': year, 'ids': ids},
       'progress': progress,
       'app_version': '1.0',
     };
@@ -434,6 +435,7 @@ class TraktService {
     required String title,
     String? imdbId,
     int? tmdbId,
+    int? year,
     int? season,
     int? episode,
     required double progress,
@@ -445,6 +447,7 @@ class TraktService {
         title: title,
         imdbId: imdbId,
         tmdbId: tmdbId,
+        year: year,
         season: season,
         episode: episode,
         progress: progress,
@@ -462,6 +465,7 @@ class TraktService {
     required String title,
     String? imdbId,
     int? tmdbId,
+    int? year,
     int? season,
     int? episode,
     double progress = 100.0,
@@ -473,6 +477,7 @@ class TraktService {
         title: title,
         imdbId: imdbId,
         tmdbId: tmdbId,
+        year: year,
         season: season,
         episode: episode,
         progress: progress,
