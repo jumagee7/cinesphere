@@ -360,6 +360,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _loadingExternalSubs = false;
   bool _externalSubsFetched = false;
   final ValueNotifier<int> _subtitleSheetVersion = ValueNotifier<int>(0);
+  final FocusNode _subtitleSheetInitialFocusNode =
+      FocusNode(debugLabel: 'Subtitle sheet initial option');
   bool _boostActive = false;
   double? _lastNonBoostSpeed;
   bool _tvLayout = false;
@@ -3862,13 +3864,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
-  void _showSubtitleSheet() {
+  Future<void> _showSubtitleSheet() async {
     HapticFeedback.selectionClick();
     _hideTimer?.cancel();
     if (!_externalSubsFetched && !_loadingExternalSubs) {
       unawaited(_fetchAndMergeExternalSubtitles());
     }
-    showModalBottomSheet<void>(
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: AppColors.surfaceContainerHigh,
@@ -3876,7 +3878,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: SizedBox(
+        child: FocusScope(
+          autofocus: true,
+          child: SizedBox(
           height: MediaQuery.of(ctx).size.height * 0.82,
           child: ValueListenableBuilder<int>(
             valueListenable: _subtitleSheetVersion,
@@ -3934,6 +3938,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 ),
                 const Divider(color: Colors.white10),
                 ListTile(
+                  focusNode: _subtitleSheetInitialFocusNode,
+                  autofocus: true,
                   leading: Icon(
                     !_subtitlesOn
                         ? Icons.check_circle_rounded
@@ -4031,9 +4037,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
             ),
           ),
+          ),
         ),
       ),
     );
+    if (!mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    if (_controlsVisible) {
+      _playFocusNode.requestFocus();
+    } else {
+      _playerFocusNode.requestFocus();
+    }
   }
 
   void _changeSubtitleDelay(int deltaMs) {
@@ -5880,6 +5895,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // Stop any in-flight camera-copy probe from writing into a dead state.
     _episodeProbeSeq++;
     _subtitleSheetVersion.dispose();
+    _subtitleSheetInitialFocusNode.dispose();
     _brightnessNotifier.dispose();
     _gestureHudNotifier.dispose();
     _playbackProgressNotifier.dispose();
