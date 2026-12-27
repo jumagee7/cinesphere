@@ -300,7 +300,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _buildAppBar(),
           SliverPersistentHeader(
             pinned: true,
-            delegate: StickyFilterHeaderDelegate(child: _buildFilterChips()),
+            delegate: StickyFilterHeaderDelegate(
+              // The filter strip is pinned, so without this gate it remains a
+              // geometrically closer Up target than the rows and hero while
+              // the page is scrolled. Keep it out of D-pad traversal until
+              // the Home scroll view has returned fully to the top.
+              child: TvChrome(child: _buildFilterChips()),
+            ),
           ),
           // Hero carousel
           SliverToBoxAdapter(child: _buildHeroCarousel()),
