@@ -1772,7 +1772,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) _pauseIfHidden();
+    if (state == AppLifecycleState.paused) {
+      _flushLocalProgress();
+      _pauseIfHidden();
+    }
   }
 
   /// Stops audio when the app leaves the screen without a PiP window. When PiP
@@ -3009,7 +3012,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     unawaited(Future.wait([
       if (library != null) library.flushPendingProgress(),
       if (delivery != null) delivery.flushWatchProgress(),
-    ]).whenComplete(() => _progressFlushInFlight = false));
+    ]).catchError((_) {}).whenComplete(() => _progressFlushInFlight = false));
   }
 
   Future<void> _scrobble(double progress) async {
@@ -7960,7 +7963,8 @@ class _SeekBarState extends State<_SeekBar> {
           }
           final step = event is KeyRepeatEvent ? 1.0 : 3.0;
           final target = (_keyboardSeekSeconds + direction * step)
-              .clamp(0.0, totalSeconds);
+              .clamp(0.0, totalSeconds)
+              .toDouble();
           setState(() => _keyboardSeekSeconds = target);
           widget.onScrubUpdate(target);
           return KeyEventResult.handled;

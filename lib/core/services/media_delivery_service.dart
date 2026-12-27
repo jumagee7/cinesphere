@@ -674,7 +674,7 @@ class MediaDeliveryService extends ChangeNotifier {
   Future<void> updateDownloadWatchProgress(String id, double progress) async {
     final idx = _downloads.indexWhere((d) => d.id == id);
     if (idx == -1) return;
-    final value = progress.clamp(0.0, 1.0);
+    final value = progress.clamp(0.0, 1.0).toDouble();
     final previous = _watchProgressById[id] ?? _downloads[idx].watchProgress;
     if (previous != null && (previous - value).abs() < 0.005) return;
     _watchProgressById[id] = value;
