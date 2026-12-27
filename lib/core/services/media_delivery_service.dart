@@ -266,12 +266,17 @@ class MediaDeliveryService extends ChangeNotifier {
       : _streamingService = StreamingService(_settings);
 
   static const String _keyDownloads = 'media_delivery_queue_v1';
+  static const String _keyWatchProgress = 'media_download_watch_progress_v1';
 
   SharedPreferences? _prefs;
   bool _initialized = false;
   bool get initialized => _initialized;
 
   final List<DownloadItem> _downloads = [];
+  final Map<String, double> _downloadWatchProgress = {};
+  Timer? _watchProgressSaveTimer;
+  Future<void> _watchProgressSaveQueue = Future<void>.value();
+  bool _watchProgressSavePending = false;
   List<DownloadItem> get downloads => List.unmodifiable(_downloads);
 
   int get activeCount => _downloads.where((d) => d.isActive).length;
@@ -641,13 +646,41 @@ class MediaDeliveryService extends ChangeNotifier {
         .length;
   }
 
-  Future<void> updateDownloadWatchProgress(String id, double progress) async {
+  Future<void> updateDownloadWatchProgress(
+    String id,
+    double progress, {
+    bool flush = false,
+  }) async {
     final idx = _downloads.indexWhere((d) => d.id == id);
-    if (idx != -1) {
-      _downloads[idx] = _downloads[idx].copyWith(watchProgress: progress);
-      await _save();
-      notifyListeners();
-    }
+    if (idx == -1) return;
+    final clamped = progress.clamp(0.0, 1.0);
+    final previous = _downloadWatchProgress[id] ?? _downloads[idx].watchProgress;
+    if (previous != null && (previous - clamped).abs() < 0.001) return;
+    _downloadWatchProgress[id] = clamped;
+    _downloads[idx] = _downloads[idx].copyWith(watchProgress: clamped);
+    _scheduleWatchProgressSave();
+    notifyListeners();
+    if (flush) await flushDownloadWatchProgress();
+  }
+
+  void _scheduleWatchProgressSave() {
+    _watchProgressSavePending = true;
+    _watchProgressSaveTimer?.cancel();
+    _watchProgressSaveTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(flushDownloadWatchProgress());
+    });
+  }
+
+  Future<void> flushDownloadWatchProgress() {
+    _watchProgressSaveTimer?.cancel();
+    _watchProgressSaveTimer = null;
+    if (!_watchProgressSavePending) return _watchProgressSaveQueue;
+    _watchProgressSavePending = false;
+    final snapshot = jsonEncode(_downloadWatchProgress);
+    _watchProgressSaveQueue = _watchProgressSaveQueue.then((_) async {
+      await _prefs?.setString(_keyWatchProgress, snapshot);
+    });
+    return _watchProgressSaveQueue;
   }
 
   Future<DownloadRequest> downloadMovie(
@@ -816,6 +849,9 @@ class MediaDeliveryService extends ChangeNotifier {
       deleteAfterExport: deleteAfterExport,
     );
 
+    if (_downloadWatchProgress.remove(id) != null) {
+      _scheduleWatchProgressSave();
+    }
     _downloads.add(item);
     _pendingIds.add(id);
     await _save();
@@ -1384,6 +1420,24 @@ class MediaDeliveryService extends ChangeNotifier {
   }
 
   Future<void> _load() async {
+    _downloadWatchProgress
+      ..clear();
+    final progressRaw = _prefs?.getString(_keyWatchProgress);
+    if (progressRaw != null && progressRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(progressRaw);
+        if (decoded is Map) {
+          decoded.forEach((key, value) {
+            if (key is String && value is num) {
+              _downloadWatchProgress[key] =
+                  value.toDouble().clamp(0.0, 1.0);
+            }
+          });
+        }
+      } catch (_) {
+        _downloadWatchProgress.clear();
+      }
+    }
     final raw = _prefs?.getString(_keyDownloads);
     _downloads.clear();
     _pendingIds.clear();
@@ -1392,6 +1446,10 @@ class MediaDeliveryService extends ChangeNotifier {
       final list = jsonDecode(raw) as List<dynamic>;
       for (final e in list) {
         var item = DownloadItem.fromJson(e as Map<String, dynamic>);
+        final savedWatchProgress = _downloadWatchProgress[item.id];
+        if (savedWatchProgress != null) {
+          item = item.copyWith(watchProgress: savedWatchProgress);
+        }
         // A transfer that was mid-flight when the process died comes back as
         // pending so the queue picks it up again on this launch. Without this
         // it would sit in `downloading`/`converting` forever, with nothing

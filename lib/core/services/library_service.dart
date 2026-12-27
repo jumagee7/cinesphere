@@ -41,6 +41,15 @@ class LibraryService extends ChangeNotifier {
   Set<String> _watchedKeys = {};
   Map<String, double> _episodeProgress = {};
 
+  // Playback checkpoints update memory immediately, but persistence is
+  // coalesced so the player timer never serializes both library collections
+  // on every checkpoint. A forced flush is used on player exit/source change.
+  Timer? _progressSaveTimer;
+  Future<void> _progressSaveQueue = Future<void>.value();
+  bool _progressSavePending = false;
+  bool _episodeProgressDirty = false;
+  static const Duration _progressSaveDebounce = Duration(seconds: 2);
+
   String _key(String suffix) => 'library_${_profileId}_$suffix';
 
   /// Mirrors local watchlist mutations to Trakt. Installed by `main` so this
@@ -440,7 +449,11 @@ class LibraryService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updateWatchProgress(Movie movie, double progress) async {
+  Future<void> updateWatchProgress(
+    Movie movie,
+    double progress, {
+    bool flush = false,
+  }) async {
     final clamped = progress.clamp(0.0, 1.0);
     // Keep at most one Continue Watching card per series (latest episode wins)
     // and one card per movie.
@@ -464,11 +477,43 @@ class LibraryService extends ChangeNotifier {
       for (final k in tokens) {
         _episodeProgress[k] = clamped;
       }
-      await _saveEpisodeProgress();
+      _episodeProgressDirty = true;
     }
 
-    await _saveContinueWatching();
+    _scheduleProgressPersistence();
     notifyListeners();
+    if (flush) await flushWatchProgress();
+  }
+
+  void _scheduleProgressPersistence() {
+    _progressSavePending = true;
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = Timer(_progressSaveDebounce, () {
+      unawaited(flushWatchProgress());
+    });
+  }
+
+  Future<void> flushWatchProgress() {
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = null;
+    if (!_progressSavePending) return _progressSaveQueue;
+    _progressSavePending = false;
+    // Serialize one consistent snapshot, then write both keys together.
+    final continueWatchingJson =
+        jsonEncode(_continueWatching.map((m) => m.toJson()).toList());
+    final saveEpisodeProgress = _episodeProgressDirty;
+    _episodeProgressDirty = false;
+    final episodeProgressJson =
+        saveEpisodeProgress ? jsonEncode(_episodeProgress) : null;
+    _progressSaveQueue = _progressSaveQueue.then((_) async {
+      final prefs = _prefs;
+      if (prefs == null) return;
+      await prefs.setString(_key('continue_watching'), continueWatchingJson);
+      if (saveEpisodeProgress && episodeProgressJson != null) {
+        await prefs.setString(_key('episode_progress'), episodeProgressJson);
+      }
+    });
+    return _progressSaveQueue;
   }
 
   double? getWatchProgress(Movie movie, {int? season, int? episode}) {
