@@ -41,7 +41,42 @@ class LibraryService extends ChangeNotifier {
   Set<String> _watchedKeys = {};
   Map<String, double> _episodeProgress = {};
 
+  Timer? _progressSaveTimer;
+  bool _progressSaveInFlight = false;
+  bool _progressSavePending = false;
+
   String _key(String suffix) => 'library_${_profileId}_$suffix';
+
+  void _scheduleProgressSave() {
+    _progressSavePending = true;
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(flushPendingProgress());
+    });
+  }
+
+  Future<void> flushPendingProgress() async {
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = null;
+    if (_progressSaveInFlight || !_progressSavePending) return;
+    _progressSaveInFlight = true;
+    _progressSavePending = false;
+    try {
+      final prefs = _prefs;
+      if (prefs != null) {
+        final episodeJson = jsonEncode(_episodeProgress);
+        final continueJson =
+            jsonEncode(_continueWatching.map((m) => m.toJson()).toList());
+        await Future.wait([
+          prefs.setString(_key('episode_progress'), episodeJson),
+          prefs.setString(_key('continue_watching'), continueJson),
+        ]);
+      }
+    } finally {
+      _progressSaveInFlight = false;
+      if (_progressSavePending) unawaited(flushPendingProgress());
+    }
+  }
 
   /// Mirrors local watchlist mutations to Trakt. Installed by `main` so this
   /// service stays free of auth/settings dependencies.
@@ -72,6 +107,8 @@ class LibraryService extends ChangeNotifier {
   /// Called when the user switches profiles.
   Future<void> bindToProfile(String profileId) async {
     if (_profileId == profileId) return;
+    _progressSaveTimer?.cancel();
+    _progressSavePending = false;
     _profileId = profileId;
     _watchlist = [];
     _favorites = [];
@@ -464,10 +501,9 @@ class LibraryService extends ChangeNotifier {
       for (final k in tokens) {
         _episodeProgress[k] = clamped;
       }
-      await _saveEpisodeProgress();
     }
 
-    await _saveContinueWatching();
+    _scheduleProgressSave();
     notifyListeners();
   }
 
