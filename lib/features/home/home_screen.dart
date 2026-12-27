@@ -45,7 +45,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _heroAutoScrollTimer;
   bool _traktSyncing = false;
   bool _heroNavigating = false;
+  bool _heroReturningToFilters = false;
   int _heroPageIndex = 0;
+  final FocusNode _firstFilterFocusNode =
+      FocusNode(debugLabel: 'Home first sticky filter');
   String? _kidsFeedProfileKey;
 
   /// Subtree handle for the hero carousel: its `hasFocus` is true whenever a
@@ -158,9 +161,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         () => FocusNode(debugLabel: 'Hero watch now $index'),
       );
 
-  KeyEventResult _handleHeroKey(FocusNode _, KeyEvent event) {
+  KeyEventResult _handleHeroKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      // The hero is the final content stop above the pinned filter strip.
+      // Consume Up here so geometric traversal cannot escape to the Home rail.
+      // If the page is still scrolled, finish returning it to offset zero
+      // before making the sticky filters focusable again.
+      unawaited(_returnHomeToTopAndFocusFilters(node));
+      return KeyEventResult.handled;
     }
     final delta = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowLeft => -1,
@@ -170,6 +181,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (delta == 0) return KeyEventResult.ignored;
     unawaited(_moveHeroPage(delta));
     return KeyEventResult.handled;
+  }
+
+  Future<void> _returnHomeToTopAndFocusFilters(FocusNode source) async {
+    if (_heroReturningToFilters) return;
+    _heroReturningToFilters = true;
+    try {
+      final sourceContext = source.context;
+      final scrollable = sourceContext == null
+          ? null
+          : Scrollable.maybeOf(sourceContext, axis: Axis.vertical);
+      if (scrollable != null && scrollable.position.pixels > 4) {
+        await scrollable.position.animateTo(
+          0,
+          duration: const Duration(milliseconds: 360),
+          curve: Curves.easeOutCubic,
+        );
+        if (!mounted || !scrollable.mounted) return;
+        // Do not leave the hero transition a few pixels short of the true
+        // top; TvChrome uses this same 4px boundary to re-enter traversal.
+        if (scrollable.position.pixels > 4) {
+          scrollable.position.jumpTo(0);
+        }
+      }
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      _firstFilterFocusNode.requestFocus();
+    } finally {
+      _heroReturningToFilters = false;
+    }
   }
 
   Future<void> _moveHeroPage(int delta) async {
@@ -233,6 +273,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _heroAutoScrollTimer?.cancel();
     _heroController.dispose();
     _heroFocusNode.dispose();
+    _firstFilterFocusNode.dispose();
     for (final node in _heroWatchFocusNodes.values) {
       node.dispose();
     }
@@ -691,6 +732,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         itemCount: _filters.length,
         separatorBuilder: (_, __) => const SizedBox(width: 8),
         itemBuilder: (_, i) => TvFocusable(
+          focusNode: i == 0 ? _firstFilterFocusNode : null,
           onSelect: () => _selectFilter(_filters[i]),
           semanticLabel: _filters[i],
           scale: 1.06,
