@@ -5945,7 +5945,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
+    return TvScrollBoundaryScope(
+        enabled: false,
+        child: PopScope(
         // Back on a remote arrives as a platform pop, not a key event, so the
         // player has to keep the route alive while any GUI is on screen — the
         // panel, a HUD, or the chrome — and peel it instead of leaving.
@@ -6065,7 +6067,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
             );
           }),
-        ));
+        )));
   }
 
   Widget _buildBufferingIndicator() {
