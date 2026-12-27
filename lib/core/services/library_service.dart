@@ -47,6 +47,7 @@ class LibraryService extends ChangeNotifier {
   Timer? _progressSaveTimer;
   Future<void> _progressSaveQueue = Future<void>.value();
   bool _progressSavePending = false;
+  bool _episodeProgressDirty = false;
   static const Duration _progressSaveDebounce = Duration(seconds: 2);
 
   String _key(String suffix) => 'library_${_profileId}_$suffix';
@@ -476,6 +477,7 @@ class LibraryService extends ChangeNotifier {
       for (final k in tokens) {
         _episodeProgress[k] = clamped;
       }
+      _episodeProgressDirty = true;
     }
 
     _scheduleProgressPersistence();
@@ -499,14 +501,17 @@ class LibraryService extends ChangeNotifier {
     // Serialize one consistent snapshot, then write both keys together.
     final continueWatchingJson =
         jsonEncode(_continueWatching.map((m) => m.toJson()).toList());
-    final episodeProgressJson = jsonEncode(_episodeProgress);
+    final saveEpisodeProgress = _episodeProgressDirty;
+    _episodeProgressDirty = false;
+    final episodeProgressJson =
+        saveEpisodeProgress ? jsonEncode(_episodeProgress) : null;
     _progressSaveQueue = _progressSaveQueue.then((_) async {
       final prefs = _prefs;
       if (prefs == null) return;
-      await Future.wait([
-        prefs.setString(_key('continue_watching'), continueWatchingJson),
-        prefs.setString(_key('episode_progress'), episodeProgressJson),
-      ]);
+      await prefs.setString(_key('continue_watching'), continueWatchingJson);
+      if (saveEpisodeProgress && episodeProgressJson != null) {
+        await prefs.setString(_key('episode_progress'), episodeProgressJson);
+      }
     });
     return _progressSaveQueue;
   }

@@ -849,6 +849,9 @@ class MediaDeliveryService extends ChangeNotifier {
       deleteAfterExport: deleteAfterExport,
     );
 
+    if (_downloadWatchProgress.remove(id) != null) {
+      _scheduleWatchProgressSave();
+    }
     _downloads.add(item);
     _pendingIds.add(id);
     await _save();
