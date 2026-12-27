@@ -371,6 +371,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   Timer? _scrobbleTimer;
   DateTime? _lastLocalProgressPersistAt;
+  bool _progressFlushInFlight = false;
   bool _traktStopSent = false;
   bool _traktScrobbleInFlight = false;
   DateTime? _lastTraktScrobbleAt;
@@ -2987,6 +2988,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         );
       }
       if (forceTrakt) {
+        _flushLocalProgress();
         unawaited(_sendTraktProgress(
           target,
           progress,
@@ -2997,6 +2999,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     } catch (_) {
       // Progress persistence must never prevent a source swap or teardown.
     }
+  }
+
+  void _flushLocalProgress() {
+    if (_progressFlushInFlight) return;
+    _progressFlushInFlight = true;
+    final library = _libraryService;
+    final delivery = _delivery;
+    unawaited(Future.wait([
+      if (library != null) library.flushPendingProgress(),
+      if (delivery != null) delivery.flushWatchProgress(),
+    ]).whenComplete(() => _progressFlushInFlight = false));
   }
 
   Future<void> _scrobble(double progress) async {
@@ -7889,13 +7902,17 @@ class _SeekBar extends StatefulWidget {
 class _SeekBarState extends State<_SeekBar> {
   bool _dragging = false;
   double _dragFraction = 0;
+  bool _keyboardScrubbing = false;
+  double _keyboardSeekSeconds = 0;
 
   double get _progressFraction {
     final total = widget.duration.inMilliseconds;
     if (total <= 0) return 0;
     final pos = _dragging
         ? (_dragFraction * total).round()
-        : widget.position.inMilliseconds;
+        : _keyboardScrubbing
+            ? (_keyboardSeekSeconds * 1000).round()
+            : widget.position.inMilliseconds;
     return (pos / total).clamp(0.0, 1.0);
   }
 
@@ -7919,23 +7936,33 @@ class _SeekBarState extends State<_SeekBar> {
         // focused node sees the key first, so the bar can scrub instead of
         // handing the remote's left/right to focus traversal.
         onKeyEvent: (node, event) {
+          final isLeft = event.logicalKey == LogicalKeyboardKey.arrowLeft;
+          final isRight = event.logicalKey == LogicalKeyboardKey.arrowRight;
+          if (!isLeft && !isRight) return KeyEventResult.ignored;
+          final direction = isLeft ? -1 : 1;
+          if (event is KeyUpEvent) {
+            if (_keyboardScrubbing) {
+              final target = _keyboardSeekSeconds;
+              setState(() => _keyboardScrubbing = false);
+              widget.onScrubEnd(target);
+            }
+            return KeyEventResult.handled;
+          }
           if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-            return KeyEventResult.ignored;
+            return KeyEventResult.handled;
           }
-          final int direction;
-          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-            direction = -1;
-          } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-            direction = 1;
-          } else {
-            return KeyEventResult.ignored;
+          final totalSeconds = widget.duration.inMilliseconds / 1000.0;
+          if (totalSeconds <= 0) return KeyEventResult.handled;
+          if (!_keyboardScrubbing) {
+            _keyboardSeekSeconds = widget.position.inMilliseconds / 1000.0;
+            _keyboardScrubbing = true;
+            widget.onScrubStart();
           }
-          final total = widget.duration;
-          if (total <= Duration.zero) return KeyEventResult.handled;
-          var target = widget.position + widget.theme.skipStep * direction;
-          if (target < Duration.zero) target = Duration.zero;
-          if (target > total) target = total;
-          widget.onScrubEnd(target.inSeconds.toDouble());
+          final step = event is KeyRepeatEvent ? 1.0 : 3.0;
+          final target = (_keyboardSeekSeconds + direction * step)
+              .clamp(0.0, totalSeconds);
+          setState(() => _keyboardSeekSeconds = target);
+          widget.onScrubUpdate(target);
           return KeyEventResult.handled;
         },
         child: GestureDetector(
@@ -7988,17 +8015,27 @@ class _SeekBarState extends State<_SeekBar> {
                       ),
                     ),
                   ),
-                  FractionallySizedBox(
-                    widthFactor: _progressFraction,
-                    child: Container(
-                      height: widget.theme.seekBarHeight + (_dragging ? 2 : 0),
-                      decoration: BoxDecoration(
-                        color: widget.theme.accent,
-                        borderRadius: BorderRadius.circular(999),
+                  TweenAnimationBuilder<double>(
+                    tween: Tween<double>(end: _progressFraction),
+                    duration: _keyboardScrubbing
+                        ? const Duration(milliseconds: 90)
+                        : Duration.zero,
+                    builder: (context, fraction, child) => FractionallySizedBox(
+                      widthFactor: fraction,
+                      child: Container(
+                        height: widget.theme.seekBarHeight + (_dragging ? 2 : 0),
+                        decoration: BoxDecoration(
+                          color: widget.theme.accent,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
                       ),
                     ),
                   ),
-                  Positioned(
+                  AnimatedPositioned(
+                    duration: _keyboardScrubbing
+                        ? const Duration(milliseconds: 90)
+                        : Duration.zero,
+                    curve: Curves.easeOutCubic,
                     left: (width * _progressFraction) -
                         widget.theme.seekBarThumb / 2,
                     child: AnimatedContainer(

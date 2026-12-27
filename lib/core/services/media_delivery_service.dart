@@ -266,8 +266,38 @@ class MediaDeliveryService extends ChangeNotifier {
       : _streamingService = StreamingService(_settings);
 
   static const String _keyDownloads = 'media_delivery_queue_v1';
+  static const String _keyWatchProgress = 'media_delivery_watch_progress_v1';
 
   SharedPreferences? _prefs;
+  final Map<String, double> _watchProgressById = {};
+  Timer? _watchProgressSaveTimer;
+  bool _watchProgressSaveInFlight = false;
+  bool _watchProgressSavePending = false;
+
+  void _scheduleWatchProgressSave() {
+    _watchProgressSavePending = true;
+    _watchProgressSaveTimer?.cancel();
+    _watchProgressSaveTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(flushWatchProgress());
+    });
+  }
+
+  Future<void> flushWatchProgress() async {
+    _watchProgressSaveTimer?.cancel();
+    _watchProgressSaveTimer = null;
+    if (_watchProgressSaveInFlight || !_watchProgressSavePending) return;
+    _watchProgressSaveInFlight = true;
+    _watchProgressSavePending = false;
+    try {
+      final prefs = _prefs;
+      if (prefs != null) {
+        await prefs.setString(_keyWatchProgress, jsonEncode(_watchProgressById));
+      }
+    } finally {
+      _watchProgressSaveInFlight = false;
+      if (_watchProgressSavePending) unawaited(flushWatchProgress());
+    }
+  }
   bool _initialized = false;
   bool get initialized => _initialized;
 
@@ -643,11 +673,14 @@ class MediaDeliveryService extends ChangeNotifier {
 
   Future<void> updateDownloadWatchProgress(String id, double progress) async {
     final idx = _downloads.indexWhere((d) => d.id == id);
-    if (idx != -1) {
-      _downloads[idx] = _downloads[idx].copyWith(watchProgress: progress);
-      await _save();
-      notifyListeners();
-    }
+    if (idx == -1) return;
+    final value = progress.clamp(0.0, 1.0);
+    final previous = _watchProgressById[id] ?? _downloads[idx].watchProgress;
+    if (previous != null && (previous - value).abs() < 0.005) return;
+    _watchProgressById[id] = value;
+    _downloads[idx] = _downloads[idx].copyWith(watchProgress: value);
+    _scheduleWatchProgressSave();
+    notifyListeners();
   }
 
   Future<DownloadRequest> downloadMovie(
@@ -1385,6 +1418,19 @@ class MediaDeliveryService extends ChangeNotifier {
 
   Future<void> _load() async {
     final raw = _prefs?.getString(_keyDownloads);
+    final savedProgress = _prefs?.getString(_keyWatchProgress);
+    _watchProgressById.clear();
+    if (savedProgress != null && savedProgress.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(savedProgress) as Map<String, dynamic>;
+        for (final entry in decoded.entries) {
+          final value = (entry.value as num?)?.toDouble();
+          if (value != null) _watchProgressById[entry.key] = value;
+        }
+      } catch (_) {
+        _watchProgressById.clear();
+      }
+    }
     _downloads.clear();
     _pendingIds.clear();
     if (raw == null || raw.isEmpty) return;
@@ -1392,6 +1438,10 @@ class MediaDeliveryService extends ChangeNotifier {
       final list = jsonDecode(raw) as List<dynamic>;
       for (final e in list) {
         var item = DownloadItem.fromJson(e as Map<String, dynamic>);
+        final savedWatchProgress = _watchProgressById[item.id];
+        if (savedWatchProgress != null) {
+          item = item.copyWith(watchProgress: savedWatchProgress);
+        }
         // A transfer that was mid-flight when the process died comes back as
         // pending so the queue picks it up again on this launch. Without this
         // it would sit in `downloading`/`converting` forever, with nothing
