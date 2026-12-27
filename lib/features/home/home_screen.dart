@@ -31,7 +31,9 @@ import '../explore/explore_screen.dart';
 import '../notifications/notifications_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.onRequestHomeNavFocus});
+
+  final VoidCallback? onRequestHomeNavFocus;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -753,9 +755,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return const SizedBox.shrink();
     }
 
+    final cardWidth = w * 0.94;
     return SizedBox(
-      height: _landscapeRowHeight(w),
-      child: ListView.separated(
+      height: _landscapeRowHeight(cardWidth),
+      child: TvRowGroup(
+        child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         itemCount: userItems.length,
@@ -763,8 +767,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         // can move to, so a TV row must keep its neighbours alive.
         scrollCacheExtent: ScrollCacheExtent.pixels(m.scrollCacheExtent),
         separatorBuilder: (_, __) => SizedBox(width: m.rowGap),
-        itemBuilder: (_, i) =>
-            LandscapeCardFromMovie(movie: userItems[i], width: w),
+        itemBuilder: (_, i) => LandscapeCardFromMovie(
+          movie: userItems[i],
+          width: cardWidth,
+          onLeftBoundary: i == 0 ? widget.onRequestHomeNavFocus : null,
+        ),
+        ),
       ),
     );
   }
@@ -783,11 +791,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _posterRow(List<Movie> movies) {
     final m = ScreenMetrics.of(context);
-    final w = m.posterWidth;
+    final cardWidth = m.posterWidth * 0.94;
 
     return SizedBox(
-      height: _posterRowHeight(w),
-      child: ListView.separated(
+      height: _posterRowHeight(cardWidth),
+      child: TvRowGroup(
+        child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         itemCount: movies.length,
@@ -797,7 +806,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         separatorBuilder: (_, __) => SizedBox(width: m.rowGap),
         itemBuilder: (_, i) => PosterCard(
           movie: movies[i],
-          width: w,
+          width: cardWidth,
+          onLeftBoundary: i == 0 ? widget.onRequestHomeNavFocus : null,
+        ),
         ),
       ),
     );
