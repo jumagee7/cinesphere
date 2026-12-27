@@ -2973,7 +2973,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           );
         }
       } else {
-        lib?.updateWatchProgress(target, progress);
+        lib?.updateWatchProgress(target, progress, flush: forceTrakt);
       }
       final completedDl = _delivery?.findCompletedDownload(
         widget.movie.id,
@@ -2984,6 +2984,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _delivery?.updateDownloadWatchProgress(
           completedDl.id,
           progress >= LibraryService.watchedThreshold ? 1.0 : progress,
+          flush: forceTrakt,
         );
       }
       if (forceTrakt) {
@@ -7889,13 +7890,27 @@ class _SeekBar extends StatefulWidget {
 class _SeekBarState extends State<_SeekBar> {
   bool _dragging = false;
   double _dragFraction = 0;
+  bool _keyboardScrubbing = false;
+  double _keyboardPositionSeconds = 0;
+  Timer? _keyboardCommitTimer;
+
+  void _finishKeyboardScrub() {
+    if (!_keyboardScrubbing) return;
+    _keyboardCommitTimer?.cancel();
+    _keyboardCommitTimer = null;
+    final target = _keyboardPositionSeconds;
+    setState(() => _keyboardScrubbing = false);
+    widget.onScrubEnd(target);
+  }
 
   double get _progressFraction {
     final total = widget.duration.inMilliseconds;
     if (total <= 0) return 0;
     final pos = _dragging
         ? (_dragFraction * total).round()
-        : widget.position.inMilliseconds;
+        : _keyboardScrubbing
+            ? (_keyboardPositionSeconds * 1000).round()
+            : widget.position.inMilliseconds;
     return (pos / total).clamp(0.0, 1.0);
   }
 
@@ -7903,6 +7918,12 @@ class _SeekBarState extends State<_SeekBar> {
     final total = widget.duration.inMilliseconds;
     if (total <= 0) return 0;
     return (widget.buffered.inMilliseconds / total).clamp(0.0, 1.0);
+  }
+
+  @override
+  void dispose() {
+    _keyboardCommitTimer?.cancel();
+    super.dispose();
   }
 
   @override
@@ -7919,23 +7940,39 @@ class _SeekBarState extends State<_SeekBar> {
         // focused node sees the key first, so the bar can scrub instead of
         // handing the remote's left/right to focus traversal.
         onKeyEvent: (node, event) {
-          if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-            return KeyEventResult.ignored;
+          final isArrow = event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+              event.logicalKey == LogicalKeyboardKey.arrowRight;
+          if (!isArrow) return KeyEventResult.ignored;
+          if (event is KeyUpEvent) {
+            _finishKeyboardScrub();
+            return KeyEventResult.handled;
           }
-          final int direction;
-          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-            direction = -1;
-          } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-            direction = 1;
-          } else {
+          if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
             return KeyEventResult.ignored;
           }
           final total = widget.duration;
           if (total <= Duration.zero) return KeyEventResult.handled;
-          var target = widget.position + widget.theme.skipStep * direction;
-          if (target < Duration.zero) target = Duration.zero;
-          if (target > total) target = total;
-          widget.onScrubEnd(target.inSeconds.toDouble());
+          final direction =
+              event.logicalKey == LogicalKeyboardKey.arrowLeft ? -1 : 1;
+          if (!_keyboardScrubbing) {
+            _keyboardPositionSeconds =
+                widget.position.inMilliseconds / 1000.0;
+            _keyboardScrubbing = true;
+            widget.onScrubStart();
+          }
+          final delta = widget.theme.skipStep.inMilliseconds / 1000.0;
+          _keyboardPositionSeconds =
+              (_keyboardPositionSeconds + delta * direction)
+                  .clamp(0.0, total.inMilliseconds / 1000.0);
+          setState(() {});
+          widget.onScrubUpdate(_keyboardPositionSeconds);
+          // Some TV remotes omit KeyUp; idle detection provides the same
+          // release-to-seek behaviour without seeking on every repeat.
+          _keyboardCommitTimer?.cancel();
+          _keyboardCommitTimer = Timer(
+            const Duration(milliseconds: 260),
+            _finishKeyboardScrub,
+          );
           return KeyEventResult.handled;
         },
         child: GestureDetector(
@@ -7988,7 +8025,9 @@ class _SeekBarState extends State<_SeekBar> {
                       ),
                     ),
                   ),
-                  FractionallySizedBox(
+                  AnimatedFractionallySizedBox(
+                    duration: const Duration(milliseconds: 90),
+                    curve: Curves.easeOutCubic,
                     widthFactor: _progressFraction,
                     child: Container(
                       height: widget.theme.seekBarHeight + (_dragging ? 2 : 0),
@@ -7998,7 +8037,9 @@ class _SeekBarState extends State<_SeekBar> {
                       ),
                     ),
                   ),
-                  Positioned(
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 90),
+                    curve: Curves.easeOutCubic,
                     left: (width * _progressFraction) -
                         widget.theme.seekBarThumb / 2,
                     child: AnimatedContainer(
