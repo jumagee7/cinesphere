@@ -7334,14 +7334,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       itemIndex: currentIndex,
       itemCount: episodes.length,
       onTopBoundary: _episodesCloseFocusNode.requestFocus,
+      // Always reveal the destination episode before moving focus. A
+      // previously built card can still have a live FocusNode while it sits
+      // outside the viewport; requesting it directly moves the ring but leaves
+      // the episode list visually parked, especially when navigating upward.
       onMove: (nextIndex) {
-        final targetEpisode = episodes[nextIndex];
-        final targetNode = _episodeCardFocusNodes[targetEpisode.episodeNumber];
-        if (targetNode?.context != null) {
-          targetNode!.requestFocus();
-        } else {
-          unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
-        }
+        unawaited(_focusEpisodeAtIndex(episodes, nextIndex));
       },
     );
   }
