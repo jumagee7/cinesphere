@@ -5414,11 +5414,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       widget.episode ??
       (widget.movie is TVShow ? (widget.movie as TVShow).episode : null);
 
-  /// True when the launched model is a series, whether it arrived as a
-  /// [TVShow] or as a plain `Movie(isTV: true)` from a home row.
-  bool get _looksLikeSeries =>
-      widget.movie.isTV ||
-      widget.movie.badges.any((b) => b.toLowerCase() == 'tv');
+  /// True when TMDB/model metadata explicitly identifies the launched item
+  /// as a series. A display badge is not media identity: title collisions or
+  /// generic "TV" labels must never turn a feature film into an episode.
+  bool get _looksLikeSeries => widget.movie.isTV;
 
   /// Name of the episode being played, when the model describes this exact
   /// season/episode. Placeholder labels ("S1 E2") are skipped because the
